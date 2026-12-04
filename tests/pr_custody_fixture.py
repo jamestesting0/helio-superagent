@@ -51,6 +51,7 @@ class Custody:
         self.mode = "infra"
         self.reruns: list[float] = []
         self.safe_release = True
+        self.unpushed = False  # the worker's worktree holds commits that were never pushed
         self.pr_state = "OPEN"
         self.replacement = False
         self.reopened: list[str] = []
@@ -210,6 +211,10 @@ class Custody:
                 lane["phase"] = json.loads(argv[argv.index("--phase") + 1])
             elif argv[1] == "claim-ack":
                 lane["acknowledged"] = True
+            elif argv[1] == "abandon" and self.unpushed and "--with-unpushed" not in argv:
+                # As Dori's abandonLane: unpushed work is refused unless it is to stay in the kept worktree.
+                raise RuntimeError(f"REFUSED {argv[2]}: unpushed work in worktree; add --with-unpushed only if the owner "
+                                   "accepts leaving it in the kept worktree")
             elif argv[1] == "abandon":
                 lane["status"], lane["receipt"] = "closed", {"abandoned": True, "reason": argv[argv.index("--reason") + 1]}
                 lane["closedAt"] = "2026-11-12T00:00:00Z"
