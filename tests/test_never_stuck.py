@@ -847,6 +847,19 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         self.assertEqual(len(self.questions()), 1)
         self.assertTrue(any(item["detail"].startswith(f"Owner answered {qid}") for item in self.wait().data["notices"]))
 
+    def test_a_long_escalation_detail_reaches_the_owner_as_whole_sentences(self):
+        # Given: a decision whose explanation runs past the question's 900-character detail limit
+        self.handed_off()
+        detail = "The beta database refused the worker's write while it was saving the result. " * 10 + \
+                 "It needs a decision about whether the remaining records should be retried or left alone. " * 3
+
+        # When: the controller escalates it to the owner
+        E["escalate"](self.custody.store, self.wait(), "pr-closed", detail, 1.0)
+
+        # Then: the owner reads complete sentences, never a sentence cut off mid-word
+        shown = self.questions()[-1]["question"].split("\n")[1].removesuffix("…").rstrip()
+        self.assertTrue(detail.startswith(shown) and shown.endswith("."), shown[-60:])
+
     def test_an_owner_question_cannot_be_closed_by_a_bare_ack(self):
         self.handed_off()
         self.custody.pr_state = "CLOSED"

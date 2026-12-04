@@ -93,9 +93,20 @@ def ask(store: Store, issue: int, text: str, options: tuple[str, ...] | list[str
     return recorded["id"], recorded["status"]
 
 
+def excerpt(text: str, limit: int) -> str:
+    """Shorten owner-facing text to whole sentences so a question never ends mid-word."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    end = max(text.rfind(mark, 0, limit - 1) for mark in (". ", "! ", "? ", "\n"))
+    if end < limit // 2:  # one very long sentence: cut at a word instead
+        return text[:text.rfind(" ", 0, limit - 1)].rstrip() + "…"
+    return text[:end + 1] + "…"
+
+
 def wording(wait: Wait, detail: str, options: list[str], again: bool = False) -> str:
     pr = f" (PR {wait.data['pr']})" if wait.data["pr"] else ""
-    lines = [f"Issue #{wait.issue}, {wait.data['title']}{pr}, needs your decision.", detail.strip()[:900],
+    lines = [f"Issue #{wait.issue}, {wait.data['title']}{pr}, needs your decision.", excerpt(detail, 900),
              "Options: " + "; ".join(f"{index}) {option}" + (" (recommended)" if index == 1 else "")
                                      for index, option in enumerate(options, 1)),
              "Tap an option or reply to this message."]
@@ -128,7 +139,7 @@ def escalate(store: Store, wait: Wait, kind: str, detail: str, now: float, *, bu
                                                "kind": kind, "question": None}
         wait = S["save"](store, S["notice"](replace(wait, data={
             **wait.data, "blocked": blocked,
-            "escalation": {"kind": kind, "at": now, "question": None, "options": options, "detail": detail[:900]},
+            "escalation": {"kind": kind, "at": now, "question": None, "options": options, "detail": excerpt(detail, 900)},
         }), "decision", f"Escalating to the owner: {detail[:300]}", now))
     escalation = wait.data["escalation"]
     qid, status = ask(store, wait.issue, wording(wait, escalation["detail"], escalation["options"]), escalation["options"])
