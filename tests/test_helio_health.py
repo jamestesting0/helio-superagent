@@ -49,6 +49,16 @@ class Health(unittest.TestCase):
         with closing(sqlite3.connect(self.state / "issue-updates.sqlite")) as db:
             self.assertEqual(db.execute("SELECT revision,data FROM pr_waits").fetchone(), (5, json.dumps(data)))
 
+    def test_finished_custody_never_waits_on_the_owner(self):
+        """Issue 67: custody ended when the issue closed, but its parked blocker kept it listed as waiting on the owner."""
+        data = {"status": "decision", "terminal": True, "acknowledgment": None, "pr": None, "head": None,
+                "last_progress": NOW - 600, "notices": [], "incidents": {}, "escalation": None,
+                "blocked": {"parked": True, "kind": "environment", "reason": "stale interpreter"},
+                "stop": {"since": NOW - 7200}}
+        with closing(sqlite3.connect(self.state / "issue-updates.sqlite")) as db, db:
+            db.execute("INSERT INTO pr_waits VALUES ('o/r',67,'issue-67',2,5,?,?)", (json.dumps(data), NOW))
+        self.assertEqual(self.problems(), [])
+
     def test_backlog_stuck_lanes_worktrees_and_stale_upkeep_are_reported(self):
         with closing(sqlite3.connect(self.state / "discord-delivery.sqlite")) as db, db:
             db.execute("INSERT INTO delivery VALUES ('inbound', ?, '{}')", (str((int((NOW - 3 * 3600) * 1000) - EPOCH_MS) << 22),))

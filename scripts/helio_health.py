@@ -91,6 +91,9 @@ def snapshot(state: Path, home: Path, now: float) -> dict:
                                       (attempts[-1]["finished_at"] or now) + 1800 if attempts else 0))
             status = data["status"]
             blocked, escalation, stop = data.get("blocked") or {}, data.get("escalation") or {}, data.get("stop") or {}
+            # Ended custody (stopped, abandoned, closed issue) waits on nobody, whatever blocker it last held.
+            if data.get("terminal"):
+                blocked, escalation, stop = {}, {}, {}
             waiting_on_owner = bool(blocked.get("parked") or escalation.get("question"))
             custody.append({"repo": repo, "issue": issue, "job": job, "generation": generation,
                             "waiting_on_owner": waiting_on_owner, "decision": escalation.get("kind") or blocked.get("kind"),
