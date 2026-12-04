@@ -507,6 +507,25 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "fine by me")
         self.assertEqual(code, 1, line)  # never the lead's to allow
 
+    def test_closing_the_issue_before_any_pr_stops_the_work_instead_of_waiting_on_the_owner(self):
+        """Issue 67: closed as not planned while its blocked worker had no PR; custody still parked it on the owner."""
+        # Given: a blocked worker with no PR whose decision already reached the owner
+        self.assertIsNone(self.wait().data["pr"])
+        code, line = self.helio("work", "block", "--issue", "7", "--kind", "authority", "--reason", "the fix must edit main.py")
+        self.assertEqual(code, 0, line)
+        self.custody.poll(0)
+        asked = self.wait().data["escalation"]["question"]
+
+        # When: the issue is closed and the controller passes again
+        self.custody.publication.github.issue["state"] = "CLOSED"
+        self.custody.poll(1)
+
+        # Then: the work stops and nothing is left for the owner to answer
+        self.assertTrue(self.wait().data["terminal"])
+        self.assertIsNone(self.wait().data.get("escalation"))
+        self.assertTrue(json.loads(self.custody.lane_path.read_text())["receipt"]["abandoned"])
+        self.assertEqual(self.questions(f"id='{asked}'")[0]["status"], "done")
+
     def test_a_decision_still_with_staff_reaches_the_owner_only_after_a_day(self):
         """Issue 67: staff answered the balance question with a question back; the lead acknowledged it as unsettled
         and kept the blocker. The decision stays theirs, so the owner is not asked after 90 minutes."""
