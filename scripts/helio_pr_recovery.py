@@ -5,6 +5,7 @@
 """One controller owns managed PR waiting; run by helio followups check/watch."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 import hashlib
 import json
@@ -164,6 +165,28 @@ def worker_condition(store: Store, wait: Wait, run: Runner, current: dict, now: 
     return wait, condition
 
 
+def closed_before_pr(store: Store, wait: Wait, run: Runner, now: float) -> Wait | None:
+    """An issue closed before any PR exists is a decision to stop: nothing is left for the owner to decide.
+
+    Issue 67 was closed as not planned while its worker was blocked; custody kept asking, then parked on the owner.
+    """
+    issue = json.loads(run(["gh", "issue", "view", str(wait.issue), "--repo", store.repo, "--json", "state"]))
+    if issue["state"] == "OPEN":
+        return None
+    reason = f"Issue #{wait.issue} was closed before any PR; its work stopped"
+    run(["dori", "abandon", wait.data["lane"], "--reason", reason])
+    blocked = wait.data.get("blocked") or {}
+    asked = {(wait.data.get("escalation") or {}).get("question"), blocked.get("question") if blocked.get("transferred") else None}
+    questions = runpy.run_path(str(HERE / "helio-questions.py"))
+    for qid in asked - {None}:
+        row = E["question"](store, qid)
+        if row and row["lane"] == E["lane_key"](wait.issue) and row["status"] != "done":
+            with closing(questions["db_connect"]()) as db:
+                questions["close"](db, qid)
+    wait = replace(wait, data={**wait.data, "terminal": True, "escalation": None})
+    return S["save"](store, S["notice"](wait, "decision", reason, now))
+
+
 def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Condition"]]:
     """One controller pass. Returns the record and its condition: None for progress or a legitimate wait."""
     if wait.data["terminal"]:
@@ -175,6 +198,10 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
     blocked_now = wait.data.get("blocked") or {}
     if current.get("status") == "paused" and not (blocked_now.get("kind") or blocked_now.get("releasing")):
         return S["save"](store, S["notice"](wait, "held", "Owner paused this lane; no automatic effects", now)), None
+    if wait.data["pr"] is None:
+        stopped = closed_before_pr(store, wait, run, now)
+        if stopped is not None:
+            return stopped, None
     blocked = wait.data.get("blocked")
     if blocked:
         pending = wait.data.get("escalation") or {}
