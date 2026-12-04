@@ -38,6 +38,8 @@ attachments/
 *.db
 *.db-*
 sessions/
+# Reply-quality test cases and results quote real Discord conversations.
+evals/
 
 # Private omo memory snapshot: kept on disk for restores, never pushed.
 # Move it between laptops through an encrypted backup (docs/migration.md).

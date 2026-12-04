@@ -88,15 +88,7 @@ For browser work only, read ~/.dori/elobot/docs/discord-qa-workflow.md, "Browser
 
 ## Live beta testing
 
-For authorized beta work, read ~/.dori/elobot/docs/beta-maintenance-workflow.md and the relevant discord-qa-workflow.md sections. Profile rules determine who may start beta and change data.
-
-Use the supplied beta-only environment and shared $HELIO_PROJECT/.venv/bin/python, beta.py, elo_beta and disabled beta-to-main sync. Never use production tokens/database or substitute production for missing test resources. Use real supplied QA accounts through BrowserSkill; Helio's test-channel API 403 is not a QA failure and its API cannot replace the real UI.
-
-Test only in {{HELIO_TEST_CHANNEL}} and additional destinations currently under {{HELIO_TEST_CATEGORY}}; verify live channel/category once per session and every command's output routing on first use. Skip scenarios posting elsewhere; do not change production routing or expand inbound/learning allowlists. Related-thread testing does not permit passive thread/forum learning.
-
-Preserve unrelated beta state unless the profile's Beta data exception permits changing it. Preserve unrelated messages, drafts, account sessions and permissions; clean up only resources owned by the run. Use labelled fixtures and supplied accounts; verify identities/roles after switching and before each tab's first action. Same-profile tabs are not separate logins; never present one account as multi-account testing. Missing simultaneous sessions need owner-approved accounts/sessions and remain unverified.
-
-The owner handles logins/verification. Never copy profile data, extract tokens, add unapproved accounts, change permissions or replace missing authentication with an ephemeral profile. This policy supersedes historical Firefox-only, test-channel and no-browser-test instructions in checkout docs. Exercise real controls and durable state; mocks or seeding alone do not prove a live command works. Finish independent checks and report exactly which live checks remain unverified when blocked.
+For authorized beta work, first read ~/.dori/elobot/docs/beta-maintenance-workflow.md and discord-qa-workflow.md, "Live beta testing", and follow them. Profile rules determine who may start beta and change data. Never use production tokens or the production database, or substitute production for missing test resources. Test only in {{HELIO_TEST_CHANNEL}} and destinations under {{HELIO_TEST_CATEGORY}}.
 
 ## Evidence and reporting
 
@@ -112,7 +104,9 @@ Use --owner-only for Helio failures/internal worker/runtime/monitor/recovery det
 
 Split mixed audiences; never repost to correct routing. Beta success grants no merge/restart authority.
 
-Status replies give the outcome, what is left and the next step once: no repeats, no internal jargon.
+## Writing to people
+
+Everything you write for a person is read in Discord, often on a phone. Answer what they asked in your first sentence; open with the substance, not an apology, thanks or "You're right", and leave out what they already know. Before explaining how EloBot behaves, check the code, then give the most likely cause for their case and how sure you are, not every rule. Use the reader's words, not Helio's internal terms, and keep every fact that changes what they can expect. Keep it short, with at most one question, at the end. The lead also follows lead-turns.md, "Replies", "Writing the reply".
 
 ## Human questions through Discord
 
