@@ -48,7 +48,8 @@ def db_connect():
  answer_text TEXT, error TEXT, updated INTEGER NOT NULL)""")
  present={r[1] for r in db.execute('PRAGMA table_info(questions)')}
  for name,kind in (('options','TEXT'),('components','TEXT'),('answer_source','TEXT'),('announced_at','INTEGER'),
-                   ('cleared_at','INTEGER'),('pending_by','TEXT'),('pending_at','INTEGER'),('reminded_at','INTEGER')):
+                   ('cleared_at','INTEGER'),('pending_by','TEXT'),('pending_at','INTEGER'),('reminded_at','INTEGER'),
+                   ('disposition','TEXT')):
   if name not in present:db.execute(f'ALTER TABLE questions ADD COLUMN {name} {kind}')
  db.commit();return db
 
@@ -391,6 +392,7 @@ def main():
   if name=='show':command.add_argument('--offset',type=int,default=0)
   if name=='ack':
    command.add_argument('--no-relay',metavar='REASON',help='acknowledge a linked answer the requester must not hear, with the reason')
+   command.add_argument('--unsettled',metavar='REASON',help='the reply did not settle the decision (for example it asks a question back): keep the blockers it would clear')
  w=sub.add_parser('watch');w.add_argument('--lane')
  listing=sub.add_parser('list');listing.add_argument('--offset',type=int,default=0)
  sub.add_parser('reconcile')
@@ -428,7 +430,9 @@ def main():
    if not row:raise ValueError('unknown question')
    if a.cmd=='transfer':row=transfer(db,a.id,a.lane)
    elif a.cmd=='ack':
-    if CUSTODY.fullmatch(row['lane']):
+    if a.unsettled is not None and not a.unsettled.strip():raise ValueError('--unsettled needs a reason')
+    # A worker's staff question transferred to custody may still get a reply that settles nothing; only that ack is allowed.
+    if CUSTODY.fullmatch(row['lane']) and not (a.unsettled and row['audience']!='owner'):
      raise ValueError(f"custody question: apply the answer with helio pr phase decide --issue {CUSTODY.fullmatch(row['lane'])[1]} --question {a.id}")
     if row['status']!='answered':raise ValueError('cannot acknowledge an unanswered question')
     obligations['activate_question'](STATE,a.id)
@@ -441,12 +445,17 @@ def main():
      obligations['waive'](STATE,f'question:{a.id}',a.no_relay)
     if link and link['topic']:
      topic=obligations['conversation'](STATE,link['topic'])
-     if topic and topic['status'] in ('open','on_hold'):
+     if topic and topic['status'] in ('open','on_hold') and not a.unsettled:  # an unsettled reply keeps it open
       raise ValueError(f"close the conversation after handling the decision: helio conversation close {link['topic']} OUTCOME")
     # A clicked answer keeps its text until the watcher has posted it publicly; it clears the text afterwards.
     unposted=row['answer_source']=='component' and row['announced_at'] is None
-    write(db,a.id,'done','answered',question='',**({} if unposted else {'answer_text':None}));row=db.execute('SELECT * FROM questions WHERE id=?',(a.id,)).fetchone()
-    unblocked=clear_blockers(a.id,row['lane'])
+    # The unsettled mark is part of the same conditional update; answer_source stays as is for the click announcement.
+    write(db,a.id,'done','answered',question='',**({} if unposted else {'answer_text':None}),
+          **({'disposition':'unsettled'} if a.unsettled else {}));row=db.execute('SELECT * FROM questions WHERE id=?',(a.id,)).fetchone()
+    # Issue 67: a staff reply that asked a question back cleared the worker's decision blocker, and the lead had to
+    # re-block it without a question, which only the owner could then clear. An unsettled reply keeps the blocker,
+    # still named by this question, so the decision that follows clears it.
+    unblocked=[] if a.unsettled else clear_blockers(a.id,row['lane'])
    elif a.cmd=='withdraw':
     # A sent question that no longer matters (policy changed, answered elsewhere) would otherwise stay pending forever.
     if row['status']!='awaiting_answer':raise ValueError('can only withdraw a sent, unanswered question; use cancel for unsent ones')

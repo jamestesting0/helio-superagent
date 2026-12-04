@@ -52,10 +52,11 @@ def changed_tests(tree: Path, base: str, head: str) -> list[str]:
 
 
 def proof(project: Path, head: str, tests: list[str], *, full: bool = True,
-          base: str = "origin/main") -> tuple[Counts, Counts, Counts | None]:
+          base: str = "origin/main", python: Path | None = None) -> tuple[Counts, Counts, Counts | None]:
+    """`python` is the verification interpreter (helio_pr_verification.interpreter); the project's own by default."""
     if not tests:
         raise Failed("change at least one Python test module under tests/")
-    python = project / ".venv/bin/python"
+    python = python or project / ".venv/bin/python"
     with tempfile.TemporaryDirectory(prefix="helio-proof-") as temporary:
         root = Path(temporary)
         trees = []

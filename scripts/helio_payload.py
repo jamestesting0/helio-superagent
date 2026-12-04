@@ -111,7 +111,7 @@ INBOUND_FILES = (
     "conversations/question-answer.test.ts", "conversations/question-answer.ts", "conversations/receipts.test.ts",
     "conversations/reply-guard.ts", "conversations/reply-once.test.ts", "conversations/reply-once.ts",
     "conversations/terminal-notification.ts", "conversations/terminal-notification.test.ts",
-    "conversations/followup-status.ts", "conversations/closure.ts", "conversations/topics.test.ts",
+    "conversations/followup-status.ts", "conversations/closure.ts", "conversations/closure.test.ts", "conversations/topics.test.ts",
     "conversations/reply-settlement.ts", "conversations/fulfillment.test.ts",
     "conversations/notice-store.ts",
     "conversations/pending-input.ts",

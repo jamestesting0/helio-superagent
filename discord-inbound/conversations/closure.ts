@@ -10,11 +10,15 @@ export function closureText(row: Pick<Conversation, "topic" | "outcome" | "issue
   const title = `**${row.topic.replace(/[*_`~|]/g, "")}**`;
   const number = row.issue ? /\/issues\/(\d+)$/.exec(row.issue)?.[1] : undefined;
   const link = row.issue && number ? `[Issue #${number}](<${row.issue}>)` : undefined;
+  const tail = link ? ` ${link}` : "";
+  // Plain sentences for the people who asked: never internal outcome codes ("closed as irrelevant", "as declined").
   switch (row.outcome) {
     case "issue": return link ? `${title} is now tracked in ${link}. I'll ping you when it's live.` : `${title} is now tracked as an issue.`;
-    case "declined": case "not-a-bug": case "duplicate": case "irrelevant":
-      return `${title} was closed as ${row.outcome.replace(/[-_]/g, " ")}.${link ? ` ${link}` : ""}`;
-    default: return `${title} is resolved.${link ? ` ${link}` : ""}`;
+    case "duplicate": return `${title} was closed as a duplicate.${tail}`;
+    case "not-a-bug": return `${title} was looked into: it works as intended, so nothing will change.${tail}`;
+    case "declined": return `${title} was closed without a change.${tail}`;
+    case "answered": return `${title} was answered.${tail}`;
+    default: return `${title} was closed.${tail}`; // irrelevant, timed out or other: no claim that anything was fixed
   }
 }
 

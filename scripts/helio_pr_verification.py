@@ -5,17 +5,20 @@
 """Submit-owned test evidence; run through helio pr submit or helio autofix submit."""
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
+import shutil
 import sqlite3
 import subprocess
 import tempfile
 import time
-from typing import Final, Protocol, TypedDict
+from typing import Final, Iterator, Protocol, TypedDict
 
 PROOF: Final = runpy.run_path(str(Path(__file__).with_name("helio_regression_proof.py")))
 PROBE: Final = """
@@ -23,6 +26,24 @@ import importlib.metadata, json, pathlib, sys
 print(json.dumps({"python": str(pathlib.Path(sys.executable).resolve()), "version": sys.version,
  "distributions": sorted((d.metadata.get("Name", ""), d.version) for d in importlib.metadata.distributions())}))
 """
+# Imports every test module without running it: a missing or incompatible dependency shows up as a loader error.
+IMPORT_PROBE: Final = """
+import json, pathlib, sys, unittest
+root, output = sys.argv[1:]
+sys.path.insert(0, root)
+loader = unittest.TestLoader()
+loader.discover('tests')
+pathlib.Path(output).write_text(json.dumps([str(error).strip().splitlines()[-1] for error in loader.errors]))
+"""
+PROBE_RUNNER: Final = """
+import sys, unittest
+root, name = sys.argv[1:]
+sys.path.insert(0, root)
+result = unittest.TextTestRunner(verbosity=1).run(unittest.TestLoader().loadTestsFromName(name))
+sys.exit(0 if result.wasSuccessful() and result.testsRun else 1)
+"""
+STAMP: Final = "helio-requirements.json"  # inside .venv: main's manifests and the installed set it was synced to
+MAIN: Final = "origin/main"  # the only reviewed source of shared-interpreter packages
 
 
 class Refused(RuntimeError):
@@ -128,9 +149,191 @@ def command(argv: list[str], cwd: Path) -> str:
     return result.stdout
 
 
-def snapshot(project: Path, head: str, runner: str) -> Inputs:
+def requirement_files(project: Path, revision: str) -> dict[str, str]:
+    """The repository-root requirements*.txt files at `revision`, as path -> blob id."""
+    files = {}
+    for record in command(["git", "ls-tree", "-z", revision], project).split("\0"):
+        if not record:
+            continue
+        metadata, path = record.split("\t", 1)
+        if path.startswith("requirements") and path.endswith(".txt"):
+            files[path] = metadata.split()[2]
+    return files
+
+
+def installed(python: Path, cwd: Path) -> str:
+    """Digest of the distributions an interpreter has now (detects hand edits a stamp alone would miss)."""
+    environment = json.loads(command([str(python), "-I", "-c", PROBE], cwd))
+    return digest(json.dumps(environment["distributions"], sort_keys=True))
+
+
+def uv_command() -> tuple[str, dict[str, str]]:
+    uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
+    if not os.access(uv, os.X_OK):
+        raise Refused("uv is required to sync an interpreter with main's requirements")
+    # Inherited UV_*/PIP_* settings (an index URL, a constraint file) must not redirect what gets installed.
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("UV_", "PIP_"))}
+    env["UV_INDEX_STRATEGY"] = "unsafe-best-match"  # requirements.txt adds PyTorch indexes, as in CI
+    return uv, env
+
+
+def uv_requirements(project: Path, files: dict[str, str], python: Path) -> None:
+    """`uv pip install` (dependencies resolved) of main's root requirements files, from the exact blobs that were
+    hashed, so a fetch in between cannot change what is installed; never a task's files, never the checkout's uv
+    configuration."""
+    uv, env = uv_command()
+    with tempfile.TemporaryDirectory(prefix="helio-requirements-") as temporary:
+        argv = [uv, "pip", "install", "--no-config", "--python", str(python)]
+        for path, blob in sorted(files.items()):  # root-level names only; -r lines inside resolve next to them
+            (Path(temporary) / path).write_text(command(["git", "cat-file", "blob", blob], project))
+            argv += ["-r", str(Path(temporary) / path)]
+        result = subprocess.run(argv, cwd=temporary, capture_output=True, text=True, timeout=3600, env=env)
+    if result.returncode:
+        raise Refused("installing main's requirements failed: " + (result.stderr or result.stdout).strip()[-600:])
+
+
+def sync(project: Path) -> None:
+    """Install main's requirements into the shared interpreter unless it already matches them (caller holds the lock).
+
+    The shared .venv also serves beta, the browser helper and workers' focused tests, so it is only ever added to,
+    never pruned; proofs do not use it (see `interpreter`). The stamp holds main's manifests digest and the installed
+    digest, so a hand edit is synced again."""
+    files = requirement_files(project, MAIN)
+    if not files:
+        return
+    python, stamp = project / ".venv/bin/python", project / ".venv" / STAMP
+    wanted = digest(json.dumps(files, sort_keys=True))
+    try:
+        recorded = json.loads(stamp.read_text())
+    except (OSError, ValueError):
+        recorded = {}
+    if recorded.get("manifests") == wanted and recorded.get("installed") == installed(python, project):
+        return
+    uv_requirements(project, files, python)
+    stamp.write_text(json.dumps({"manifests": wanted, "installed": installed(python, project)}) + "\n")
+
+
+@contextmanager
+def environment(project: Path) -> Iterator[None]:
+    """The shared interpreter, synced with main's requirements under its lock (exclusive to sync, shared while used).
+
+    The shared .venv stayed on a three-week-old requirements set while main moved to interactions.py 6.0 and added
+    discord.py-self, so every proof failed to import tests until someone patched it by hand (issue 67, 2026-12-04)."""
+    venv = project / ".venv"
+    if not venv.is_dir():
+        yield  # no shared interpreter here; its user reports a missing python itself
+        return
+    with (venv / "helio-sync.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        sync(project)
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        yield
+
+
+def ensure_environment(project: Path) -> None:
+    """Sync the shared interpreter once without holding it (beta: a long-running bot must not block later syncs)."""
+    with environment(project):
+        pass
+
+
+def bare_interpreter(project: Path) -> Path:
+    """Main declares no requirements: verify with a clean standard-library venv of the project's Python, never the
+    shared one, so a package left behind there (or by a removed last requirements file) cannot pass a proof."""
+    root = verification_root()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = root / "no-requirements"
+    python, stamp = target / "bin/python", target / "helio-verified.json"
+    with (root / "build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            recorded = json.loads(stamp.read_text())
+        except (OSError, ValueError):
+            recorded = {}
+        if not python.exists() or recorded.get("installed") != installed(python, project):
+            shutil.rmtree(target, ignore_errors=True)
+            base = project / ".venv/bin/python"
+            if not base.exists():
+                raise Refused(f"{base} is missing; it is the Python version the project is verified with")
+            command([str(base), "-m", "venv", "--without-pip", str(target)], project)
+            stamp.write_text(json.dumps({"manifests": None, "installed": installed(python, project)}) + "\n")
+    return python
+
+
+def verification_root() -> Path:
+    return Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state"))) / "verify-venvs"
+
+
+def interpreter(project: Path) -> Path:
+    """The interpreter every proof and suite runs with.
+
+    A dedicated environment per main requirements set, built from an empty venv with a resolving install, so it
+    holds main's requirements and their dependencies and nothing else, as CI's fresh install does: a package
+    installed by hand, or one main dropped, can never make a proof pass that CI would fail. It lives under Helio's
+    state, is used by nothing else, and is rebuilt if its installed set ever differs from what was built. Builds
+    other than this one and the newest previous are removed once a day old, so no running proof loses its own.
+    A repository without requirements files keeps using its project interpreter."""
+    files = requirement_files(project, MAIN)
+    if not files:
+        return bare_interpreter(project)
+    ensure_environment(project)  # the shared interpreter follows main too, for workers' focused tests and beta
+    wanted = digest(json.dumps(files, sort_keys=True))
+    root = verification_root()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = root / wanted[:16]
+    python, stamp = target / "bin/python", target / "helio-verified.json"
+    with (root / "build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # one builder; a concurrent proof waits and then finds it ready
+        try:
+            recorded = json.loads(stamp.read_text())
+        except (OSError, ValueError):
+            recorded = {}
+        if recorded.get("manifests") == wanted and python.exists() and recorded.get("installed") == installed(python, project):
+            return python
+        shutil.rmtree(target, ignore_errors=True)  # missing, half-built or edited: build it again from nothing
+        uv, env = uv_command()
+        base = project / ".venv/bin/python"
+        result = subprocess.run([uv, "venv", "--quiet", "--no-config", *(["--python", str(base)] if base.exists() else []),
+                                 str(target)], cwd=root, capture_output=True, text=True, timeout=600, env=env)
+        if result.returncode:
+            raise Refused("creating the verification interpreter failed: " + (result.stderr or result.stdout).strip()[-600:])
+        uv_requirements(project, files, python)
+        stamp.write_text(json.dumps({"manifests": wanted, "installed": installed(python, project)}) + "\n")
+        built = lambda path: (path / "helio-verified.json").stat().st_mtime if (path / "helio-verified.json").exists() else 0
+        others = sorted((path for path in root.iterdir() if path.is_dir() and path != target), key=built)
+        for old in others[:-1]:
+            if time.time() - built(old) > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+    return python
+
+
+def environment_check(project: Path, revision: str, probe: str | None = None) -> str:
+    """The lead's re-check before clearing an environment blocker: main's requirements are installed, every test
+    module of the task's revision imports with the verification interpreter, and the check that failed (the worker's
+    recorded probe: a unittest name) now passes."""
+    command(["git", "fetch", "--quiet", "origin", "main"], project)  # main as it is now
+    python = interpreter(project)
+    with tempfile.TemporaryDirectory(prefix="helio-env-") as temporary:
+        tree, output = Path(temporary) / "tree", Path(temporary) / "errors.json"
+        command(["git", "worktree", "add", "--detach", str(tree), revision], project)
+        try:
+            command([str(python), "-I", "-c", IMPORT_PROBE, str(tree), str(output)], tree)
+            errors = json.loads(output.read_text())
+            if not errors and probe:
+                # Isolated (-I) like the proof's runner: no PYTHONPATH or user site can make it pass only here.
+                failed = subprocess.run([str(python), "-I", "-c", PROBE_RUNNER, str(tree), probe], cwd=tree,
+                                        capture_output=True, text=True, timeout=600)
+                if failed.returncode:
+                    raise Refused(f"the recorded probe {probe} still fails: " + (failed.stderr or failed.stdout).strip()[-400:])
+        finally:
+            command(["git", "worktree", "remove", "--force", str(tree)], project)
+    if errors:
+        raise Refused(f"{len(errors)} test module(s) still fail to import: " + "; ".join(errors[:3])[:600])
+    return f"revision={revision[:12]} imports=ok" + (f" probe={probe} passed" if probe else "")
+
+
+def snapshot(project: Path, head: str, runner: str, python: Path | None = None) -> Inputs:
     """Read the actual test interpreter and immutable dependency manifests."""
-    environment = json.loads(command([str(project / ".venv/bin/python"), "-I", "-c", PROBE], project))
+    environment = json.loads(command([str(python or interpreter(project)), "-I", "-c", PROBE], project))
     manifests = {}
     for record in command(["git", "ls-tree", "-r", "-z", head], project).split("\0"):
         if not record:
@@ -162,29 +365,31 @@ def check_suite(suite: Suite) -> None:
 def full_suite(project: Path, head: str) -> Suite:
     started = time.time()
     runner = PROOF["RUNNER"]
-    inputs = snapshot(project, head, runner)
+    python = interpreter(project)
+    inputs = snapshot(project, head, runner, python)
     with tempfile.TemporaryDirectory(prefix="helio-pr-") as temporary:
         tree, output = Path(temporary) / "tree", Path(temporary) / "result.json"
         command(["git", "worktree", "add", "--detach", str(tree), head], project)
         try:
-            command([str(project / ".venv/bin/python"), "-I", "-c", runner, str(tree), str(output)], tree)
+            command([str(python), "-I", "-c", runner, str(tree), str(output)], tree)
             counts = json.loads(output.read_text())
         finally:
             command(["git", "worktree", "remove", "--force", str(tree)], project)
     suite: Suite = {"counts": counts, "inputs": inputs, "started_at": started,
                     "finished_at": time.time(), "regressions": []}
     check_suite(suite)
-    if snapshot(project, head, runner) != inputs:
+    if snapshot(project, head, runner, python) != inputs:
         raise Refused("test interpreter or dependencies changed during verification")
     return suite
 
 
 def regression(project: Path, head: str, tests: list[str], suite: Suite, *, base: str) -> Suite:
+    python = interpreter(project)
     try:
-        before, after, _ = PROOF["proof"](project, head, tests, full=False, base=base)
+        before, after, _ = PROOF["proof"](project, head, tests, full=False, base=base, python=python)
     except PROOF["Failed"] as error:
         raise Refused(str(error)) from error
-    if snapshot(project, head, PROOF["RUNNER"]) != suite["inputs"]:
+    if snapshot(project, head, PROOF["RUNNER"], python) != suite["inputs"]:
         raise Refused("verification inputs changed during regression proof")
     result: Suite = {**suite, "finished_at": time.time(), "regressions": [
         {"base": base, "head": head, "tests": tests, "before": asdict(before), "after": asdict(after)}]}
@@ -194,15 +399,16 @@ def regression(project: Path, head: str, tests: list[str], suite: Suite, *, base
 
 def autofix_result(project: Path, head: str, tests: list[str], *, base: str | None = None) -> Suite:
     started = time.time()
-    inputs = snapshot(project, head, PROOF["RUNNER"])
+    python = interpreter(project)
+    inputs = snapshot(project, head, PROOF["RUNNER"], python)
     base = base or command(["git", "rev-parse", "origin/main"], project).strip()
     try:
-        before, after, whole = PROOF["proof"](project, head, tests, base=base)
+        before, after, whole = PROOF["proof"](project, head, tests, base=base, python=python)
     except PROOF["Failed"] as error:
         raise Refused(str(error)) from error
     if whole is None:
         raise Refused("automatic-fix verification omitted the full suite")
-    if snapshot(project, head, PROOF["RUNNER"]) != inputs:
+    if snapshot(project, head, PROOF["RUNNER"], python) != inputs:
         raise Refused("verification inputs changed during automatic-fix proof")
     result: Suite = {"counts": asdict(whole), "inputs": inputs, "started_at": started,
                      "finished_at": time.time(), "regressions": [

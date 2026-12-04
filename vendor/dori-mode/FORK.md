@@ -161,3 +161,9 @@ abandoned, but are never silently certified or assigned weaker acceptance.
 Exposes the stop path `reclaimLane` already had (used by `abandon --stop`): after `dori pause` interrupts a running
 turn and pauses its goal, `reclaim --stop` checkpoints the paused, stop-ready session and releases its slot, refusing
 if the lane revision changed since it was read. The plain `reclaim` (idle sessions only) is unchanged.
+
+## Discord text drops HTML comments (2026-12-04)
+
+`discordText` removes `<!-- ... -->` outside code spans and quotes before sending; a comment on its own line goes
+with its line break, an inline one goes alone, and only the message end is trimmed. Discord renders comments verbatim, so text copied from GitHub showed hidden markers and hashes
+(an issue-closure notice did). Text without comments is unchanged.

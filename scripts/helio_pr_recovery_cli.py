@@ -39,11 +39,13 @@ def register(prs: argparse._SubParsersAction) -> None:
             phase.add_argument("--event", required=True)
             phase.add_argument("--no-completion", metavar="REASON",
                                help="acknowledge a ready or settled event whose requester must not be told, with the reason")
-    decide = phases.add_parser("decide", help="apply the owner's answer to a custody question, then close it")
+    decide = phases.add_parser("decide", help="apply an answer to a custody decision, then close its question")
     decide.add_argument("--issue", type=int, required=True)
     decide.add_argument("--question", help="the answered custody question")
-    decide.add_argument("--option", help="the chosen option; required for a typed reply or a later message")
-    decide.add_argument("--message", help="a later owner message that answers it (needs --channel and --option)")
+    decide.add_argument("--option", help="the chosen option; required for a typed reply or a later owner message")
+    decide.add_argument("--message", help="a later message that answers it (needs --channel): the requester's or trusted "
+                                          "staff's decision on a worker's product question, otherwise the owner's "
+                                          "(with --option)")
     decide.add_argument("--channel")
     decide.add_argument("--title", help="title of the issue a follow-up or related option creates")
     decide.add_argument("--body-file", type=Path, help="requirements of the issue a follow-up or related option creates")

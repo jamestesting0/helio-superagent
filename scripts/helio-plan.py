@@ -41,6 +41,7 @@ PUBLICATION = runpy.run_path(str(HERE / "helio_pr_publication.py"))
 ISSUES = runpy.run_path(str(HERE / "helio_issues.py"))
 AUTHORITY = runpy.run_path(str(HERE / "helio_pr_authority.py"))
 WORK = runpy.run_path(str(HERE / "helio-work.py"))
+APPROVAL = runpy.run_path(str(HERE / "helio_approval.py"))
 POLICY = runpy.run_path(str(HERE / "helio_runtime_policy.py"))
 REQUEST_CLI = runpy.run_path(str(HERE / "helio_plan_request_cli.py"))
 PLAN_SOURCE = runpy.run_path(str(HERE / "helio_plan_source.py"))
@@ -58,6 +59,7 @@ REPO = os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot")
 MARKER = "<!-- helio-plan v1 -->"
 DATA = re.compile(r"<!-- helio-plan-data:([A-Za-z0-9+/=]+) -->\s*\Z")
 LABEL = "helio-plan"
+BLOCKER_KINDS = ("decision", "clarification", "environment", "authority")
 HASHED = ("title", "size", "live_beta", "in_short", "why", "scope", "decisions", "open_questions", "done_when", "risks")
 FIELDS = set(HASHED) | {"technical_notes", "change_note"}
 SIZES = ("Small", "Medium", "Large")
@@ -774,29 +776,78 @@ def custody_store() -> object:
     return ISSUES["Issues"](REPO, Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state"))))
 
 
+def submitted(store: object, wait: object | None, issue: int, now: datetime.datetime) -> bool:
+    """Whether this phase already has submit-owned evidence or a PR. Autofix lanes never hold a work request, so
+    deriving the stage from one labelled every autofix blocker post-submit and locked the lead out (issue 67)."""
+    if wait is None:
+        try:
+            WORK["available"](REPO, issue, now)
+            return False
+        except WORK["Refused"]:
+            return (WORK["bugfix"](REPO, issue) or {}).get("status") not in ("starting", "started", "queued", "blocked")
+    if wait.data.get("pr"):
+        return True
+    with store.operations() as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='pr_verifications'").fetchone() is None:
+            return False
+        records = db.execute("SELECT record FROM pr_verifications WHERE repo=? AND issue=?", (store.repo, issue)).fetchall()
+    return any(json.loads(record)["context"].get("generation") == wait.generation for (record,) in records)
+
+
 def block_work(args: argparse.Namespace) -> list[str]:
     reason = " ".join(args.reason.split())[:300]
-    try:
-        WORK["available"](REPO, args.issue, args.now)
-        stage = "pre-submit"
-    except WORK["Refused"]:
-        stage = "post-submit"
     question = getattr(args, "question", None)
-    need = "clarification" if getattr(args, "kind", "decision") == "clarification" and not question else None
-    marked = WORK["block"](REPO, args.issue, reason, args.now, question, need)
+    kind = getattr(args, "kind", "decision")
+    # The kind says who clears it: the lead (clarification, environment) or the owner (authority). A decision, or a
+    # clarification someone was asked about, is cleared by that answer or the requester's or trusted staff's message.
+    need = None if kind == "decision" or (kind == "clarification" and question) else kind
+    if need == "environment" and question:
+        raise Refused("an environment blocker is repaired by the lead, not answered: record it without --question")
+    if getattr(args, "probe", None) and need != "environment":
+        raise Refused("--probe records the failing check of an environment blocker; use it with --kind environment")
     store = custody_store()
     wait = PR_RECOVERY_CLI["S"]["load"](store, args.issue)
+    if question:
+        linked = PR_RECOVERY_CLI["C"]["E"]["question"](store, question)
+        lanes = {f"custody-issue{args.issue}", *([wait.data["lane"]] if wait is not None else [])}
+        if linked and (linked["lane"] not in lanes or linked["audience"] == "owner"):
+            raise Refused(f"question {question} belongs to {linked['lane']} ({linked['audience']}), not to issue "
+                          f"#{args.issue}'s worker; link only this lane's own question to the requester or staff")
+    if need == "environment" and wait is None:
+        raise Refused("an environment blocker needs this issue's custody record, which holds its re-check; record it "
+                      "as a decision for the owner instead")
+    stage = "post-submit" if submitted(store, wait, args.issue, args.now) else "pre-submit"
+    current = (wait.data.get("blocked") or {}) if wait is not None else {}
+    if current and current.get("stage") != "controller" and current.get("need") != need:
+        # Who may clear a blocker follows its kind; re-recording it as another kind would leave the old rules in force.
+        raise Refused(f"issue #{args.issue} already has a {current.get('need') or 'decision'} blocker; clear it before "
+                      f"recording a {kind} blocker")
+    marked = WORK["block"](REPO, args.issue, reason, args.now, question, need)
     if wait is not None and not wait.data["terminal"] and wait.data["acknowledgment"] != wait.generation:
-        PR_RECOVERY_CLI["P"]["block"](store, wait, reason, stage, question, args.now.timestamp(), need)
+        wait = PR_RECOVERY_CLI["P"]["block"](store, wait, reason, stage, question, args.now.timestamp(), need,
+                                             getattr(args, "probe", None) if need == "environment" else None)
         marked = True
     if not marked:
         raise Refused(f"issue #{args.issue} has no unfinished authorized or bug-fix work to block")
-    if need:  # the worker needs a how-to answer, never a silent stop
+    if need == "clarification":  # the worker needs a how-to answer, never a silent stop
         return [f"WORK_CLARIFY issue={args.issue} stage={stage} question={json.dumps(reason)} "
                 f"next=\"helio work unblock --issue {args.issue} --lead --reason ANSWER\" (within the task's scope; a product, "
                 "scope or authority choice goes to the requester instead)"]
+    if need == "environment":
+        return [f"WORK_BLOCKED issue={args.issue} stage={stage} kind=environment reason={json.dumps(reason)} "
+                f"next=\"the lead repairs it, then helio work unblock --issue {args.issue} --lead --reason WHAT_WAS_FIXED "
+                "(it re-checks the environment before clearing)\""]
+    if need == "authority":
+        if wait is None:  # no controller to ask: the lead asks the owner and links the question
+            return [f"WORK_BLOCKED issue={args.issue} stage={stage} kind=authority reason={json.dumps(reason)} "
+                    f"next=\"ask the owner with helio question ask --audience owner, then helio work block --issue "
+                    f"{args.issue} --kind authority --reason R --question ID\""]
+        after = custody_tick(store, wait, args.now.timestamp())[1]
+        return [f"WORK_BLOCKED issue={args.issue} stage={stage} kind=authority reason={json.dumps(reason)} {after} "
+                f"next=\"the owner is asked now; apply the answer with helio pr phase decide --issue {args.issue}\""]
     return [f"WORK_BLOCKED issue={args.issue} stage={stage} reason={json.dumps(reason)}"
-            + (f" clear=helio work unblock --issue {args.issue} --question {question}" if question else
+            + (f" clear=\"helio work unblock --issue {args.issue} --question {question}, or --message M --channel C "
+               "for the requester's or trusted staff's later decision\"" if question else
                f" next=\"ask the requester now with helio question ask, then helio work block --issue {args.issue} "
                "--reason R --question ID\"")]
 
@@ -805,10 +856,15 @@ def answered_question(issue: int, question: str) -> str:
     """The answer must come from this job's lane and from the owner or a currently trusted user."""
     path = Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state"))) / "discord-questions.sqlite"
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        row = db.execute("SELECT lane,status,answer_author FROM questions WHERE id=?", (question,)).fetchone()
+        columns = {column[1] for column in db.execute("PRAGMA table_info(questions)")}
+        disposition = "disposition" if "disposition" in columns else "NULL"
+        row = db.execute(f"SELECT lane,status,answer_author,{disposition} FROM questions WHERE id=?", (question,)).fetchone()
     if row is None:
         raise Refused(f"unknown question {question}")
-    lane_key, status, author = row
+    lane_key, status, author, disposition = row
+    if disposition == "unsettled":
+        raise Refused(f"question {question}'s reply was acknowledged as unsettled; apply the later decision with "
+                      "--message M --channel C")
     state = path.parent
     record = next((json.loads(p.read_text()) for p in (state / "lanes" / f"{lane_key}.json", state / "lanes/archive" / f"{lane_key}.json")
                    if re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,60}", lane_key) and p.is_file()), None)
@@ -820,7 +876,7 @@ def answered_question(issue: int, question: str) -> str:
     trusted = POLICY["values"](os.environ).get("DORI_DISCORD_TRUSTED_IDS", "").split(",")
     if author != os.environ.get("DORI_DISCORD_OWNER_ID") and author not in trusted:
         raise Refused(f"question {question} was not answered by the owner or a current trusted user")
-    return f"answered question {question}"
+    return f"answered question {question}", author
 
 
 def record_grant(issue: int, identity: str, now: datetime.datetime) -> str:
@@ -847,6 +903,17 @@ def decide(args: argparse.Namespace, gh: GitHub, discord: DiscordReader) -> list
     owner = os.environ.get("DORI_DISCORD_OWNER_ID", "")
     escalation, blocked = wait.data.get("escalation") or {}, wait.data.get("blocked") or {}
     now = args.now.timestamp()
+    worker_decision = (blocked and blocked.get("stage") != "controller" and blocked.get("need") != "authority"
+                       and escalation.get("kind", "worker-blocked") == "worker-blocked")
+    if args.message and worker_decision and not args.option:
+        # A worker's product or scope question is the requester's or trusted staff's to settle (owner decision
+        # 2026-12-04): their message clears it under the same live-source rules as helio work unblock --message.
+        # Issue 67 sat 3.5 hours because this command accepted only the owner.
+        if not args.channel:
+            raise Refused("a later decision needs --message and --channel")
+        lines = unblock_work(argparse.Namespace(issue=args.issue, question=None, message=args.message, channel=args.channel,
+                                                named=False, lead=False, now=args.now), discord)
+        return lines + [f"PHASE_DECIDED issue={args.issue} message={args.message} transition=requester-unblock"]
     if args.message:
         if not (args.channel and args.option):
             raise Refused("a later answer needs --message, --channel and --option")
@@ -855,6 +922,8 @@ def decide(args: argparse.Namespace, gh: GitHub, discord: DiscordReader) -> list
             author = source["verify_source"](source["payload"], source["live"], source["owner"], source["trusted"], source["channel_ok"])
         except source["Refused"] as error:
             raise Refused(str(error)) from None
+        if blocked:
+            decision_binding(args.issue, source["live"], blocked, True)  # an owner choice also postdates the blocker
         qid, option, evidence = escalation.get("question") or blocked.get("question"), args.option, f"owner message {args.message}"
     else:
         if not args.question:
@@ -871,17 +940,20 @@ def decide(args: argparse.Namespace, gh: GitHub, discord: DiscordReader) -> list
     questions = runpy.run_path(str(HERE / "helio-questions.py"))
 
     def close() -> None:
-        if qid and E["question"](store, qid):
-            with closing(questions["db_connect"]()) as db:
-                questions["close"](db, qid)
+        # The decision settles the owner's question and any worker question moved to custody: neither stays answerable.
+        moved = blocked.get("question") if blocked.get("transferred") else None
+        for question in {qid, moved} - {None}:
+            row = E["question"](store, question)
+            if row and row["lane"] == E["lane_key"](args.issue) and row["status"] != "done":
+                with closing(questions["db_connect"]()) as db:
+                    questions["close"](db, question)
 
     if blocked.get("transferred") and blocked.get("question") == qid and not args.message:
         # The worker's own question: the A2 answer rules (owner or a current trusted user) clear its blocker.
+        # unblock_work clears the blocker and escalation in one write and retires both questions; no second save here
+        # (it could clear a newer escalation).
         lines = unblock_work(argparse.Namespace(issue=args.issue, question=qid, message=None, channel=None, named=False,
                                                 lead=False, now=args.now), discord)
-        current = S["load"](store, args.issue)
-        S["save"](store, replace(current, data={**current.data, "escalation": None}))
-        close()
         return lines + [f"PHASE_DECIDED issue={args.issue} question={qid} transition=worker-unblock"]
     if escalation.get("question") != qid and not args.message:
         raise Refused(f"{qid} is not this issue's open custody decision")
@@ -1001,6 +1073,13 @@ def decide(args: argparse.Namespace, gh: GitHub, discord: DiscordReader) -> list
     return [f"PHASE_DECIDED issue={args.issue} kind={kind} option={json.dumps(option)} generation={wait.generation}"]
 
 
+def environment_recheck(project: Path, revision: str, probe: str | None = None) -> str:
+    try:
+        return VERIFICATION["environment_check"](project, revision, probe)
+    except VERIFICATION["Refused"] as error:
+        raise Refused(f"the environment re-check failed, so the blocker stays: {error}") from None
+
+
 def lead_unblock(args: argparse.Namespace) -> list[str]:
     """The lead clears a watchdog or stall blocker it diagnosed, or answers a worker's clarification within the task's
     existing authority. Worker decisions, holds and anything the owner was asked are refused."""
@@ -1018,14 +1097,25 @@ def lead_unblock(args: argparse.Namespace) -> list[str]:
         WORK["unblock"](REPO, args.issue, args.now, kind="clarification")
         return [f"WORK_UNBLOCKED issue={args.issue} by=lead-answer changed=true "
                 f"next=\"helio work start --issue {args.issue} --from-authorization --note-file FILE_WITH_THE_ANSWER\""]
-    if (wait.data.get("blocked") or {}).get("need") == "clarification" and not wait.data["blocked"].get("parked") \
+    need = (wait.data.get("blocked") or {}).get("need")
+    if need in ("clarification", "environment") and not wait.data["blocked"].get("parked") \
             and not (wait.data.get("escalation") or {}).get("question"):
         now = args.now.timestamp()
-        WORK["unblock"](REPO, args.issue, args.now, kind="clarification")
+        evidence = "lead answer: " + answer
+        if need == "environment":
+            # The repair is proven, not asserted: main's requirements are installed and every test module of the
+            # task's own revision imports with them (a failure only the task hits is not hidden by a healthy main).
+            project = Path(os.environ["HELIO_PROJECT"]).expanduser().resolve()
+            tree = P["lane"](store, wait).get("cwd")
+            revision = command(["git", "-C", tree, "rev-parse", "HEAD"]).strip() if tree else "origin/main"
+            checked = environment_recheck(project, revision, wait.data["blocked"].get("probe"))
+            evidence = f"lead repair: {answer} (re-check: {checked})"
+        WORK["unblock"](REPO, args.issue, args.now, kind=need)
         wait = P["unblock"](store, S["save"](store, replace(wait, data={**wait.data, "escalation": None})),
-                            "lead answer: " + answer, now, deliver=True)
+                            evidence, now, deliver=True)
         wait, after = custody_tick(store, wait, now)  # the worker wakes with the answer in its brief
-        return [f"WORK_UNBLOCKED issue={args.issue} by=lead-answer changed=true generation={wait.generation} {after}"]
+        by = "lead-answer" if need == "clarification" else "lead-repair"
+        return [f"WORK_UNBLOCKED issue={args.issue} by={by} changed=true generation={wait.generation} {after}"]
     blocked = wait.data.get("blocked") or {}
     stop = wait.data.get("stop") or {}
     controller_block = (blocked.get("stage") == "controller" and blocked.get("kind") in ("stalled", "no-progress")
@@ -1034,8 +1124,9 @@ def lead_unblock(args: argparse.Namespace) -> list[str]:
     clock_stall = not blocked and stop.get("kind") in ("stalled", "no-progress")
     if not (controller_block or clock_stall):
         held = f"a {blocked.get('stage') or 'worker'} blocker" if blocked else "no stall"
-        raise Refused(f"--lead clears only a controller stall or no-progress stop; issue #{args.issue} has {held}: "
-                      "this one needs its answer or the owner")
+        raise Refused(f"--lead clears only a controller stall, a clarification or an environment blocker; issue "
+                      f"#{args.issue} has {held}: this one needs its answer, the requester's or trusted staff's decision "
+                      "(helio work unblock --message M --channel C), or the owner")
     if (wait.data.get("escalation") or {}).get("question"):
         raise Refused("the owner was already asked; apply the answer with helio pr phase decide")
     now = args.now.timestamp()
@@ -1052,33 +1143,130 @@ def lead_unblock(args: argparse.Namespace) -> list[str]:
     return [f"WORK_UNBLOCKED issue={args.issue} by=lead changed=true generation={wait.generation} {after}"]
 
 
+def authored(text: str) -> str:
+    """The sender's own words: no code (fenced or inline) and no quotes (`>` lines or a `>>>` block to the end)."""
+    return re.sub(r"(`+)(?:(?!\1)[^\n])*?\1", " ", APPROVAL["instruction_text"](text))
+
+
+def decision_binding(issue: int, live: dict, blocked: dict, by_owner: bool, bot_id: str = "") -> None:
+    """A message settles only this blocker: sent after it was recorded and, unless the owner sent it, naming the issue
+    or replying to Helio's message that does. An old or unrelated staff message never clears a newer blocker."""
+    try:
+        sent = datetime.datetime.fromisoformat(str(live.get("timestamp", "")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        raise Refused("the message has no readable send time; ask for a fresh decision") from None
+    if blocked.get("at") and sent < blocked["at"]:
+        raise Refused("the message predates this blocker; apply a decision given after it")
+    if by_owner:
+        return
+    named = re.compile(rf"(?<![\w/])#{issue}\b|github\.com/{re.escape(REPO)}/issues/{issue}\b")
+    replied = live.get("referenced_message") or {}
+    from_helio = bool(bot_id) and str((replied.get("author") or {}).get("id", "")) == bot_id
+    if not (named.search(authored(str(live.get("content", ""))))
+            or (from_helio and named.search(str(replied.get("content", ""))))):
+        raise Refused(f"the message neither names issue #{issue} nor replies to Helio's message about it; ask the "
+                      "sender to reply to that message")
+
+
 def unblock_work(args: argparse.Namespace, discord: DiscordReader) -> list[str]:
     if getattr(args, "lead", False):
         return lead_unblock(args)
     if not args.question and not args.message:
         raise Refused("unblock needs --question, --message with --channel, or --lead with --reason")
+    store = custody_store()
+    S, P, E = PR_RECOVERY_CLI["S"], PR_RECOVERY_CLI["P"], PR_RECOVERY_CLI["C"]["E"]
+    wait = S["load"](store, args.issue)
+    blocked = (wait.data.get("blocked") or {}) if wait is not None else {}
+    escalation = (wait.data.get("escalation") or {}) if wait is not None else {}
+    owner = os.environ.get("DORI_DISCORD_OWNER_ID", "")
     if args.question:
-        evidence = answered_question(args.issue, args.question)
+        if getattr(args, "named", False) and blocked and blocked.get("question") != args.question:
+            # `helio question ack` names every acknowledged question; one this blocker does not wait on changes nothing.
+            return [f"WORK_UNBLOCKED issue={args.issue} by=\"answered question {args.question}\" changed=false"
+                    + (f" generation={wait.generation}" if wait is not None else "")]
+        if blocked and blocked.get("question") != args.question:
+            # Only the answer to this blocker's own question settles it, never another question from the same lane.
+            raise Refused(f"issue #{args.issue}'s blocker waits on question {blocked.get('question') or '(none linked)'}, "
+                          f"not {args.question}")
+        evidence, author = answered_question(args.issue, args.question)
     else:
         source = discord(args.message, args.channel)
         if source["payload"].get("channel_id") != args.channel:
             raise Refused("unblock request channel does not match the live message")
         try:
-            source["verify"](source["payload"], source["live"], "work", f"{REPO}#{args.issue}", None,
-                             source["owner"], source["trusted"], source["channel_ok"], source["is_dm"],
-                             source["bot_id"], now=args.now)
+            author = source["verify"](source["payload"], source["live"], "work", f"{REPO}#{args.issue}", None,
+                                      source["owner"], source["trusted"], source["channel_ok"], source["is_dm"],
+                                      source["bot_id"], now=args.now)
         except source["Refused"] as error:
             raise Refused(str(error)) from None
+        decision_binding(args.issue, source["live"], blocked, author == owner, str(source.get("bot_id") or ""))
+        if author == owner and escalation.get("question") and not E["staff_question"](wait):
+            # The owner was asked with options: an owner message is applied as the option it chose, never as a resume.
+            raise Refused(f"the owner was asked ({escalation['question']}); apply the owner's choice with helio pr phase "
+                          f"decide --issue {args.issue} --message {args.message} --channel {args.channel} --option LABEL")
         evidence = f"request {args.message}"
+    # Who may clear which blocker (owner decision 2026-12-04): staff settle product decisions and clarifications;
+    # authority, environment repairs, controller stops and the owner's own parks are never theirs. An environment
+    # blocker is cleared only through the lead's re-check, whoever sends a message.
+    if "environment" in {blocked.get("need")} | WORK["blocker_kinds"](REPO, args.issue):
+        raise Refused(f"an environment blocker is cleared by the lead after its re-check: helio work unblock "
+                      f"--issue {args.issue} --lead --reason WHAT_WAS_FIXED")
+    claimed = None
+    if author != owner:
+        if wait is None:
+            raise Refused(f"issue #{args.issue} has no managed custody record, so a staff decision cannot be bound to its "
+                          "blocker; the owner clears it")
+        kinds = {blocked.get("need")} | WORK["blocker_kinds"](REPO, args.issue)
+        if blocked.get("stage") == "controller":
+            raise Refused("a controller stop is cleared by the lead's diagnosis or the owner's decision")
+        if blocked.get("parked"):
+            raise Refused("the owner parked this blocker; only the owner resumes it")
+        if "authority" in kinds:
+            raise Refused("an authority blocker is the owner's to allow")
+        if blocked.get("releasing"):
+            raise Refused("the controller is still freeing this worker's slot; apply the decision once it reports done")
+        asked = escalation.get("question") if not E["staff_question"](wait) else None
+        row = E["question"](store, asked) if asked else None
+        if row and row["status"] in ("answering", "answered"):
+            raise Refused(f"the owner answered {asked} meanwhile; apply that answer with helio pr phase decide "
+                          f"--issue {args.issue} --question {asked}")
+        if row and row["status"] != "done":
+            # Last of all, claim the owner's unanswered question, conditional on the status just read: a tap being
+            # recorded or recorded meanwhile makes the claim fail and the owner's answer stands.
+            questions = runpy.run_path(str(HERE / "helio-questions.py"))
+            try:
+                with closing(questions["db_connect"]()) as db:
+                    questions["write"](db, asked, "done", row["status"], question="")
+            except ValueError:
+                raise Refused(f"the owner answered {asked} meanwhile; apply that answer with helio pr phase decide "
+                              f"--issue {args.issue} --question {asked}") from None
+            claimed = (asked, row["status"])
     named = args.question if getattr(args, "named", False) else None
     cleared = WORK["unblock"](REPO, args.issue, args.now, named)
-    store = custody_store()
-    wait = PR_RECOVERY_CLI["S"]["load"](store, args.issue)
-    if wait is not None and wait.data.get("blocked") and (named is None or wait.data["blocked"]["question"] == named):
-        wait = PR_RECOVERY_CLI["P"]["unblock"](store, wait, evidence, args.now.timestamp())
+    notes = []
+    if wait is not None and blocked and (named is None or blocked.get("question") == named):
+        # One custody write clears the blocker and its escalation; then both questions it held are retired.
+        try:
+            wait = P["unblock"](store, replace(wait, data={**wait.data, "escalation": None}), evidence, args.now.timestamp())
+        except BaseException:
+            if claimed:  # the settlement did not happen: give the owner back the question this claimed
+                questions = runpy.run_path(str(HERE / "helio-questions.py"))
+                with closing(questions["db_connect"]()) as db:
+                    questions["write"](db, claimed[0], claimed[1], "done")
+            raise
         cleared = True
+        for qid in {escalation.get("question"), blocked.get("question") if blocked.get("transferred") else None} - {None}:
+            row = E["question"](store, qid)
+            if not row or row["lane"] != E["lane_key"](args.issue) or row["status"] == "done":
+                continue
+            try:
+                questions = runpy.run_path(str(HERE / "helio-questions.py"))
+                with closing(questions["db_connect"]()) as db:
+                    questions["close"](db, qid)
+            except (ValueError, OSError, sqlite3.Error) as error:
+                notes.append(f"QUESTION_CLOSE_PENDING id={qid} reason={json.dumps(str(error)[:120])}")
     return [f"WORK_UNBLOCKED issue={args.issue} by={json.dumps(evidence)} changed={str(cleared).lower()}"
-            + (f" generation={wait.generation}" if wait is not None else "")]
+            + (f" generation={wait.generation}" if wait is not None else "")] + notes
 
 
 def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Suite], discord: DiscordReader) -> list[str]:
@@ -1261,8 +1449,15 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
     blocker.add_argument("--issue", type=positive, required=True)
     blocker.add_argument("--reason", required=True)
     blocker.add_argument("--question", help="the helio question ID whose answer resolves this blocker")
-    blocker.add_argument("--kind", choices=("clarification", "decision"), default="decision",
-                         help="clarification: a how-to question Helio answers; decision: needs the requester or owner")
+    blocker.add_argument("--probe", metavar="TEST", help="with --kind environment: the unittest name that failed "
+                                                         "(tests.test_x.Case.test_y); the lead's re-check must make it pass")
+    blocker.add_argument("--kind", choices=BLOCKER_KINDS, default="decision",
+                         help="clarification: a how-to question the lead answers; environment: a broken interpreter, "
+                              "dependency or tool the lead repairs; decision: a product or scope choice for the "
+                              "requester or trusted staff; authority: only the owner may allow it (asked at once)")
+    work_commands.add_parser("sync-env", example="helio work sync-env",
+                             help="install main's requirements into the shared project interpreter (locked; the only "
+                                  "way to repair it by hand)")
     unblocker = work_commands.add_parser("unblock", example='helio work unblock --issue 23 --question 6d1eabfab39a478db83b')
     unblocker.add_argument("--issue", type=positive, required=True)
     evidence = unblocker.add_mutually_exclusive_group(required=False)
@@ -1271,8 +1466,9 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
     unblocker.add_argument("--channel")
     unblocker.add_argument("--named", action="store_true", help="only blockers recorded with this --question")
     unblocker.add_argument("--lead", action="store_true",
-                           help="clear a controller stall after diagnosis, or answer a worker clarification (never a decision)")
-    unblocker.add_argument("--reason", help="what the lead diagnosed, or its answer; required with --lead")
+                           help="clear a controller stall after diagnosis, answer a worker clarification, or clear an "
+                                "environment blocker once its re-check passes (never a decision or authority)")
+    unblocker.add_argument("--reason", help="what the lead diagnosed or repaired, or its answer; required with --lead")
     prs = commands.add_parser("pr").add_subparsers(dest="pr_command", required=True, parser_class=ExampleParser)
     PR_RECOVERY_CLI["register"](prs)
     inspection = prs.add_parser("check").add_mutually_exclusive_group(required=True)
@@ -1336,6 +1532,16 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
             lines = start_work(args, gh, discord)
         elif args.command == "work" and args.work_command == "block":
             lines = block_work(args)
+        elif args.command == "work" and args.work_command == "sync-env":
+            project = Path(os.environ["HELIO_PROJECT"]).expanduser().resolve()
+            if not os.access(project / ".venv/bin/python", os.X_OK):
+                raise Refused(f"{project}/.venv/bin/python is missing; the shared interpreter must exist to be synced")
+            command(["git", "fetch", "--quiet", "origin", "main"], cwd=project)
+            try:
+                VERIFICATION["ensure_environment"](project)
+            except VERIFICATION["Refused"] as error:
+                raise Refused(str(error)) from None
+            lines = [f"ENV_SYNCED project={project} source=origin/main"]
         elif args.command == "work" and args.work_command == "unblock":
             if (args.message and not args.channel) or (args.named and not args.question):
                 unblocker.error("--message needs --channel; --named needs --question")
@@ -1390,7 +1596,7 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
         except (OSError, sqlite3.Error) as error:
             print(f"ISSUE_SYNC_PENDING issue={args.issue}: {type(error).__name__}; run helio issue sync")
     ok = ("PLAN_POSTED", "PLAN_APPROVED", "PLAN_ADOPTED", "PLAN_NONE", "PLAN_PR", "PLAN_DROPPED", "PLANS_AWAITING", "PLAN_REQUEST",
-          "WORK_AUTHORIZED", "WORK_STARTED", "WORK_IN_CUSTODY", "WORK_BLOCKED", "WORK_CLARIFY", "WORK_UNBLOCKED", "{")
+          "WORK_AUTHORIZED", "WORK_STARTED", "WORK_IN_CUSTODY", "WORK_BLOCKED", "WORK_CLARIFY", "WORK_UNBLOCKED", "ENV_SYNCED", "{")
     return 0 if lines and lines[0].startswith(ok) else 1
 
 

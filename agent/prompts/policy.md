@@ -20,7 +20,7 @@ Failed checks, merge conflicts, stale branches, rejected pushes and helper error
 
 Keep task branches current with remote main; preserve both intents without rewriting history or force-pushing. For synchronization, CI and repair, use issue-plan-workflow.md, "PR recovery and readiness", and the existing lane/submission gate. Changed code/main invalidates related checks; repeated monitor events create no task or announcement.
 
-Never edit Helio's own kit (~/helio-agent), installed files or controller state, even to unblock a task; report a Helio defect owner-only with the blocked job and evidence, then continue other work. Never wait on a condition your brief or the lead did not name: record it with `helio work block --reason R` (`--question QID` if a person decides).
+Never edit Helio's own kit (~/helio-agent), installed files or controller state, even to unblock a task; report a Helio defect owner-only with the blocked job and evidence, then continue. Repair `$HELIO_PROJECT/.venv` (not the kit) only with `helio work sync-env`. Never wait on a condition your brief or the lead did not name: `helio work block --kind KIND --reason R`.
 
 Fix task-caused failures. Investigate an unrelated failure enough to identify its owner and whether it blocks delivery; do not weaken checks or silently widen product scope. Escalate only when diagnosis leaves a genuine product conflict, unavailable access/resource, explicit hold or work beyond authority. State the cause, attempted recovery, remaining blocker and smallest decision needed. Continue independent work. A release refusal stops that action; it does not require a new approval for every repair.
 
