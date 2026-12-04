@@ -305,7 +305,15 @@ Use section 3 for readiness and profile/session connection, section 4 for accoun
 
 ## Live beta testing
 
-Follow sections 1-7 and the profile-specific beta maintenance runbook; shared work-policy.md retains test scope, credentials and authority boundaries.
+Follow sections 1-7 and the profile-specific beta maintenance runbook; work-policy.md keeps who may start beta and the production boundary.
+
+Use the supplied beta-only environment and shared $HELIO_PROJECT/.venv/bin/python, beta.py, elo_beta and disabled beta-to-main sync. Never use production tokens/database or substitute production for missing test resources. Use real supplied QA accounts through BrowserSkill; Helio's test-channel API 403 is not a QA failure and its API cannot replace the real UI.
+
+Test only in {{HELIO_TEST_CHANNEL}} and additional destinations currently under {{HELIO_TEST_CATEGORY}}; verify live channel/category once per session and every command's output routing on first use. Skip scenarios posting elsewhere; do not change production routing or expand inbound/learning allowlists. Related-thread testing does not permit passive thread/forum learning.
+
+Preserve unrelated beta state unless the profile's Beta data exception permits changing it. Preserve unrelated messages, drafts, account sessions and permissions; clean up only resources owned by the run. Use labelled fixtures and supplied accounts; verify identities/roles after switching and before each tab's first action. Same-profile tabs are not separate logins; never present one account as multi-account testing. Missing simultaneous sessions need owner-approved accounts/sessions and remain unverified.
+
+The owner handles logins/verification. Never copy profile data, extract tokens, add unapproved accounts, change permissions or replace missing authentication with an ephemeral profile. This policy supersedes historical Firefox-only, test-channel and no-browser-test instructions in checkout docs. Exercise real controls and durable state; mocks or seeding alone do not prove a live command works. Finish independent checks and report exactly which live checks remain unverified when blocked.
 
 ## Evidence and reporting
 
