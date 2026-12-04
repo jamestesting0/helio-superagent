@@ -516,7 +516,8 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         self.custody.poll(0)
         asked = self.wait().data["escalation"]["question"]
 
-        # When: the issue is closed and the controller passes again
+        # When: the issue is closed, with the worker's commits never pushed, and the controller passes again
+        self.custody.unpushed = True
         self.custody.publication.github.issue["state"] = "CLOSED"
         self.custody.poll(1)
 

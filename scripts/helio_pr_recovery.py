@@ -174,7 +174,8 @@ def closed_before_pr(store: Store, wait: Wait, run: Runner, now: float) -> Wait 
     if issue["state"] == "OPEN":
         return None
     reason = f"Issue #{wait.issue} was closed before any PR; its work stopped"
-    run(["dori", "abandon", wait.data["lane"], "--reason", reason])
+    # Unpushed commits stay in the kept worktree for review; the closed issue means nobody continues them here.
+    retired = run(["dori", "abandon", wait.data["lane"], "--reason", reason, "--with-unpushed"])
     blocked = wait.data.get("blocked") or {}
     asked = {(wait.data.get("escalation") or {}).get("question"), blocked.get("question") if blocked.get("transferred") else None}
     questions = runpy.run_path(str(HERE / "helio-questions.py"))
@@ -184,7 +185,7 @@ def closed_before_pr(store: Store, wait: Wait, run: Runner, now: float) -> Wait 
             with closing(questions["db_connect"]()) as db:
                 questions["close"](db, qid)
     wait = replace(wait, data={**wait.data, "terminal": True, "escalation": None})
-    return S["save"](store, S["notice"](wait, "decision", reason, now))
+    return S["save"](store, S["notice"](wait, "decision", f"{reason}. {' '.join(retired.split())[:400]}".rstrip(". "), now))
 
 
 def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Condition"]]:
