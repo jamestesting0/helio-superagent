@@ -29,6 +29,8 @@ Runner = Callable[[list[str]], str]
 Condition = tuple[str, str] | None
 
 LEAD_AFTER, OWNER_AFTER = 30 * 60, 90 * 60
+# A product decision already put to the requester or trusted staff is theirs; the owner is the fallback after a day.
+REQUESTER_AFTER = 24 * 3600
 CI_PENDING_BOUND, WORKER_QUIET = 3 * 3600, 30 * 60
 STOP, TAKE, TRY = "Stop this work", "I'll take it over", "Try again"
 BUSY = "Stop the worker and keep its checkpoint, then try again"
@@ -49,7 +51,12 @@ OPTIONS: dict[str, tuple[str, ...]] = {
 PARK = {TAKE, "Park it", "I'll fix CI"}
 NEXT = {
     "no-progress": "the lead inspects the worker pane and nudges it with a fact or records a blocker",
-    "worker-blocked": "the worker's blocker needs its answer or an owner decision",
+    "worker-blocked": "the worker's blocker needs its answer, or the requester's or trusted staff's decision "
+                      "(helio work unblock --message M --channel C)",
+    "worker-blocked:clarification": "the lead answers it with helio work unblock --lead --reason ANSWER",
+    "worker-blocked:environment": "the lead repairs the environment and clears it with helio work unblock --lead "
+                                  "(it re-checks first)",
+    "worker-blocked:authority": "the owner was asked; apply the answer with helio pr phase decide",
     "stalled": "the lead diagnoses it within its authority (helio pr phase show, dori show)",
 }
 RECORDED = ("queued", "send_failed", "delivery_unknown", "sending", "awaiting_answer", "answered")
@@ -97,11 +104,24 @@ def wording(wait: Wait, detail: str, options: list[str], again: bool = False) ->
     return "\n".join(lines)[:1500]
 
 
+def staff_question(wait: Wait) -> bool:
+    """The escalation holds the worker's own question, transferred to custody to free its slot: a question to the
+    requester or staff, not to the owner, so the owner backstop clock keeps running."""
+    blocked, escalation = wait.data.get("blocked") or {}, wait.data.get("escalation") or {}
+    return bool(blocked.get("transferred") and escalation.get("question")
+                and escalation["question"] == blocked.get("question"))
+
+
 def escalate(store: Store, wait: Wait, kind: str, detail: str, now: float, *, busy: bool = False) -> Wait:
     """Ask the owner once. The escalation is durable before the message; a worker's own blocker is never replaced."""
     current = wait.data.get("escalation")
-    if current and current.get("kind") == kind and current.get("question"):
+    if current and current.get("kind") == kind and current.get("question") and not staff_question(wait):
         return wait
+    if current and staff_question(wait):
+        # Unlink the staff question first (the blocker keeps it): if the owner ask fails, the escalation is left
+        # without a question and the next pass asks again, instead of the stop clock counting it as asked.
+        wait = S["save"](store, replace(wait, data={**wait.data, "escalation": {**current, "question": None}}))
+        current = wait.data["escalation"]
     if not current or current.get("kind") != kind:
         options = list((BUSY, TAKE, STOP) if busy and kind in ("stalled", "no-progress", "worker-blocked") else OPTIONS[kind])
         blocked = wait.data.get("blocked") or {"reason": detail[:300], "at": now, "stage": "controller",
@@ -144,6 +164,11 @@ def follow(store: Store, wait: Wait, now: float) -> Wait:
                                             f"helio pr phase decide --issue {wait.issue} --question {escalation['question']}", now))
     if status not in ("expired", "withdrawn", "cancelled"):
         return wait
+    if staff_question(wait):
+        # The staff question lapsed, not the owner's: unlink it so the next pass asks the owner instead of parking
+        # a decision nobody was asked to make.
+        return S["save"](store, S["notice"](replace(wait, data={**wait.data, "escalation": {**escalation, "question": None}}),
+                                            "decision", f"Staff question {escalation['question']} lapsed; asking the owner", now))
     # Helio never chases the owner: an unanswered question parks; it stays listed in helio status and health.
     return park(store, wait, f"no answer to {escalation['question']}", now)
 
@@ -191,13 +216,33 @@ def clock(store: Store, wait: Wait, condition: Condition, now: float, *, busy: b
     if not stop:
         return wait
     elapsed = now - stop["since"]
+    # Who can clear the worker's blocker decides when the owner hears (owner decision 2026-12-04): only the owner can
+    # allow an authority blocker, so ask at once; the lead repairs an environment; a decision someone else was asked
+    # about stays theirs for a day. Everything else keeps the 90-minute backstop.
+    blocked = wait.data.get("blocked") or {}
+    worker = blocked if blocked.get("stage") not in (None, "controller") else {}
+    need = worker.get("need")
     if elapsed >= LEAD_AFTER and stop["lead_at"] is None:
+        hint = NEXT.get(f"{stop['kind']}:{need}") or NEXT.get(stop["kind"], NEXT["stalled"])
         wait = S["save"](store, S["notice"](replace(wait, data={**wait.data, "stop": {**stop, "lead_at": now}}), "diagnosis",
-            f"Stopped {int(elapsed // 60)} min: {stop['detail'][:300]}; next: {NEXT.get(stop['kind'], NEXT['stalled'])}", now))
+            f"Stopped {int(elapsed // 60)} min: {stop['detail'][:300]}; next: {hint}", now))
         stop = wait.data["stop"]
-    asked = bool((wait.data.get("escalation") or {}).get("question"))
-    if elapsed >= OWNER_AFTER and stop["owner_at"] is None and not asked:
+    asked = bool((wait.data.get("escalation") or {}).get("question")) and not staff_question(wait)
+    # Deferred only while the question really is with them (delivered, answered and awaiting handling, or answered
+    # back without a decision) and the worker holds no busy slot; an undelivered question or a busy worker keeps the
+    # owner's 90-minute backstop.
+    with_staff = (worker.get("question") and not need and not busy
+                  and (question(store, worker["question"]) or {}).get("status") in ("awaiting_answer", "answered", "done"))
+    owner_after = 0 if need == "authority" else REQUESTER_AFTER if with_staff else OWNER_AFTER
+    if elapsed >= owner_after and stop["owner_at"] is None and not asked:
         wait = S["save"](store, replace(wait, data={**wait.data, "stop": {**stop, "owner_at": now}}))
+        if need == "environment":
+            return S["save"](store, S["notice"](wait, wait.data["status"], f"Owner-only incident (environment): stopped "
+                                                f"{int(elapsed // 60)} min: {stop['detail'][:300]}. The lead repairs it and "
+                                                "clears it with helio work unblock --lead once its re-check passes; no "
+                                                "decision is needed.", now))
+        if need == "authority":
+            return escalate(store, wait, "worker-blocked", f"Needs your authority: {stop['detail']}", now, busy=busy)
         if stop["kind"] == "no-progress" and not wait.data.get("blocked"):
             wait = S["save"](store, replace(wait, data={**wait.data, "blocked": {
                 "reason": stop["detail"][:300], "at": now, "stage": "controller", "kind": "no-progress", "question": None}}))

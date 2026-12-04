@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -19,13 +20,31 @@ S, P = lifecycle.S, lifecycle.P
 C = lifecycle.fixture.C
 E = C["E"]
 OWNER, TRUSTED = lifecycle.OWNER, "200000000000000002"
+HELIO_BOT = "300000000000000003"
 AUTH = P["AUTH"]
 REQUIREMENTS = "Confirmed requirements\n- Round to whole seconds."
 
 
 def owner_message(*_):
-    return {"payload": {}, "live": {}, "owner": OWNER, "trusted": [], "channel_ok": True,
+    return {"payload": {}, "live": {"timestamp": "2100-01-01T00:00:00+00:00"}, "owner": OWNER, "trusted": [], "channel_ok": True,
             "verify_source": lambda *args: OWNER, "Refused": RuntimeError}
+
+
+def staff_message(author: str = TRUSTED, refusal: str | None = None, sent: str = "2100-01-01T00:00:00+00:00",
+                  content: str = "Alright, Great should map to Great. Please make a PR.",
+                  replied: str = "For [Issue #7](<https://github.com/o/r/issues/7>), which balance?",
+                  replier: str = "300000000000000003"):
+    """A live Discord message from a trusted staff member (or one the source check refuses), replying to Helio."""
+    def verify(*_args, **_kwargs):
+        if refusal:
+            raise RuntimeError(refusal)
+        return author
+
+    def reader(_message, channel):
+        live = {"timestamp": sent, "content": content, "referenced_message": {"content": replied, "author": {"id": replier}}}
+        return {"payload": {"channel_id": channel}, "live": live, "owner": OWNER, "trusted": [TRUSTED], "channel_ok": True,
+                "is_dm": False, "bot_id": HELIO_BOT, "verify": verify, "verify_source": verify, "Refused": RuntimeError}
+    return reader
 
 
 class NeverStuckTests(lifecycle.LifecycleCase):
@@ -417,10 +436,356 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         self.assertEqual(wait.data["escalation"]["kind"], "worker-blocked")
         code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "diagnosed")
         self.assertEqual(code, 1)
-        self.assertIn("this one needs its answer or the owner", line)
+        self.assertIn("this one needs its answer", line)
         qid = self.tap("Unblock and continue")
         self.assertEqual(self.decide(qid)[0], 0)
         self.assertIsNone(self.wait().data["blocked"])
+
+    # Blocker kinds (owner decision 2026-12-04, after issue 67): the kind names who clears it.
+
+    def unacknowledged(self) -> None:
+        """A phase that handed off once and is back with its worker, so a new blocker is recorded."""
+        self.handed_off()
+        wait = self.wait()
+        S["save"](self.custody.store, replace(wait, data={**wait.data, "acknowledgment": None}))
+
+    def environment_blocker(self) -> None:
+        self.unacknowledged()
+        code, line = self.helio("work", "block", "--issue", "7", "--kind", "environment",
+                                "--reason", "proof interpreter lacks interactions.py 6.0 pinned by main")
+        self.assertEqual(code, 0, line)
+        self.assertIn("kind=environment", line)
+        self.assertEqual(self.wait().data["blocked"]["need"], "environment")
+
+    def test_an_environment_blocker_reaches_the_owner_only_as_one_incident_never_a_question(self):
+        """Issue 67: a stale shared interpreter became an owner question; the lead had already repaired it."""
+        self.environment_blocker()
+        self.custody.poll(0)
+        self.custody.poll(31)
+        self.assertTrue(any("helio work unblock --lead" in item["detail"] for item in self.wait().data["notices"]
+                            if item["detail"].startswith("Stopped")))
+        self.custody.poll(91)
+        self.custody.poll(200)
+        wait = self.wait()
+        self.assertEqual(self.questions(), [])
+        self.assertIsNone((wait.data.get("escalation") or {}).get("question"))
+        self.assertEqual(sum(item["detail"].startswith("Owner-only incident (environment)") for item in wait.data["notices"]), 1)
+
+    def test_the_lead_clears_an_environment_blocker_only_after_its_re_check_passes(self):
+        self.environment_blocker()
+        failing = {"environment_check": unittest.mock.Mock(side_effect=self.plan["VERIFICATION"]["Refused"](
+            "1 test module(s) still fail to import: No module named 'discord'"))}
+        with patch.dict(os.environ, {"HELIO_PROJECT": str(self.custody.store.state)}), \
+                patch.dict(self.plan["VERIFICATION"], failing):
+            code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "installed interactions.py 6.0")
+        self.assertEqual(code, 1, line)
+        self.assertIn("re-check failed", line)
+        self.assertIsNotNone(self.wait().data["blocked"])
+        generation = self.wait().generation
+        passing = {"environment_check": lambda project, revision, probe=None: "revision=abc imports=ok"}
+        with patch.dict(os.environ, {"HELIO_PROJECT": str(self.custody.store.state)}), \
+                patch.dict(self.plan["VERIFICATION"], passing):
+            code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "synced the requirements")
+        self.assertEqual(code, 0, line)
+        self.assertIn("by=lead-repair", line)
+        wait = self.wait()
+        self.assertIsNone(wait.data["blocked"])
+        self.assertGreater(wait.generation, generation)  # the worker wakes with the repair in its brief
+        self.assertIn("lead repair: synced the requirements (re-check: revision=abc imports=ok)",
+                      wait.data["intent"]["observation"])
+
+    def test_an_authority_blocker_asks_the_owner_at_once(self):
+        self.unacknowledged()
+        code, line = self.helio("work", "block", "--issue", "7", "--kind", "authority", "--reason", "the fix must edit main.py")
+        self.assertEqual(code, 0, line)
+        self.assertIn("kind=authority", line)
+        self.custody.poll(0)
+        escalation = self.wait().data["escalation"]
+        self.assertEqual((escalation["kind"], escalation["options"][0]), ("worker-blocked", "Unblock and continue"))
+        self.assertTrue(escalation["detail"].startswith("Needs your authority"))
+        self.assertEqual(len(self.questions("lane='custody-issue7'")), 1)
+        code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "fine by me")
+        self.assertEqual(code, 1, line)  # never the lead's to allow
+
+    def test_a_decision_still_with_staff_reaches_the_owner_only_after_a_day(self):
+        """Issue 67: staff answered the balance question with a question back; the lead acknowledged it as unsettled
+        and kept the blocker. The decision stays theirs, so the owner is not asked after 90 minutes."""
+        self.unacknowledged()
+        self.answered_question("q1", author=TRUSTED)
+        self.set_question("q1", status="done")  # helio question ack q1 --unsettled
+        code, line = self.helio("work", "block", "--issue", "7", "--reason", "Good and Great, or Great only?", "--question", "q1")
+        self.assertEqual(code, 0, line)
+        for minute in (0, 31, 91, 600):
+            self.custody.poll(minute)
+        self.assertEqual(self.questions("audience='owner'"), [])
+        self.custody.poll(24 * 60 + 1)
+        self.assertEqual(len(self.questions("audience='owner'")), 1)
+
+    def test_trusted_staff_settle_a_workers_product_question_with_their_later_message(self):
+        """Issue 67: Spyke decided Great-to-Great, but decide accepted only the owner, so the fix waited 3.5 hours."""
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        self.custody.poll(0)
+        self.custody.poll(91)  # the owner was asked meanwhile; staff answering first settles it
+        owner_question = self.wait().data["escalation"]["question"]
+        generation = self.wait().generation
+        with patch.dict(os.environ, {"DORI_DISCORD_TRUSTED_IDS": TRUSTED}):
+            code, line = self.helio("pr", "phase", "decide", "--issue", "7", "--message", "1578304701395509299",
+                                    "--channel", "1218071208197623880", discord=staff_message())
+        self.assertEqual(code, 0, line)
+        self.assertIn("transition=requester-unblock", line)
+        wait = self.wait()
+        self.assertEqual((wait.data["blocked"], wait.data["escalation"]), (None, None))
+        self.assertGreater(wait.generation, generation)
+        self.assertEqual(self.questions(f"id='{owner_question}'")[0]["status"], "done")
+
+    def test_staff_messages_never_settle_an_authority_blocker_or_an_unverified_source(self):
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        code, line = self.helio("pr", "phase", "decide", "--issue", "7", "--message", "1", "--channel", "2",
+                                discord=staff_message(refusal="message author is not trusted"))
+        self.assertEqual(code, 1, line)
+        self.assertIsNotNone(self.wait().data["blocked"])
+        self.setUp()
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--kind", "authority", "--reason", "the fix must edit main.py")
+        code, line = self.helio("pr", "phase", "decide", "--issue", "7", "--message", "1", "--channel", "2",
+                                "--option", "Unblock and continue", discord=staff_message())
+        self.assertEqual(code, 1, line)
+        self.assertIsNotNone(self.wait().data["blocked"])
+
+    def test_staff_messages_never_clear_an_environment_or_authority_blocker_through_work_unblock(self):
+        """Gate review 2026-12-04: `work unblock --message` ignored the kind, bypassing the re-check and the owner."""
+        for kind in ("environment", "authority"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.unacknowledged()
+                self.helio("work", "block", "--issue", "7", "--kind", kind, "--reason", "x")
+                code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2",
+                                        discord=staff_message())
+                self.assertEqual(code, 1, line)
+                self.assertIsNotNone(self.wait().data["blocked"])
+        self.setUp()
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--kind", "authority", "--reason", "edits main.py", "--question", "q9")
+        self.assertEqual(self.wait().data["blocked"]["need"], "authority")  # a linked question keeps it the owner's
+
+    def test_a_staff_decision_must_postdate_the_blocker_and_name_the_issue(self):
+        """Gate review 2026-12-04: an old accepted message about another issue cleared a new blocker."""
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        for reader, refusal in ((staff_message(sent="2020-01-01T00:00:00+00:00"), "predates this blocker"),
+                                (staff_message(content="Great maps to Great.", replied="Unrelated chat"), "names issue #7")):
+            code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2", discord=reader)
+            self.assertEqual(code, 1, line)
+            self.assertIn(refusal, line)
+        self.assertIsNotNone(self.wait().data["blocked"])
+        code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2", discord=staff_message())
+        self.assertEqual(code, 0, line)
+        self.assertIsNone(self.wait().data["blocked"])
+
+    def test_an_owner_option_given_as_a_message_takes_the_owner_transition(self):
+        """Gate review 2026-12-04: the owner's "Stop this work" sent as a message resumed the worker instead."""
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        self.custody.poll(0)
+        self.custody.poll(91)
+        code, line = self.helio("pr", "phase", "decide", "--issue", "7", "--message", "1", "--channel", "2",
+                                "--option", "Stop this work", discord=owner_message)
+        self.assertEqual(code, 0, line)
+        self.assertNotIn("requester-unblock", line)
+        self.assertTrue(json.loads(self.custody.lane_path.read_text())["receipt"]["abandoned"])
+
+    def test_a_question_asked_after_blocking_is_linked_to_the_blocker(self):
+        """Gate review 2026-12-04: the documented block, ask, block --question flow silently kept no question."""
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        code, line = self.helio("work", "block", "--issue", "7", "--reason", "asked staff", "--question", "q1")
+        self.assertEqual(code, 0, line)
+        self.assertEqual(self.wait().data["blocked"]["question"], "q1")
+
+    def test_a_staff_question_transferred_to_custody_still_reaches_the_owner_after_a_day(self):
+        """Gate review 2026-12-04: a transferred worker question filled the owner slot and stopped the clock."""
+        self.unacknowledged()
+        with contextlib.closing(self.questions_db()) as db:
+            db.execute("INSERT INTO questions (id,fingerprint,lane,audience,recipient,question,status,updated) "
+                       "VALUES ('q1','q1','issue7-regression','staff','1','Good and Great, or Great only?','awaiting_answer',1)")
+            db.commit()
+        self.helio("work", "block", "--issue", "7", "--reason", "Good and Great, or Great only?", "--question", "q1")
+        for minute in (0, 31, 91, 600):
+            self.custody.poll(minute)
+        self.assertEqual(self.questions("audience='owner'"), [])
+        self.custody.poll(24 * 60 + 1)
+        self.assertEqual(len(self.questions("audience='owner'")), 1)
+        self.assertEqual(self.wait().data["blocked"]["question"], "q1")  # staff can still settle it
+
+    def test_staff_never_clear_an_environment_blocker_that_has_a_question_or_an_owner_park(self):
+        """Gate re-review 2026-12-04: the kind lookup skipped blockers with a linked question; parks were not checked."""
+        self.unacknowledged()
+        code, line = self.helio("work", "block", "--issue", "7", "--kind", "environment", "--reason", "x", "--question", "q9")
+        self.assertEqual(code, 1, line)  # an environment blocker is repaired, never linked to a question
+        self.helio("work", "block", "--issue", "7", "--kind", "environment", "--reason", "x")
+        code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2", discord=staff_message())
+        self.assertEqual(code, 1, line)
+        self.setUp()
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        wait = self.wait()
+        S["save"](self.custody.store, replace(wait, data={**wait.data, "blocked": {**wait.data["blocked"], "parked": True}}))
+        code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2", discord=staff_message())
+        self.assertEqual(code, 1, line)
+        self.assertIn("parked", line)
+
+    def test_only_the_blockers_own_settled_question_clears_it(self):
+        """Gate re-review 2026-12-04: another answered question of the lane, or an unsettled reply, cleared it."""
+        self.unacknowledged()
+        self.answered_question("q1", author=TRUSTED)
+        self.answered_question("q2", author=TRUSTED)
+        self.helio("work", "block", "--issue", "7", "--reason", "Good and Great, or Great only?", "--question", "q1")
+        with patch.dict(os.environ, {"DORI_DISCORD_TRUSTED_IDS": TRUSTED}):
+            code, line = self.helio("work", "unblock", "--issue", "7", "--question", "q2")
+            self.assertEqual(code, 1, line)
+            self.assertIn("waits on question q1", line)
+            self.set_question("q1", disposition="unsettled", status="done")
+            code, line = self.helio("work", "unblock", "--issue", "7", "--question", "q1")
+            self.assertEqual(code, 1, line)
+            self.assertIn("unsettled", line)
+            self.set_question("q1", disposition=None)
+            code, line = self.helio("work", "unblock", "--issue", "7", "--question", "q1")
+        self.assertEqual(code, 0, line)
+        self.assertIsNone(self.wait().data["blocked"])
+
+    def test_an_owner_message_without_an_option_never_resumes_after_the_owner_was_asked(self):
+        """Gate re-review 2026-12-04: "Stop this work" sent without --option took the resume path."""
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        self.custody.poll(0)
+        self.custody.poll(91)
+        code, line = self.helio("pr", "phase", "decide", "--issue", "7", "--message", "1", "--channel", "2",
+                                discord=staff_message(author=OWNER))
+        self.assertEqual(code, 1, line)
+        self.assertIn("--option LABEL", line)
+        self.assertIsNotNone(self.wait().data["blocked"])
+
+    def test_a_busy_worker_blocked_on_staff_is_freed_by_the_controller_not_the_owner(self):
+        """Gate review round 3: a busy worker's delivered staff question reached the owner at 90 minutes, and a later
+        transfer could overwrite that owner question. The worker already finished its phase by blocking, so the
+        controller stops it with its checkpoint and the decision stays with staff on the 24-hour clock."""
+        self.custody.safe_release = False
+        self.lane(pane="w1:p2", launchState="started", status="working")
+        with contextlib.closing(self.questions_db()) as db:
+            db.execute("INSERT INTO questions (id,fingerprint,lane,audience,recipient,question,status,updated) "
+                       "VALUES ('q1','q1','issue7-regression','staff','1','Round?','awaiting_answer',1)")
+            db.commit()
+        self.helio("work", "block", "--issue", "7", "--reason", "awaiting answer", "--question", "q1")
+        for minute in (0, 31, 91, 600):
+            self.custody.poll(minute)
+        wait = self.wait()
+        self.assertEqual(self.questions("audience='owner'"), [])
+        self.assertEqual((wait.data["blocked"]["transferred"], self.questions("id='q1'")[0]["lane"]),
+                         ("custody-issue7", "custody-issue7"))
+        self.assertTrue(any("Stopped the blocked worker" in item["detail"] for item in wait.data["notices"]))
+        self.custody.poll(24 * 60 + 1)
+        self.assertEqual(len(self.questions("audience='owner'")), 1)
+
+    def test_environment_blockers_clear_only_through_the_leads_re_check(self):
+        """Gate review round 4: an owner message skipped the re-check; a linked question could disable it."""
+        self.unacknowledged()
+        code, line = self.helio("work", "block", "--issue", "7", "--kind", "environment", "--reason", "x", "--question", "q9")
+        self.assertEqual(code, 1, line)
+        self.helio("work", "block", "--issue", "7", "--kind", "environment", "--reason", "stale interpreter")
+        code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2",
+                                discord=staff_message(author=OWNER))
+        self.assertEqual(code, 1, line)
+        self.assertIn("--lead", line)
+        self.assertIsNotNone(self.wait().data["blocked"])
+
+    def test_an_owner_tap_being_recorded_wins_over_a_concurrent_staff_decision(self):
+        """Gate review round 4: a staff settlement could retire the owner's question while Discord recorded Stop."""
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        self.custody.poll(0)
+        self.custody.poll(91)
+        owner_question = self.wait().data["escalation"]["question"]
+        self.set_question(owner_question, status="answering")  # Discord has claimed the owner's click
+        code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2", discord=staff_message())
+        self.assertEqual(code, 1, line)
+        self.assertIn("meanwhile", line)
+        self.assertEqual(self.questions(f"id='{owner_question}'")[0]["status"], "answering")
+        self.assertIsNotNone(self.wait().data["blocked"])
+
+    def test_a_discord_block_quote_never_binds_a_staff_message_to_the_issue(self):
+        """Gate review round 4: only the `>>>` line was dropped; the quoted lines after it still named the issue."""
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2", discord=staff_message(
+            content="Thanks\n>>> earlier note\nabout #7 here", replier="400000000000000004"))
+        self.assertEqual(code, 1, line)
+
+    def test_an_interrupted_controller_release_is_finished_later_and_never_read_as_an_owner_hold(self):
+        """Gate review round 4: pause succeeded, reclaim was refused once, and the paused lane looked like an owner hold."""
+        self.custody.safe_release = False
+        self.lane(pane="w1:p2", launchState="started", status="working")
+        with contextlib.closing(self.questions_db()) as db:
+            db.execute("INSERT INTO questions (id,fingerprint,lane,audience,recipient,question,status,updated) "
+                       "VALUES ('q1','q1','issue7-regression','staff','1','Round?','awaiting_answer',1)")
+            db.commit()
+        self.helio("work", "block", "--issue", "7", "--reason", "awaiting answer", "--question", "q1")
+        refused = []
+
+        def flaky(argv, stdin=None):
+            if argv[:2] == ["dori", "reclaim"] and "--stop" in argv and not refused:
+                refused.append(argv)
+                raise RuntimeError("REFUSED transient")
+            return self.custody.run(argv, stdin)
+        for minute in (0, 31):
+            self.custody.poll(minute)
+        self.custody.poll(91, run=flaky)
+        self.assertTrue(refused)
+        self.assertTrue(self.wait().data["blocked"].get("releasing"))
+        self.custody.poll(92)
+        wait = self.wait()
+        self.assertNotIn("releasing", wait.data["blocked"])
+        self.assertEqual(wait.data["blocked"]["transferred"], "custody-issue7")
+        self.assertFalse(any(item["status"] == "held" for item in wait.data["notices"][-3:]))
+        self.assertEqual(self.questions("audience='owner'"), [])
+
+    def test_a_refused_staff_decision_leaves_the_owners_question_answerable(self):
+        """Gate review round 5: the owner's question was claimed before the authority refusal and its buttons died."""
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--kind", "authority", "--reason", "edits main.py")
+        self.custody.poll(0)
+        owner_question = self.wait().data["escalation"]["question"]
+        before = self.questions(f"id='{owner_question}'")[0]["status"]
+        code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2", discord=staff_message())
+        self.assertEqual(code, 1, line)
+        self.assertEqual(self.questions(f"id='{owner_question}'")[0]["status"], before)
+
+    def test_only_this_lanes_own_staff_question_can_be_linked(self):
+        """Gate review round 5: linking issue 8's owner question to issue 7 let the controller move it."""
+        self.unacknowledged()
+        with contextlib.closing(self.questions_db()) as db:
+            db.execute("INSERT INTO questions (id,fingerprint,lane,audience,recipient,question,status,updated) VALUES "
+                       "('q8','q8','issue8-other','staff','1','Other?','awaiting_answer',1),"
+                       "('qo','qo','custody-issue7','owner','1','Owner?','awaiting_answer',1)")
+            db.commit()
+        for question in ("q8", "qo"):
+            code, line = self.helio("work", "block", "--issue", "7", "--reason", "x", "--question", question)
+            self.assertEqual(code, 1, line)
+        self.assertIsNone(self.wait().data.get("blocked"))
+
+    def test_code_spans_of_any_length_never_bind_a_staff_message(self):
+        self.unacknowledged()
+        self.helio("work", "block", "--issue", "7", "--reason", "Great Peak balance is undecided")
+        code, line = self.helio("work", "unblock", "--issue", "7", "--message", "1", "--channel", "2", discord=staff_message(
+            content="Thanks ``see ` #7 here``", replier="400000000000000004"))
+        self.assertEqual(code, 1, line)
+
+    def test_a_blocker_before_any_submit_is_pre_submit_even_without_a_work_request(self):
+        """Issue 67: autofix lanes hold no work request, so every blocker was labelled post-submit."""
+        code, line = self.helio("work", "block", "--issue", "7", "--kind", "environment", "--reason", "stale interpreter")
+        self.assertEqual(code, 0, line)
+        self.assertIn("stage=pre-submit", line)
 
     # S13, S15, S16
 

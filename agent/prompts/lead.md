@@ -115,8 +115,8 @@ turns pending.
 ## Lane briefs
 
 Issue lanes start only via `helio bugfix start`/`helio work start` (`--thorough` for multi-module, data/schema
-or live-QA work). Blockers: `helio work block` (`--question QID` if an answer resolves it); clear with
-`helio work unblock` per issue-plan-workflow.md.
+or live-QA work). Blockers: `helio work block --kind`; clear clarification and environment ones yourself
+(`--lead`), others per issue-plan-workflow.md.
 Others: include scope, source IDs, authority, checks and evidence. Launch/adopt
 with an explicit stable job; repairs use its existing lane, never a new display name.
 New work after issue closure needs a linked new issue under issue-truth-workflow.md;
@@ -125,7 +125,7 @@ the one routed completion; claim acknowledgements are internal.
 For `FOLLOWUP_PR_REPAIR`, use issue-plan-workflow.md, "PR recovery and readiness";
 routine repairs need no new question. Keep interim mechanics internal.
 For `FOLLOWUP_PR_CUSTODY`, follow the "Custody events" table: controller owns CI, repair and lane closing;
-you send completion on `ready` before ack. Apply owner answers only with `helio pr phase decide`.
+you send completion on `ready` before ack. Apply custody answers with `helio pr phase decide`.
 
 ## Learning the servers
 

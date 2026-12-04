@@ -207,6 +207,17 @@ test.each([
   expect(discordText(discordText(input))).toBe(expected);
 });
 
+test("Discord text drops HTML comments copied from GitHub but keeps them inside code", () => {
+  // Issue 67 (2026-12-04): a closure notice showed Helio's hidden log markers and operation hash verbatim.
+  const log = "**Issue updated:** Mapping is intentional.\n<!-- helio-issue-log -->\n<!-- helio-issue-operation:67e7ce67 -->";
+  expect(discordText(log)).toBe("**Issue updated:** Mapping is intentional.");
+  expect(discordText("Before <!-- unterminated")).toBe("Before");
+  expect(discordText("Use `<!-- x -->` in templates\n```\n<!-- kept -->\n```")).toBe("Use `<!-- x -->` in templates\n```\n<!-- kept -->\n```");
+  expect(discordText("Plain text  \nwith trailing spaces")).toBe("Plain text  \nwith trailing spaces");  // untouched without comments
+  expect(discordText("Hard break  \nline\n\n\nkept <!-- x --> here")).toBe("Hard break  \nline\n\n\nkept  here");  // only the comment goes
+  expect(discordText("## Heading <!-- x -->\n- item")).toBe("## Heading \n- item");  // an inline comment keeps the line break
+});
+
 test("unsolicited Discord messages ping only explicit user recipients", async () => {
   const { http, seen } = fakeHttp(() => ok({ id: "123" }));
   const discord = new Discord(http, fakeClock(0), "fake");

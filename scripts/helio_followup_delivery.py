@@ -4,14 +4,17 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import runpy
 import sqlite3
 import subprocess
 import tempfile
 import time
 from typing import Callable
 
-OUTCOMES = {"FOLLOWUP_LIVE": "the fix is live.", "FOLLOWUP_DONE": "it was resolved.",
-            "FOLLOWUP_DECLINED": "it was declined."}
+OUTCOMES = {"FOLLOWUP_LIVE": "is fixed, and the fix is now live.", "FOLLOWUP_DONE": "is resolved.",
+            "FOLLOWUP_DECLINED": "was closed without a change."}
+DUPLICATE = "was closed as a duplicate."
+DISCORD_TEXT = runpy.run_path(str(Path(__file__).with_name("helio_discord_text.py")))
 
 
 def migrate(state: Path) -> None:
@@ -31,9 +34,12 @@ def migrate(state: Path) -> None:
 def text(repo: str, issue: int, current: dict) -> str:
     url = f"https://github.com/{repo}/issues/{issue}"
     title = str(current.get("title") or f"Issue #{issue}").replace("\n", " ")[:180]
-    message = f"[Issue #{issue}](<{url}>), {title}: {OUTCOMES[current['event']]}"
-    if current["event"] == "FOLLOWUP_DECLINED" and current.get("reason"):
-        message += "\n" + str(current["reason"])[:500]
+    outcome = DUPLICATE if current.get("state_reason") == "DUPLICATE" else OUTCOMES[current["event"]]
+    message = f"[Issue #{issue}](<{url}>), *{title}*, {outcome}"
+    # The reason is the newest issue comment, often Helio's own log: never pass its markers or labels to Discord.
+    reason = DISCORD_TEXT["comment_prose"](str(current.get("reason") or "")) if current["event"] == "FOLLOWUP_DECLINED" else ""
+    if reason:
+        message += "\nReason: " + DISCORD_TEXT["clip_links"](reason, 500)
     return message
 
 

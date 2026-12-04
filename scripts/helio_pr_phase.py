@@ -235,14 +235,21 @@ def handoff(store: Store, wait: Wait, identity: str, run: Runner) -> Wait:
 
 
 def block(store: Store, wait: Wait, reason: str, stage: str, question: str | None, now: float,
-          need: str | None = None) -> Wait:
+          need: str | None = None, probe: str | None = None) -> Wait:
     """Record a worker blocker; it never creates a PR, receipt or readiness. need="clarification" marks a how-to question
     the lead may answer within the task's existing authority; anything else needs the requester or the owner."""
     if wait.data["terminal"] or wait.data["acknowledgment"] == wait.generation:
         raise S["Refused"]("this phase was already handed off; the controller owns it")
-    if wait.data.get("blocked"):
+    current = wait.data.get("blocked")
+    if current:
+        # The documented flow blocks first, asks, then blocks again with --question: link that question to the
+        # existing blocker (it was silently dropped before) so its answer clears it and the staff clock applies.
+        if question and not current.get("question") and current.get("stage") != "controller":
+            return S["save"](store, S["notice"](replace(wait, data={**wait.data, "blocked": {**current, "question": question}}),
+                                                "decision", f"Worker blocker linked to question {question}", now))
         return wait
-    blocked = {"reason": reason, "at": now, "stage": stage, "question": question, **({"need": need} if need else {})}
+    blocked = {"reason": reason, "at": now, "stage": stage, "question": question, **({"need": need} if need else {}),
+               **({"probe": probe} if probe else {})}  # the check an environment repair must make pass
     return S["save"](store, S["notice"](replace(wait, data={**wait.data, "blocked": blocked}),
                                         "decision", f"Worker blocked ({stage}): {reason}", now))
 

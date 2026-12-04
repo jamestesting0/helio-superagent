@@ -46,6 +46,24 @@ The isolated checkout, browser profile, memory and session history were copied f
 
 Verification included an actual OpenAI request, GitHub and Discord authentication, BrowserSkill extension connection, session discovery, a Herdr worker, host-listener and Windows-interop probes, real scoped MongoDB synthetic updates with a stored preimage, a concurrent-write conflict, protected record and peer rejection, backup export/integrity tests, and read-only Oracle inspection. The synthetic fixtures were deleted; the empty `helio_broker_verification` collection and synthetic backup archives remain. A full Helio lead/monitor startup, a real beta bot startup against existing state, account login after profile copying, and an actual production restart were not performed in this verification.
 
+## Interpreters
+
+Two Python environments follow EloBot's `origin/main`; a task branch never chooses packages for either.
+
+- **Shared** `$HELIO_PROJECT/.venv` serves beta, the browser helper and workers' focused tests. Each proof, beta start
+  and `helio work sync-env` installs main's root `requirements*.txt` into it under `.venv/helio-sync.lock`, with
+  inherited `UV_*`/`PIP_*` settings removed. It is only added to, so other tools' packages survive.
+- **Verification** `~/.dori/elobot/state/verify-venvs/<digest>/` is used only by proofs, full suites and the lead's
+  environment re-check. It is a fresh venv with a resolving `uv pip install --no-config` of main's requirements
+  (from the exact hashed blobs), so it holds them and their dependencies and nothing a hand install or an older main
+  left behind, as CI's fresh install does. It is rebuilt when main's requirements change or its installed set
+  differs from what was built. Builds other than the current one and the newest previous are removed once a day old.
+  When main declares no requirements, a clean standard-library venv (`no-requirements`) is used instead.
+
+An environment blocker (`helio work block --kind environment --probe TEST`) is cleared by the lead only after
+`helio work unblock --lead` re-checks it: the interpreters are synced, every test module of the task's revision
+imports, and the recorded probe passes.
+
 ## Buttons and click proof
 
 Confirmations, plan approvals and question menus use Discord buttons, menus and forms

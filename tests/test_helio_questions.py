@@ -499,6 +499,24 @@ class QuestionChoiceTests(unittest.TestCase):
    with patch('sys.argv',['helio-questions','ack',qid]),redirect_stdout(io.StringIO()):self.assertEqual(self.m['main'](),0)
    row=self.db.execute('SELECT status,answer_text FROM questions WHERE id=?',(qid,)).fetchone()
    self.assertEqual((row[0],row[1]),('done',kept))
+ def test_an_unsettled_reply_is_acknowledged_without_clearing_the_blocker_it_names(self):
+  """Issue 67: staff replied with a question back; the ack cleared the worker's decision blocker anyway."""
+  cleared=[]
+  for qid in ('q1','q2','q3'):
+   self.db.execute("INSERT INTO questions(id,fingerprint,lane,audience,recipient,question,status,answer_text,updated) VALUES (?,?,'issue67-peak','staff','99','Q','answered','Only Capital Peak?',0)",(qid,qid))
+  self.db.commit()
+  with patch.dict(self.m['main'].__globals__,{'clear_blockers':lambda id,lane:cleared.append(id) or [67]}):
+   with patch('sys.argv',['helio-questions','ack','q1','--unsettled','asked which districts are affected']),redirect_stdout(io.StringIO()) as out:
+    self.assertEqual(self.m['main'](),0)
+   self.assertNotIn('unblocked_issues',out.getvalue())
+   with patch('sys.argv',['helio-questions','ack','q2','--unsettled',' ']),redirect_stdout(io.StringIO()),self.assertRaisesRegex(ValueError,'needs a reason'):
+    self.m['main']()
+   with patch('sys.argv',['helio-questions','ack','q3']),redirect_stdout(io.StringIO()) as out:
+    self.assertEqual(self.m['main'](),0)
+  self.assertEqual(cleared,['q3'])
+  self.assertIn('"unblocked_issues": [67]',out.getvalue())
+  statuses={r[0]:r[1] for r in self.db.execute("SELECT id,status FROM questions WHERE id IN ('q1','q2','q3')")}
+  self.assertEqual(statuses,{'q1':'done','q2':'answered','q3':'done'})
  def test_an_ask_must_name_who_hears_the_answer_before_anything_is_sent(self):
   base=['helio-questions','ask','--lane','lead','--audience','owner','--text','Review?']
   for extra in ([],['--internal','x','--for','1'],['--for','404'],['--internal',' ']):

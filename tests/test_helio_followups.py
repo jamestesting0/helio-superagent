@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import runpy
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts/helio-followups.py"
 FAKE_GH = """#!{python}
@@ -333,3 +335,85 @@ globalThis.fetch = async(input, init) => {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FollowupTextTests(unittest.TestCase):
+    """Issue 67 (2026-12-04): the closure notice pasted Helio's raw log comment, markers and hash included."""
+
+    DELIVERY = runpy.run_path(str(Path(__file__).resolve().parent.parent / "scripts/helio_followup_delivery.py"))
+    LOG_COMMENT = ("**Issue updated:** The current Capital Peak mapping is intentional; the base was moved to Good.\n"
+                   "<!-- helio-issue-log -->\n<!-- helio-issue-operation:67e7ce67a17c37f95edb981f487eb81a038f9ef82f746ed0fdb285b74630fa83 -->")
+
+    def text(self, **current) -> str:
+        return self.DELIVERY["text"]("o/r", 67, {"title": "Great Capital Peak bases cannot be automatically selected", **current})
+
+    def test_a_declined_notice_shows_the_reason_as_prose_without_markers_or_labels(self):
+        message = self.text(event="FOLLOWUP_DECLINED", reason=self.LOG_COMMENT, state_reason="NOT_PLANNED")
+        self.assertEqual(message, "[Issue #67](<https://github.com/o/r/issues/67>), *Great Capital Peak bases cannot be "
+                                  "automatically selected*, was closed without a change.\nReason: The current Capital Peak "
+                                  "mapping is intentional; the base was moved to Good.")
+
+    def test_each_outcome_reads_as_a_sentence(self):
+        self.assertTrue(self.text(event="FOLLOWUP_LIVE").endswith("*, is fixed, and the fix is now live."))
+        self.assertTrue(self.text(event="FOLLOWUP_DONE").endswith("*, is resolved."))
+        self.assertTrue(self.text(event="FOLLOWUP_DECLINED", reason="", state_reason="DUPLICATE")
+                        .endswith("*, was closed as a duplicate."))
+
+    def test_nested_and_attributed_details_never_reach_discord(self):
+        cleaned = runpy.run_path(str(Path(__file__).resolve().parent.parent / "scripts/helio_discord_text.py"))["comment_prose"](
+            "Mapping is intentional.\n<details open><summary>Sources</summary>\nouter <details>inner secret</details> tail\n"
+            "</details>\n<details>unclosed hidden")
+        self.assertEqual(cleaned, "Mapping is intentional.")
+
+    def test_a_reason_that_is_only_markers_adds_no_reason_line(self):
+        message = self.text(event="FOLLOWUP_DECLINED", reason="<!-- helio-issue-log -->\n<!-- helio-issue-operation:ab", state_reason="NOT_PLANNED")
+        self.assertNotIn("Reason", message)
+        self.assertNotIn("<!--", message)
+
+
+class ClosingNoteTests(unittest.TestCase):
+    """Gate review 2026-12-04: comment timing let a later reply or an unrelated comment become the closure reason."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name)
+        with patch.dict(os.environ, {"DORI_STATE_DIR": self.tmp.name, "HELIO_GITHUB_REPO": "o/r"}):
+            self.followups = runpy.run_path(str(SCRIPT), run_name="closing_note")
+        self.db = sqlite3.connect(self.state / "issue-updates.sqlite")
+        self.addCleanup(self.db.close)
+        self.db.execute("""CREATE TABLE operations (id TEXT PRIMARY KEY, repo TEXT, issue INTEGER, before_body TEXT,
+            after_body TEXT, change TEXT, written INTEGER DEFAULT 0, commented INTEGER DEFAULT 0, completed INTEGER DEFAULT 0,
+            completed_at INTEGER)""")
+
+    def operation(self, key, change, commented=1, completed=1, completed_at=None):
+        self.db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,1,?,?,?)",
+                        (key, "o/r", 67, "", "", json.dumps(change), commented, completed, completed_at))
+        self.db.commit()
+
+    def test_helios_own_close_uses_its_note_and_waits_while_the_note_is_unposted(self):
+        self.operation("a", {"close": "not_planned", "note": "The mapping is intentional."}, commented=0, completed=0)
+        self.assertIsNone(self.followups["closing_note"](67, 1000.0))
+        self.db.execute("UPDATE operations SET commented=1, completed=1"); self.db.commit()
+        self.assertEqual(self.followups["closing_note"](67, 1000.0), "The mapping is intentional.")
+
+    def test_blanked_and_never_applied_operations_are_skipped(self):
+        """Gate review round 4: retention blanks old rows (JSON error), and an unapplied close deferred forever."""
+        self.db.execute("INSERT INTO operations VALUES ('blank','o/r',67,'','','',1,1,1,50)")
+        self.db.execute("INSERT INTO operations VALUES ('unapplied','o/r',67,'','',?,0,0,0,NULL)",
+                        (json.dumps({"close": "not_planned", "note": "never posted"}),))
+        self.db.commit()
+        self.assertEqual(self.followups["closing_note"](67, 1000.0), "")
+
+    def test_a_cancelled_close_never_waits_or_supplies_a_reason(self):
+        """Gate review round 5: a close whose note failed and was cancelled (completed=2) deferred the notice forever."""
+        self.db.execute("INSERT INTO operations VALUES ('c','o/r',67,'','',?,1,0,2,1100)",
+                        (json.dumps({"close": "not_planned", "note": "never posted"}),))
+        self.db.commit()
+        self.assertEqual(self.followups["closing_note"](67, 1000.0), "")
+
+    def test_a_close_in_github_uses_only_a_note_helio_journaled_soon_after_it(self):
+        self.operation("old", {"note": "Earlier unrelated update."}, completed_at=100)
+        self.assertEqual(self.followups["closing_note"](67, 1000.0), "")
+        self.operation("new", {"note": "Owner closed it: the mapping is intentional."}, completed_at=1200)
+        self.assertEqual(self.followups["closing_note"](67, 1000.0), "Owner closed it: the mapping is intentional.")

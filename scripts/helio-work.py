@@ -158,13 +158,27 @@ def unblock(repo: str, issue: int, now: datetime.datetime, named: str | None = N
         return bool(cleared or resumed)
 
 
-def clarification(repo: str, issue: int) -> str | None:
-    """The reason of a recorded worker clarification (not a decision) that the lead may answer, if any."""
+def clarification(repo: str, issue: int, kind: str = "clarification") -> str | None:
+    """The reason of a recorded blocker of this kind (a worker clarification by default), on a work request or a
+    bug fix, if any. An authority blocker keeps its kind even when its owner question is linked."""
+    question_clause = "" if kind == "authority" else " AND blocked_question IS NULL"
     with closing(connect()) as db:
-        row = db.execute("""SELECT blocked FROM authorizations WHERE repo=? AND issue=? AND blocked IS NOT NULL
-                            AND blocked_kind='clarification' AND blocked_question IS NULL ORDER BY recorded_at DESC LIMIT 1""",
-                         (repo, issue)).fetchone()
+        row = db.execute(f"""SELECT blocked FROM authorizations WHERE repo=? AND issue=? AND blocked IS NOT NULL
+                            AND blocked_kind=?{question_clause} ORDER BY recorded_at DESC LIMIT 1""",
+                         (repo, issue, kind)).fetchone()
+        if row is None:
+            row = db.execute(f"""SELECT reason FROM bugfixes WHERE repo=? AND issue=? AND status='blocked'
+                                AND blocked_kind=?{question_clause}""", (repo, issue, kind)).fetchone()
     return row[0] if row else None
+
+
+def blocker_kinds(repo: str, issue: int) -> set[str]:
+    """Every kind recorded on this issue's open blockers, whether or not a question is linked to it."""
+    with closing(connect()) as db:
+        rows = db.execute("""SELECT blocked_kind FROM authorizations WHERE repo=? AND issue=? AND blocked IS NOT NULL
+                             UNION ALL SELECT blocked_kind FROM bugfixes WHERE repo=? AND issue=? AND status='blocked'""",
+                          (repo, issue, repo, issue)).fetchall()
+    return {kind for (kind,) in rows if kind}
 
 
 GRANT_PERMISSIONS = ("create", "implement")

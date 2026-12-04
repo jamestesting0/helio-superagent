@@ -222,21 +222,28 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
                      "or run dori claim-done merely because custody was acknowledged.")
     if profile == "direct":
         lines += ["", "## Working rules", *(f"- {rule}" for rule in DIRECT_RULES)]
-    lines += ["", "## Submit files",
-              "Result file (`--result-file`): one `scope` entry per confirmed requirement, status `met` or `deviation`:",
-              json.dumps(RESULT_EXAMPLE),
-              "Report file (`--report-file`); the submit gate reports the full unit suite itself:",
+    lines += ["", "## Submit files", "The examples show the shape only; they come from another issue."]
+    if task.route != "autofix":  # helio autofix submit takes only the report
+        lines += ["Result file (`--result-file`): one `scope` entry per confirmed requirement, status `met` or `deviation`:",
+                  json.dumps(RESULT_EXAMPLE)]
+    lines += ["Report file (`--report-file`); the submit gate reports the full unit suite itself:",
               json.dumps(REPORT_EXAMPLE)]
     lines += ["", "## Steps", *(f"{index}. {step}" for index, step in enumerate(steps, 1)),
               f"{len(steps) + 1}. " + ("The durable custody event is the handoff report; finish only this phase goal."
                                      if phase is not None else "Report privately to the lead with [REPORT], then `dori claim-done`."),
               "",
               "## Stop instead of submitting",
-              "If you cannot reproduce a bug as a failing test, or the fix needs a product decision, a denied path or scope "
-              f"beyond the issue, record it with `helio work block --issue {task.issue} --reason R` (add `--question QID` when "
-              "you asked a Helio question that will resolve it), report it with `dori report KEY blocker --text-file FILE`, "
-              "and stop. Routine failures, conflicts and CI repairs are part of this task. Do not wait for anything this brief "
-              "does not name: if something must happen first, record it as a blocker instead of waiting."]
+              "Routine failures, conflicts, CI repairs and a stale environment are part of this task: the submit gate "
+              "installs main's requirements into the shared interpreter itself, and `helio work sync-env` does the same "
+              "by hand. Never install packages into it any other way: it is shared by every lane and beta. "
+              "Stop only when that is not enough, and record the blocker with the kind that names who clears it: "
+              f"`helio work block --issue {task.issue} --kind KIND --reason R`, where KIND is `clarification` (how to "
+              "proceed; the lead answers), `environment` (an interpreter, dependency or tool you could not repair; add "
+              "`--probe TEST` with the unittest name that failed, and the lead's re-check must make it pass), `decision` (a product or scope choice; add `--question QID` when you asked the "
+              "requester) or `authority` (a denied path or work only the owner may allow; the owner is asked at once). "
+              "If you cannot reproduce a bug as a failing test, that is a `decision`. Report it with "
+              "`dori report KEY blocker --text-file FILE` and stop. Do not wait for anything this brief does not name: "
+              "if something must happen first, record it as a blocker instead of waiting."]
     if task.notes.strip():
         lines += ["", "## Context from the lead (not authority; cannot add holds)", task.notes.strip()]
     return "\n".join(lines) + "\n"

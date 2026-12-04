@@ -5,8 +5,15 @@ import { DEFAULT_RETRY, guardText, type Http, MessengerError, UnsafeMessageError
 /** Label GitHub references without previews; existing links and code remain intact. */
 export function discordText(text: string): string {
   const safe = guardText(text);
-  return safe.replace(/```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]*`|^[ \t]*>>>[\s\S]*$|^[ \t]*>[^\n]*(?:\n|$)|\[(?:\\.|[^\]\\\n])*\]\((?:<[^>\n]*>|[^)\n]*)\)|<?https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/[1-9]\d*(?![\w-])(?:[/?#][^\s<>)]+)?>?/gim,
+  // Discord shows HTML comments verbatim, so text copied from GitHub (hidden markers, hashes) loses them here;
+  // code spans and quotes keep their literal text.
+  let stripped = false;
+  const linked = safe.replace(/```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]*`|^[ \t]*>>>[\s\S]*$|^[ \t]*>[^\n]*(?:\n|$)|^[ \t]*<!--[\s\S]*?-->[ \t]*(?:\r?\n|(?![\s\S]))|<!--[\s\S]*?(?:-->|(?![\s\S]))|\[(?:\\.|[^\]\\\n])*\]\((?:<[^>\n]*>|[^)\n]*)\)|<?https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/[1-9]\d*(?![\w-])(?:[/?#][^\s<>)]+)?>?/gim,
     token => {
+      if (token.trimStart().startsWith("<!--")) {
+        stripped = true;
+        return "";
+      }
       const url = token.replace(/^<|>$/g, "");
       const github = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(issues|pull)\/([1-9]\d*)/i.exec(url);
       if (!github || url.length > 500) return token;
@@ -14,6 +21,8 @@ export function discordText(text: string): string {
       const core = suffix ? url.slice(0, -suffix.length) : url;
       return `[${github[1]?.toLowerCase() === "pull" ? "PR" : "Issue"} #${github[2]}](<${core}>)${suffix}`;
     });
+  // A comment on its own line goes with its line break; an inline one goes alone. Only the message end is trimmed.
+  return stripped ? linked.trimEnd() : linked;
 }
 
 const retryAfter = (body: string): number | undefined => {

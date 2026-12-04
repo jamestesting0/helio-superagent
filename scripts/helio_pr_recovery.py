@@ -172,7 +172,8 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
     if (current.get("receipt") or {}).get("abandoned"):
         wait = replace(wait, data={**wait.data, "terminal": True})
         return S["save"](store, S["notice"](wait, "decision", "Owner abandoned this lane; automatic effects stopped", now)), None
-    if current.get("status") == "paused" and not (wait.data.get("blocked") or {}).get("kind"):
+    blocked_now = wait.data.get("blocked") or {}
+    if current.get("status") == "paused" and not (blocked_now.get("kind") or blocked_now.get("releasing")):
         return S["save"](store, S["notice"](wait, "held", "Owner paused this lane; no automatic effects", now)), None
     blocked = wait.data.get("blocked")
     if blocked:
@@ -188,13 +189,19 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
             # The worker is idle and only its own open question pins the slot: move it to the custody lane.
             A["transfer"](store, blocked["question"], E["lane_key"](wait.issue))
             # From here the custody lifecycle owns it: one question, then parking; never a reminder or a second question.
+            owner_asked = (wait.data.get("escalation") or {}).get("question")
+            # An owner question already open (a busy worker reached the 90-minute backstop first) stays the escalation:
+            # the staff question is only marked transferred, so neither question is stranded (gate re-review 2026-12-04).
+            escalation = wait.data.get("escalation") if owner_asked else {
+                "kind": "worker-blocked", "at": now, "question": blocked["question"],
+                "options": list(E["OPTIONS"]["worker-blocked"]), "detail": f"The worker asked: {blocked['reason']}"}
             wait = S["save"](store, replace(wait, data={**wait.data, "blocked": {**blocked, "transferred": E["lane_key"](wait.issue)},
-                "escalation": {"kind": "worker-blocked", "at": now, "question": blocked["question"],
-                               "options": list(E["OPTIONS"]["worker-blocked"]), "detail": f"The worker asked: {blocked['reason']}"}}))
+                "escalation": escalation}))
             released, refusal = A["reclaim"](store, wait, run)
         if refusal != (wait.data.get("release_refusal") or ""):
             wait = S["save"](store, replace(wait, data={**wait.data, "release_refusal": refusal}))
-        if blocked.get("parked") or (wait.data.get("escalation") or {}).get("question"):
+        escalation = wait.data.get("escalation") or {}
+        if blocked.get("parked") or (escalation.get("question") and not E["staff_question"](wait)):
             return wait, None
         kind = blocked.get("kind") if blocked["stage"] == "controller" else "worker-blocked"
         return wait, (kind or "stalled", f"Blocked: {blocked['reason']}")
@@ -331,9 +338,51 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
     return wait, None if wait.data["status"] == "settled" else ("stalled", "ready, but the worker lane has not closed")
 
 
+def free_blocked_worker(store: Store, wait: Wait, run: Runner, now: float) -> Wait | None:
+    """A worker that recorded a product blocker has finished its phase; if its session still holds a slot after the
+    90-minute backstop while staff have its question, stop it with its checkpoint (the owner's "stop the worker" option,
+    done by the controller). The product decision stays with staff on its 24-hour clock (gate review round 3).
+    Returns None when the worker was not stopped; the owner's 90-minute question then follows as before."""
+    blocked, stop = wait.data.get("blocked") or {}, wait.data.get("stop") or {}
+    resuming = bool(blocked.get("releasing"))  # a release this controller started on an earlier pass
+    if not resuming and (blocked.get("stage") in (None, "controller") or blocked.get("need") or not blocked.get("question")
+            or blocked.get("transferred") or not stop or now - stop["since"] < E["OWNER_AFTER"]
+            or (E["question"](store, blocked["question"]) or {}).get("status") not in ("awaiting_answer", "answered", "done")):
+        return None
+    lane, key = wait.data["lane"], E["lane_key"](wait.issue)
+    if not resuming:
+        # Journal the release before pausing: a pause this controller made is never mistaken for the owner's hold, and
+        # an interrupted release (a transient reclaim refusal) is finished on a later pass instead of stranding a slot.
+        blocked = {**blocked, "releasing": True}
+        wait = S["save"](store, replace(wait, data={**wait.data, "blocked": blocked}))
+    try:
+        row = E["question"](store, blocked["question"]) or {}
+        if row.get("lane") not in (lane, key):
+            raise RuntimeError("the blocker's question belongs to another lane")  # never move another issue's question
+        if row.get("status") not in ("done", None) and row.get("lane") != key:
+            A["transfer"](store, blocked["question"], key)  # Dori keeps a lane whose own question is open
+        if P["lane"](store, wait).get("status") != "paused":
+            run(["dori", "pause", lane, "--note", "blocked on a staff decision; freeing the worker slot"])
+        run(["dori", "reclaim", lane, "--stop", "--expected-revision", str(P["lane"](store, wait).get("revision", 0))])
+    except RuntimeError:
+        return None
+    blocked = {key_: value for key_, value in blocked.items() if key_ != "releasing"}
+    escalation = wait.data.get("escalation") or {"kind": "worker-blocked", "at": now, "question": blocked["question"],
+                                                 "options": list(E["OPTIONS"]["worker-blocked"]),
+                                                 "detail": f"The worker asked: {blocked['reason']}"}
+    return S["save"](store, S["notice"](replace(wait, data={**wait.data, "blocked": {**blocked, "transferred": key},
+                                                             "escalation": escalation, "release_refusal": ""}),
+                                        "decision", "Stopped the blocked worker to free its slot (checkpoint kept); its "
+                                        "question stays with staff", now))
+
+
 def tick(store: Store, wait: Wait, run: Runner, now: float) -> Wait:
     wait, condition = step(store, wait, run, now)
     busy = "is working" in (wait.data.get("release_refusal") or "")
+    if (busy or (wait.data.get("blocked") or {}).get("releasing")) and condition is not None:
+        freed = free_blocked_worker(store, wait, run, now)
+        if freed is not None:
+            wait, busy = freed, False
     return E["clock"](store, wait, condition, now, busy=busy)
 
 

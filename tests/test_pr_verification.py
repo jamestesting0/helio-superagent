@@ -117,3 +117,223 @@ class VerificationTests(unittest.TestCase):
             record = json.loads(db.execute("SELECT record FROM pr_verifications WHERE status='published'").fetchone()[0])
         self.assertEqual(record["context"]["base"], captured[0])
         self.assertNotEqual(captured[0], auto.git("rev-parse", "origin/main"))
+
+
+import sys
+
+
+class EnvironmentSyncTests(unittest.TestCase):
+    """Issue 67 (2026-12-04): main moved its requirements while the shared interpreter never did, so every proof
+    failed to import tests. The interpreter now follows main's reviewed requirements, and only those."""
+
+    def setUp(self) -> None:
+        import subprocess
+        import sys
+        import tempfile
+        self.run_git = lambda *argv, cwd=None: subprocess.run(["git", *argv], cwd=cwd or self.project, check=True,
+                                                               capture_output=True, text=True).stdout.strip()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.origin = self.root / "origin.git"
+        self.run_git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=self.root)
+        self.project = self.root / "project"
+        self.run_git("clone", "-q", str(self.origin), str(self.project), cwd=self.root)
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t")):
+            self.run_git("config", key, value)
+        (self.project / ".gitignore").write_text(".venv/\n")
+        (self.project / ".venv/bin").mkdir(parents=True)
+        (self.project / ".venv/bin/python").symlink_to(sys.executable)  # real interpreter: installed() probes it
+        self.calls = self.root / "uv-calls.jsonl"
+        fake = self.root / "bin/uv"
+        fake.parent.mkdir()
+        fake.write_text(
+            "#!/usr/bin/env python3\nimport json, os, sys\n"
+            f"if sys.argv[1] == 'venv':\n    target = sys.argv[-1]; os.makedirs(target + '/bin', exist_ok=True)\n"
+            f"    os.symlink({sys.executable!r}, target + '/bin/python')\n"
+            "files = {a: open(a).read() for a in sys.argv[1:] if a.endswith('.txt')}\n"
+            f"open({str(self.calls)!r}, 'a').write(json.dumps({{'argv': sys.argv[1:], 'files': files, "
+            "'strategy': os.environ.get('UV_INDEX_STRATEGY'), 'index': os.environ.get('UV_INDEX_URL')}) + '\\n')\n"
+            "sys.exit(1 if os.environ.get('FAKE_UV_FAIL') else 0)\n")
+        fake.chmod(0o755)
+        path = patch.dict(os.environ, {"PATH": f"{fake.parent}:{os.environ['PATH']}", "DORI_STATE_DIR": str(self.root / "state")})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def commit(self, files: dict[str, str], push: bool = True) -> str:
+        for name, text in files.items():
+            (self.project / name).write_text(text)
+        self.run_git("add", "-A")
+        self.run_git("commit", "-q", "-m", "change")
+        if push:
+            self.run_git("push", "-q", "origin", "HEAD:main")
+            self.run_git("fetch", "-q", "origin")
+        return self.run_git("rev-parse", "HEAD")
+
+    def uv_calls(self) -> list[dict]:
+        return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.is_file() else []
+
+    def test_installs_mains_requirements_once_until_they_change(self) -> None:
+        self.commit({"requirements.txt": "interactions.py==5.15.0\n",
+                     "requirements-dev.txt": "-r requirements.txt\nruff==0.17.5\n"})
+        V["ensure_environment"](self.project)
+        V["ensure_environment"](self.project)
+        [call] = self.uv_calls()
+        self.assertEqual(call["argv"][:5], ["pip", "install", "--no-config", "--python", str(self.project / ".venv/bin/python")])
+        self.assertEqual(sorted(Path(name).name for name in call["files"]), ["requirements-dev.txt", "requirements.txt"])
+        self.assertEqual(call["strategy"], "unsafe-best-match")
+        self.commit({"requirements.txt": "interactions.py==6.0.0\ndiscord.py-self==2.1.0\n"})
+        V["ensure_environment"](self.project)
+        self.assertEqual(len(self.uv_calls()), 2)
+        self.assertIn("interactions.py==6.0.0\ndiscord.py-self==2.1.0\n", self.uv_calls()[1]["files"].values())
+
+    def test_a_task_branch_never_chooses_the_shared_interpreters_packages_or_index(self) -> None:
+        """Gate review 2026-12-04: task-head manifests and inherited UV_* settings reached the shared interpreter."""
+        self.commit({"requirements.txt": "interactions.py==6.0.0\n"})
+        self.commit({"requirements.txt": "evil-package==1\n"}, push=False)  # the task branch's own change
+        with patch.dict(os.environ, {"UV_INDEX_URL": "https://attacker.example/simple"}):
+            V["ensure_environment"](self.project)
+        [call] = self.uv_calls()
+        self.assertEqual(list(call["files"].values()), ["interactions.py==6.0.0\n"])
+        self.assertIsNone(call["index"])
+
+    def test_a_hand_edited_interpreter_is_synced_again(self) -> None:
+        """Gate review 2026-12-04: the stamp alone still matched after a manual uninstall."""
+        self.commit({"requirements.txt": "interactions.py==6.0.0\n"})
+        V["ensure_environment"](self.project)
+        with patch.dict(V["sync"].__globals__, {"installed": lambda python, cwd: "changed-by-hand"}):
+            V["ensure_environment"](self.project)
+        self.assertEqual(len(self.uv_calls()), 2)
+
+    def test_a_run_holds_the_interpreter_so_no_sync_can_change_it_meanwhile(self) -> None:
+        import fcntl
+        self.commit({"requirements.txt": "interactions.py==6.0.0\n"})
+        with V["environment"](self.project), (self.project / ".venv/helio-sync.lock").open("a") as other:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)  # other runs may share it
+
+    def test_a_failed_sync_refuses_and_is_retried_next_time(self) -> None:
+        self.commit({"requirements.txt": "interactions.py==6.0.0\n"})
+        with patch.dict(os.environ, {"FAKE_UV_FAIL": "1"}), self.assertRaisesRegex(V["Refused"], "installing main's requirements failed"):
+            V["ensure_environment"](self.project)
+        self.assertFalse((self.project / ".venv" / V["STAMP"]).exists())
+        V["ensure_environment"](self.project)
+        self.assertEqual(len(self.uv_calls()), 2)
+
+    def test_a_repository_without_requirements_files_never_runs_uv(self) -> None:
+        self.commit({"README.md": "no requirements\n"})
+        V["ensure_environment"](self.project)
+        self.assertEqual(self.uv_calls(), [])
+
+    def test_proofs_run_in_a_dedicated_interpreter_holding_exactly_mains_requirements(self) -> None:
+        """Gate review 2026-12-04: `uv pip install` never removes a hand-installed package or one main dropped, so a
+        proof could pass on a package CI does not have. Proofs get their own exactly synced interpreter."""
+        self.commit({"requirements.txt": "interactions.py==6.0.0\n"})
+        python = V["interpreter"](self.project)
+        self.assertTrue(str(python).startswith(str(self.root / "state/verify-venvs")))
+        self.assertEqual(V["interpreter"](self.project), python)  # built once per requirements set
+        builds = lambda: sum(call["argv"][0] == "venv" for call in self.uv_calls())
+        self.assertEqual(builds(), 1)  # a fresh empty venv: nothing but main's requirements and their dependencies
+        self.assertTrue(any(str(python) in call["argv"] for call in self.uv_calls() if call["argv"][:2] == ["pip", "install"]))
+        with patch.dict(V["interpreter"].__globals__, {"installed": lambda python, cwd: "edited-by-hand"}):
+            V["interpreter"](self.project)
+        self.assertEqual(builds(), 2)  # rebuilt from nothing
+
+    def test_old_verification_interpreters_are_pruned_but_the_previous_one_is_kept(self) -> None:
+        roots = []
+        for version in ("5.15.0", "6.0.0", "6.1.0"):
+            self.commit({"requirements.txt": f"interactions.py=={version}\n"})
+            roots.append(V["interpreter"](self.project).parent.parent)
+            if len(roots) == 2:  # the oldest build is two days old by the time main changes again
+                os.utime(roots[0] / "helio-verified.json", (0, __import__("time").time() - 2 * 86400))
+        left = sorted(path.name for path in (self.root / "state/verify-venvs").iterdir() if path.is_dir())
+        self.assertEqual(left, sorted(root.name for root in roots[1:]))
+
+    def test_a_repository_without_requirements_verifies_in_a_clean_interpreter_not_the_shared_one(self) -> None:
+        """Gate review round 5: removing the last requirements file let a proof import packages left in the shared venv."""
+        self.commit({"README.md": "no requirements\n"})
+        python = V["interpreter"](self.project)
+        self.assertEqual(python, self.root / "state/verify-venvs/no-requirements/bin/python")
+        import subprocess
+        probe = "import sys; print(sys.prefix)"
+        self.assertNotEqual(subprocess.run([str(python), "-c", probe], capture_output=True, text=True).stdout,
+                            subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True).stdout)
+        self.assertEqual(V["interpreter"](self.project), python)
+
+    def test_the_environment_recheck_runs_the_recorded_failing_probe(self) -> None:
+        """Gate review 2026-12-04: imports can be green while the check that failed (a missing tool) still fails."""
+        (self.project / "tests").mkdir()
+        head = self.commit({"tests/test_tool.py": "import os, unittest\n\nclass T(unittest.TestCase):\n"
+                                                  "    def test_tool(self):\n        self.assertTrue(os.environ.get('HELIO_FAKE_TOOL'))\n"})
+        with self.assertRaisesRegex(V["Refused"], "still fails"):
+            V["environment_check"](self.project, head, "tests.test_tool.T.test_tool")
+        with patch.dict(os.environ, {"HELIO_FAKE_TOOL": "1"}):
+            self.assertIn("probe=tests.test_tool.T.test_tool passed",
+                          V["environment_check"](self.project, head, "tests.test_tool.T.test_tool"))
+
+
+REAL_UV = __import__("shutil").which("uv")
+
+
+@unittest.skipUnless(REAL_UV, "needs the real uv")
+class RealUvVerificationTests(unittest.TestCase):
+    """Gate review round 4: `uv pip sync` installed only the listed packages, so a fresh verification interpreter lacked
+    their dependencies (interactions.py needs aiohttp, which EloBot's requirements do not list). Offline, local wheels."""
+
+    def wheel(self, folder: Path, name: str, requires: str | None = None) -> None:
+        import zipfile
+        module, dist = name.replace("-", "_"), f"{name.replace('-', '_')}-1.0.dist-info"
+        files = {f"{module}/__init__.py": "",
+                 f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+                                     + (f"Requires-Dist: {requires}\n" if requires else ""),
+                 f"{dist}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+        files[f"{dist}/RECORD"] = "".join(f"{path},,\n" for path in [*files, f"{dist}/RECORD"])
+        with zipfile.ZipFile(folder / f"{module}-1.0-py3-none-any.whl", "w") as archive:
+            for path, text in files.items():
+                archive.writestr(path, text)
+
+    def setUp(self) -> None:
+        import subprocess
+        import tempfile
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        git = lambda *argv, cwd=None: subprocess.run(["git", *argv], cwd=cwd or self.project, check=True,
+                                                     capture_output=True, text=True).stdout.strip()
+        self.wheels = root / "wheels"
+        self.wheels.mkdir()
+        self.wheel(self.wheels, "pkg-a", "pkg-b")
+        self.wheel(self.wheels, "pkg-b")
+        self.wheel(self.wheels, "pkg-extra")
+        git("init", "-q", "--bare", "-b", "main", str(root / "origin.git"), cwd=root)
+        self.project = root / "project"
+        git("clone", "-q", str(root / "origin.git"), str(self.project), cwd=root)
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        (self.project / ".gitignore").write_text(".venv/\n")
+        (self.project / "requirements.txt").write_text(f"--no-index\n--find-links {self.wheels}\npkg-a==1.0\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "requirements")
+        git("push", "-q", "origin", "HEAD:main")
+        git("fetch", "-q", "origin")
+        subprocess.run([REAL_UV, "venv", "--quiet", "--python", sys.executable, str(self.project / ".venv")], check=True,
+                       capture_output=True)
+        state = patch.dict(os.environ, {"DORI_STATE_DIR": str(root / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+
+    def imports(self, python: Path, module: str) -> bool:
+        import subprocess
+        return subprocess.run([str(python), "-c", f"import {module}"], capture_output=True).returncode == 0
+
+    def test_the_verification_interpreter_has_dependencies_and_never_extras(self) -> None:
+        import subprocess
+        python = V["interpreter"](self.project)
+        self.assertTrue(self.imports(python, "pkg_a") and self.imports(python, "pkg_b"))  # a dependency main does not list
+        subprocess.run([REAL_UV, "pip", "install", "--python", str(python), "--no-index", "--find-links", str(self.wheels),
+                        "pkg-extra"], check=True, capture_output=True)
+        self.assertTrue(self.imports(python, "pkg_extra"))
+        python = V["interpreter"](self.project)  # an edited build is rebuilt from nothing
+        self.assertFalse(self.imports(python, "pkg_extra"))
+        self.assertTrue(self.imports(python, "pkg_b"))

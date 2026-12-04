@@ -27,6 +27,18 @@ def format_links(text: str) -> str:
     return re.sub(pattern, replace, text, flags=re.I | re.M)
 
 
+def comment_prose(body: str) -> str:
+    """A GitHub comment as Discord prose: no HTML comments (Helio's log and operation markers), no `Issue updated`
+    label, no collapsed <details> blocks, and no blank-line runs. Issue 67's closure notice once showed them all."""
+    text = re.sub(r"<!--[\s\S]*?(?:-->|\Z)", "", body)
+    innermost = re.compile(r"<details\b[^>]*>(?:(?!<details\b)[\s\S])*?</details>", re.I)
+    while innermost.search(text):  # nested blocks: remove from the inside out so no hidden text is left behind
+        text = innermost.sub("", text)
+    text = re.sub(r"<details\b[\s\S]*\Z", "", text, flags=re.I)  # an unclosed block hides everything after it
+    text = re.sub(r"^\s*(?:\*\*)?Issue updated(?::\*\*|\*\*:|:)\s*", "", text.strip(), flags=re.I)
+    return re.sub(r"\n\s*\n+", "\n", text).strip()
+
+
 def clip_links(text: str, maximum: int) -> str:
     """Fit displayed prose without cutting a generated hyperlink in half."""
     if len(text) <= maximum:

@@ -49,6 +49,13 @@ def missing_main(cwd: Path, fetch=True):
             'local worktree (never push the merge): git worktree add ~/.dori/elobot/state/worktrees/<name> HEAD && '
             'cd ~/.dori/elobot/state/worktrees/<name> && git merge --no-edit origin/main && helio beta run')
 
+def sync_environment(home: Path):
+    """Beta uses the shared interpreter: bring it to main's reviewed requirements first, as submit does. A beta
+    branch's own requirement changes are never installed into the interpreter every lane shares."""
+    verification=runpy.run_path(str(Path(__file__).with_name('helio_pr_verification.py')))
+    try:verification['ensure_environment']((home/'PythonProjects/elo-bot').resolve())
+    except verification['Refused'] as error:raise RunError(str(error)) from None
+
 def start(home: Path,check=False):
     client=runpy.run_path(str(Path(__file__).with_name('helio_beta_client.py')))
     python,script,env=prepare(home,Path.cwd(),client['healthy'](),os.getuid())
@@ -57,4 +64,5 @@ def start(home: Path,check=False):
     if check:
         print('Beta launch configuration: isolated account, beta identity and scoped credential verified; bot not started.')
         return 0
+    sync_environment(home)
     os.execve(python,[python,'-u',script],env)

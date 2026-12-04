@@ -79,6 +79,40 @@ def is_live(merge_commit: str, head: str) -> bool:
     return result.returncode == 0
 
 
+def closing_note(issue: int, closed: float | None) -> str | None:
+    """The reason requesters see for a declined issue, from Helio's own journal of `helio issue update` (gate review
+    2026-12-04: comment timing alone let a later reply or an unrelated comment become the reason). The note of the
+    operation that closed the issue wins; for a close done in GitHub, the note Helio journaled within 15 minutes after
+    it. None while such a note is still being posted; "" when Helio recorded none."""
+    path = STATE / "issue-updates.sqlite"
+    if not path.is_file():
+        return ""
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='operations'").fetchone() is None:
+            return ""
+        columns = {row[1] for row in db.execute("PRAGMA table_info(operations)")}
+        finished = "completed_at" if "completed_at" in columns else "NULL"
+        rows = db.execute(f"SELECT change,written,commented,completed,{finished} FROM operations WHERE repo=? AND issue=? "
+                          "ORDER BY rowid DESC", (REPO, issue)).fetchall()
+    for change, written, commented, completed, finished_at in rows:
+        try:
+            change = json.loads(change or "")
+        except ValueError:
+            continue  # retention blanks old operations; they never explain a current close
+        note = change.get("note") or ""
+        if change.get("close"):
+            if not written:
+                continue  # never applied: this operation did not close the issue
+            if commented:
+                return note  # posted: the closing note
+            if completed == 0 and note:
+                return None  # still being posted
+            return ""  # cancelled (completed=2) before its note was posted: no verified reason
+        if note and completed == 1 and commented and closed is not None and finished_at and closed <= finished_at <= closed + 900:
+            return note
+    return ""
+
+
 def news(row: tuple, head_cache: dict) -> dict | None:
     issue, topic, kind, created_at = row
     # One check can notify several people about the same issue; reuse only this pass's GitHub snapshot.
@@ -99,8 +133,19 @@ def news(row: tuple, head_cache: dict) -> dict | None:
     if closed_at and datetime.datetime.fromisoformat(closed_at.replace("Z", "+00:00")).timestamp() < created_at:
         return {"event": "FOLLOWUP_ALREADY_CLOSED", **base}
     if info.get("stateReason") in ("NOT_PLANNED", "DUPLICATE"):
-        comments = info.get("comments") or []
-        reason = (comments[-1].get("body") or "")[:500] if comments else ""
+        closed = datetime.datetime.fromisoformat(closed_at.replace("Z", "+00:00")).timestamp() if closed_at else None
+        note = closing_note(issue, closed)
+        if note is None:
+            return None  # Helio's closing note is still being written: tell the requester once it is there
+        if note == "":
+            # Closed outside Helio with no journaled note: only a person's comment made by closing time is a reason,
+            # never Helio's log or a later reply arguing with the decision.
+            comments = [comment for comment in info.get("comments") or []
+                        if "<!-- helio-issue-log" not in (comment.get("body") or "") and (closed is None or (
+                            comment.get("createdAt") and datetime.datetime.fromisoformat(
+                                comment["createdAt"].replace("Z", "+00:00")).timestamp() <= closed + 5))]
+            note = (comments[-1].get("body") or "")[:4000] if comments else ""
+        reason = note  # cleaned and clipped when the text is built
         return {"event": "FOLLOWUP_DECLINED", **base, "reason": reason, "state_reason": info.get("stateReason")}
     fixes = []
     pulls = head_cache.setdefault("pulls", {})
