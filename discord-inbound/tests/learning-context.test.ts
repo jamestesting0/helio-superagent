@@ -22,17 +22,24 @@ const channels = [
   { id: "123", type: 4, parent_id: "122" },
 ].map((channel) => ({ ...channel, guild_id: "300" }));
 
-async function invoke(dir: string, settings: Record<string, string | undefined>) {
+async function invoke(dir: string, settings: Record<string, string | undefined>, categoryReadLimit?: number) {
   // Exercise the shipped CLI and discordRest; replace only the HTTP boundary.
   const script = `
-    Date.now = () => Date.parse("2026-11-02T12:00:00Z");
+    let now = Date.parse("2026-11-02T12:00:00Z");
+    Date.now = () => now;
     const channels = ${JSON.stringify(channels)};
+    const categoryReadLimit = ${JSON.stringify(categoryReadLimit ?? null)};
+    let categoryReads = 0;
     globalThis.fetch = Object.assign(async (input) => {
       const url = new URL(String(input));
       console.log("REST " + url.pathname);
       if (url.pathname === "/api/v10/guilds/300/channels") return Response.json(channels);
       const metadata = /^\\/api\\/v10\\/channels\\/(\\d+)$/.exec(url.pathname);
       if (metadata) {
+        if (categoryReadLimit !== null && metadata[1] === "400" && ++categoryReads > categoryReadLimit) {
+          now += 15_000;
+          throw new DOMException("Category lookup timed out", "TimeoutError");
+        }
         const found = channels.find(c => c.id === metadata[1]);
         return found ? Response.json(found) : new Response("Missing access", { status: 403 });
       }
@@ -76,6 +83,37 @@ async function invoke(dir: string, settings: Record<string, string | undefined>)
   ]);
   return { stdout: stdout.includes("CONTEXT ") ? deliveryOutput(dir, stdout) : stdout, stderr, exitCode };
 }
+
+test.each([
+  { name: "redundant category lookups cannot stall learning", categoryReadLimit: 3, skipped: 0 },
+  { name: "one failed category lookup retains pending items and warns once", categoryReadLimit: 0, skipped: 3 },
+])("$name", async ({ categoryReadLimit, skipped }) => {
+  const dir = await mkdtemp(join(tmpdir(), "helio-learning-category-timeout-"));
+  try {
+    const queue = new Delivery(join(dir, "discord-delivery.sqlite"));
+    try {
+      for (const id of ["800", "801"]) {
+        queue.stage("context", id, JSON.stringify({
+          message_id: id, channel_id: trusted, message_type: 0, bot: false, human_verified: true, content: "Pending fixture",
+        }));
+      }
+    } finally { queue.close(); }
+    const result = await invoke(dir, {
+      DORI_DISCORD_CONTEXT: "400", DORI_DISCORD_CONTEXT_EXCLUDED: "104", DORI_DISCORD_IGNORED_CHANNELS: "999",
+    }, categoryReadLimit);
+    expect({ code: result.exitCode, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const lines = result.stdout.split("\n");
+    expect(lines.filter(line => line.startsWith("CONTEXT ")).map(line => JSON.parse(line.slice(8)).message_id))
+      .toEqual(skipped ? [] : ["800", "801", `900${trusted}`]);
+    expect(lines.find(line => line.startsWith("CONTEXT_DONE "))).toContain(`skipped=${skipped}`);
+    expect(lines.filter(line => line.startsWith("CONTEXT_WARN "))).toHaveLength(skipped ? 1 : 0);
+    if (skipped) {
+      const reopened = new Delivery(join(dir, "discord-delivery.sqlite"));
+      try { expect(reopened.pending("context").map(item => item.id)).toEqual(["800", "801"]); }
+      finally { reopened.close(); }
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 
 test.each([
   { name: "explicit normal roots", settings: { DORI_DISCORD_NORMAL_CHANNELS: `${normal},${other}` } },

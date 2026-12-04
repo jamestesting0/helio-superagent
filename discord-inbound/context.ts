@@ -18,7 +18,7 @@ import { excludedChannels, learningAllowed, learningChannelAllowed, normalChanne
 import { contextReplayAllowed } from "./learning/context-replay.ts";
 import { prepareMessageBody } from "./messages/forwarded.ts";
 import { cleanupIgnored } from "./delivery/ignored-cleanup.ts";
-import { DiscordRestError, DiscordTransportError, IgnoredChannelError, PolicyChangedError, discordRest, expandChannels, MESSAGE_CHANNEL_TYPES, type ApiChannel } from "./discord/rest.ts";
+import { DiscordRestError, DiscordTransportError, IgnoredChannelError, PolicyChangedError, cachedReads, discordRest, expandChannels, MESSAGE_CHANNEL_TYPES, type ApiChannel } from "./discord/rest.ts";
 import { contextSummary, monitorLine } from "./delivery/monitor-summary.ts";
 import { watch } from "node:fs";
 import { join } from "node:path";
@@ -61,6 +61,8 @@ const warned = new Set<string>();
 
 async function refresh(): Promise<{ channels: number; messages: number; skipped: number; retryable: boolean } | undefined> {
   const revision = runtimePolicy()?.revision;
+  // Pending items share channel ancestry with discovery. History requests still check fresh ancestry.
+  const scanRest = cachedReads(rest);
   const values = policyValues();
   const ids = (values.DORI_DISCORD_CONTEXT ?? requireEnv("DORI_DISCORD_CONTEXT")).split(",").map(s => s.trim()).filter(Boolean);
   const excluded = currentExclusions();
@@ -72,17 +74,17 @@ async function refresh(): Promise<{ channels: number; messages: number; skipped:
     if (!(error instanceof DiscordRestError) && !(error instanceof DiscordTransportError)) throw error;
     skipped++;
     retryable ||= error instanceof DiscordTransportError || error.retryable;
-    const key = `${id}:${error.name}:${error instanceof DiscordRestError ? error.status : error.code}`;
-    if (!warned.has(key)) console.log(monitorLine(`CONTEXT_WARN ${id} skipped: ${String(error)}`));
-    warned.add(key);
+    const warning = String(error);
+    if (!warned.has(warning)) console.log(monitorLine(`CONTEXT_WARN ${id} skipped: ${warning}`));
+    warned.add(warning);
   };
   await sweepOrphanAttachments(delivery, stateDir, "context");
   const emitted = new Set<string>();
   let total = 0;
   const channels = [];
-  for (const channel of await expandChannels(rest, ids, MESSAGE_CHANNEL_TYPES, skip)) {
+  for (const channel of await expandChannels(scanRest, ids, MESSAGE_CHANNEL_TYPES, skip)) {
     try {
-      if (await learningChannelAllowed(channel, excluded, rest)) channels.push(channel);
+      if (await learningChannelAllowed(channel, excluded, scanRest)) channels.push(channel);
     } catch (err) {
       if (err instanceof IgnoredChannelError) {
         if (runtimePolicy()?.revision !== revision) return;
@@ -95,9 +97,10 @@ async function refresh(): Promise<{ channels: number; messages: number; skipped:
   const allowed = new Set(channels.map(c => c.id));
   let withheld = 0;
   for (const item of delivery.pending("context")) {
+    if (runtimePolicy()?.revision !== revision) return;
     try {
       if (await delivery.ignored.settle("context", item.id, item.payload, ignored, async id =>
-        rest<{ parent_id?: string }>(`/channels/${id}`))) continue;
+        scanRest<{ parent_id?: string }>(`/channels/${id}`))) continue;
     } catch (error) {
       if (error instanceof IgnoredChannelError) {
         if (runtimePolicy()?.revision !== revision) return;
@@ -119,7 +122,7 @@ async function refresh(): Promise<{ channels: number; messages: number; skipped:
       continue;
     }
     try {
-      if (!await contextReplayAllowed(item.payload, policyValues(), rest)) { withheld++; continue; }
+      if (!await contextReplayAllowed(item.payload, values, scanRest)) { withheld++; continue; }
     } catch (error) {
       if (error instanceof IgnoredChannelError) {
         if (runtimePolicy()?.revision !== revision) return;
@@ -128,6 +131,7 @@ async function refresh(): Promise<{ channels: number; messages: number; skipped:
       if (!(error instanceof DiscordRestError) && !(error instanceof DiscordTransportError)) throw error;
       skip(item.id, error); withheld++; continue;
     }
+    if (runtimePolicy()?.revision !== revision) return;
     if (!announced.has(item.id)) console.log(contextSummary(item.id, item.payload));
     announced.add(item.id);
     emitted.add(item.id);
