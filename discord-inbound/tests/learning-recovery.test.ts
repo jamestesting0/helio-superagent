@@ -19,7 +19,7 @@ async function recover(mode: "recover" | "outage" | "permission" | "policy" | "p
     await Bun.write(join(directory, "discord-context.json"), '{"100":"1"}');
     const queue = new Delivery(join(directory, "discord-delivery.sqlite"));
     queue.stage("context", "5", JSON.stringify({
-      message_id: "5", message_type: 0, channel_id: "100", human_verified: true,
+      message_id: "5", message_type: mode === "policy-pending" ? undefined : 0, channel_id: "100", human_verified: true,
       bot: false, author_id: "9", content: "Pending fixture",
     }));
     queue.close();
@@ -28,7 +28,7 @@ async function recover(mode: "recover" | "outage" | "permission" | "policy" | "p
       const mode = ${JSON.stringify(mode)};
       let now = Date.parse("2026-11-09T12:00:00Z");
       Date.now = () => now;
-      let round = 0, requests = 0, history = 0, metadata = 0;
+      let round = 0, requests = 0, history = 0;
       const waits = [];
       const exclude = () => writeFileSync(${JSON.stringify(policyPath)},
         JSON.stringify({version:1,revision:"b".repeat(64),values:{
@@ -63,6 +63,9 @@ async function recover(mode: "recover" | "outage" | "permission" | "policy" | "p
           throw Object.assign(new TypeError("Temporary DNS failure"), {code:"EAI_AGAIN"});
         }
         const url = new URL(String(input));
+        if (mode === "policy-pending" && url.pathname.endsWith("/messages/5")) {
+          throw Object.assign(new TypeError("Temporary replay DNS failure"), {code:"EAI_AGAIN"});
+        }
         if (url.pathname.endsWith("/messages")) {
           history++;
           if ((mode === "policy-read" || mode === "policy-ancestry") && history === 1) {
@@ -72,10 +75,6 @@ async function recover(mode: "recover" | "outage" | "permission" | "policy" | "p
             id:"20",type:0,channel_id:"100",guild_id:"300",timestamp:"2026-11-09T12:00:00Z",
             author:{id:"9",username:"staff",bot:false},content:"Fresh fixture",attachments:[],
           }]);
-        }
-        metadata++;
-        if (mode === "policy-pending" && metadata === 2) {
-          throw Object.assign(new TypeError("Temporary replay DNS failure"), {code:"EAI_AGAIN"});
         }
         if (mode === "policy-ancestry" && history > 0) exclude();
         return Response.json({id:"100",type:0,name:"Learning",guild_id:"300",parent_id:null});
@@ -160,6 +159,7 @@ test("policy cancellation during pending replay rescans without stopping the lea
   expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" });
   expect(result.stats.history).toBe(0);
   expect(result.pending).toEqual(["5"]);
+  expect(result.stdout.split("\n").filter(line => line.startsWith("CONTEXT "))).toEqual([]);
   expect(result.stats.waits).toEqual([1_800_000]);
 });
 
