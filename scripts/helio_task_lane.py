@@ -203,8 +203,10 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
         protocol = runpy.run_path(str(Path(__file__).with_name("helio_pr_phase.py")))
         lines += ["", "## Worker phase", f"Job {phase.job}; generation {phase.generation}.",
                   "After reading this brief, call create_goal directly with the following objective. "
-                  "If this exact phase goal is already active after an interruption, reuse it. A different unfinished "
-                  "goal is a startup conflict: report it; never silently replace, complete or pause it.",
+                  "If this exact phase goal is already active after an interruption, reuse it. An unfinished goal for an "
+                  f"earlier phase of job {phase.job} is superseded: confirm that its own `helio pr phase check` prints "
+                  "PHASE_SUPERSEDED, complete it with update_goal, then create this one. Any other unfinished goal is a "
+                  "startup conflict: report it; never silently replace, complete or pause it.",
                   json.dumps({"objective": protocol["objective"](phase)}),
                   f"Then run `helio pr phase start --issue {task.issue} --generation {phase.generation}`. "
                   "Do not edit or publish until PHASE_STARTED is read back.",
@@ -218,6 +220,8 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
                      f"--generation {phase.generation} --verification VERIFIED_ID`. After PR_CUSTODY_ACK, "
                      f"`helio pr phase check --issue {task.issue} --generation {phase.generation}` must read back "
                      "PHASE_HANDED_OFF or PHASE_READY. Stop only obsolete owned CI watches and finish this worker goal. "
+                     "When it prints PHASE_BLOCKED or PHASE_SUPERSEDED, stop the monitors you started and finish this "
+                     "goal at once: an answer or a newer phase arrives as a new brief, never by waiting in this session. "
                      "The controller owns waiting, reruns and eventual lane completion. Do not claim the issue ready "
                      "or run dori claim-done merely because custody was acknowledged.")
     if profile == "direct":
@@ -233,7 +237,9 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
                                      if phase is not None else "Report privately to the lead with [REPORT], then `dori claim-done`."),
               "",
               "## Stop instead of submitting",
-              "Routine failures, conflicts, CI repairs and a stale environment are part of this task: the submit gate "
+              "Routine failures, conflicts, CI repairs and a stale environment are part of this task. A submit refused "
+              "because Discord or GitHub is unreachable is routine too: run the same submit again a few minutes later "
+              "before recording a blocker. The submit gate "
               "installs main's requirements into the shared interpreter itself, and `helio work sync-env` does the same "
               "by hand. Never install packages into it any other way: it is shared by every lane and beta. "
               "Stop only when that is not enough, and record the blocker with the kind that names who clears it: "

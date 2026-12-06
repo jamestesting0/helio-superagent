@@ -95,3 +95,44 @@ test.each([
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test.each([
+  { label: "no host records", hosts: false, expected: "free" },
+  { label: "a live host serving the session", expected: "running" },
+  { label: "a live host serving the session by file path", byPath: true, expected: "running" },
+  { label: "a live host serving another session", served: "22222222-2222-4222-8222-222222222222", expected: "free" },
+  { label: "an exited host", pid: 999_999_999, expected: "free" },
+  { label: "a live host with no listening socket", listen: false, expected: "free" },
+  { label: "a live host that refuses observation", refuse: true, expected: "unknown" },
+])("whether a lane's session still runs is read from every omo host record: $label", async (
+  { hosts, served, pid, listen, refuse, byPath, expected }) => {
+  const { sessionHostState } = await import("../src/session-state.ts");
+  const agent = mkdtempSync(join(tmpdir(), "dori-hosts-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  const session = "11111111-1111-4111-8111-111111111111";
+  const socket = join(agent, "control.sock");
+  const secret = Buffer.alloc(32, 7);
+  const server = createServer(connection => connection.on("data", chunk => {
+    const request = JSON.parse(Buffer.from(chunk).subarray(32).toString());
+    const id = served ?? session;
+    connection.end(JSON.stringify({ id: request.id, success: !refuse,
+      data: { sessionId: id, sessionFile: join(agent, `2026-12-06_${id}.jsonl`) } }) + "\n");
+  }));
+  try {
+    if (hosts !== false) {
+      const directory = join(agent, "rpc-host-daemon", "0123456789abcdef");
+      mkdirSync(join(directory, "generations", "instance"), { recursive: true });
+      writeFileSync(join(directory, "endpoint.json"), JSON.stringify({ socket, endpoint_kind: "tui" }));
+      writeFileSync(join(directory, "host.pid"), JSON.stringify({ instance_id: "instance" }));
+      writeFileSync(join(directory, "generations", "instance", "host.pid"), JSON.stringify({ pid: pid ?? process.pid }));
+      writeFileSync(`${socket}.secret`, secret, { mode: 0o600 });
+      if (listen !== false) await new Promise<void>(resolve => server.listen(socket, resolve));
+    }
+    process.env.PI_CODING_AGENT_DIR = agent;
+    expect(await sessionHostState(byPath ? join(agent, `2026-12-06_${session}.jsonl`) : session)).toBe(expected);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
+    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(agent, { recursive: true, force: true });
+  }
+});

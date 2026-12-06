@@ -3,7 +3,8 @@
 
 The window runs from launch to the first successful submit: a PLAN_PR or AUTOFIX_PR line in the result of a
 `helio pr submit` or `helio autofix submit` call. Active time excludes only waits that end with a person's answer.
-A lane's release event is the first `helio pr phase check` result printing PHASE_HANDED_OFF or PHASE_BLOCKED.
+A lane's release event is the first `helio pr phase check` result printing PHASE_HANDED_OFF, PHASE_BLOCKED or
+PHASE_SUPERSEDED.
 Activity categories are keyword heuristics over tool calls.
 """
 from __future__ import annotations
@@ -25,7 +26,7 @@ import sys
 ESSENTIAL = {"explore", "read-code", "edit", "tests", "commit", "submit", "pr-state", "issue-state"}
 CEREMONY_COUNTED = ("bookkeeping", "notes", "report-to-lead", "find-lead-pane")
 SUBMITTED = re.compile(r"\b(PLAN_PR|AUTOFIX_PR) https://\S+/pull/\d+")
-RELEASED = re.compile(r"\bPHASE_(HANDED_OFF|BLOCKED) issue=")
+RELEASED = re.compile(r"\bPHASE_(HANDED_OFF|BLOCKED|SUPERSEDED) issue=")
 HELP = re.compile(r"\b(?:helio|dori|herdr|gh|bsk)(?: [a-z][a-z-]+){0,3} --help")
 USAGE = re.compile(r"^usage: helio-\S+\.py ", re.M)
 INSTRUCTIONS = re.compile(r"(/skills/|/docs/|SKILL\.md|workflow\.md|/references/|/runbooks/|work-policy\.md|setup-prompt\.md|/briefs/)")

@@ -19,6 +19,8 @@ SYNC = runpy.run_path(str(HERE / "helio_issue_sync.py"))
 FOLLOWUP = runpy.run_path(str(HERE / "helio_issue_followup.py"))
 POSTS = runpy.run_path(str(HERE / "helio_github_posts.py"))
 CLI = runpy.run_path(str(HERE / "helio_cli.py"))
+CUSTODY = runpy.run_path(str(HERE / "helio_pr_recovery_store.py"))
+FORMAT = runpy.run_path(str(HERE / "helio_issue_format.py"))
 ExampleParser, positive = CLI["ExampleParser"], CLI["positive"]
 REPO = os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot")
 STATE = Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state")))
@@ -148,7 +150,8 @@ def projection(issue: int, gh, transition: str | None = None) -> Projection:
 
 
 def update_source(args) -> dict:
-    """Who asked for this change, verified now and stored with the update (the PR controller trusts only the owner)."""
+    """Who asked for this change, verified now and stored with the update; after a PR handoff the controller reworks the
+    PR for the owner or a current trusted user."""
     plan = runpy.run_path(str(HERE / "helio-plan.py"))
     if args.question:
         plan["answered_question"](args.issue, args.question)
@@ -164,6 +167,22 @@ def update_source(args) -> dict:
     except source["Refused"] as error:
         raise ISSUES["Refused"](str(error)) from None
     return {"kind": "message", "id": args.message, "channel": args.channel, "author": author}
+
+
+def require_source(store, issue: int, body: str) -> None:
+    """After a PR is handed off, a requirements change names who asked for it (issue 68): an unsourced change reaches
+    the PR controller as unverified and waits for the owner instead of reworking the PR."""
+    wait = CUSTODY["load"](store, issue)
+    if wait is None or wait.data.get("terminal") or not wait.data.get("pr"):
+        return
+    requirements = lambda text: FORMAT["digest"](FORMAT["split"](text or "")[0])  # noqa: E731
+    if requirements(body) == requirements(store.get(issue).get("body")):
+        return  # the requirements being replaced are unchanged
+    raise ISSUES["Refused"](
+        f"issue #{issue} has a handed-off PR, so a requirements change must name who asked for it: add "
+        "--message M --channel C (the owner's or a trusted user's Discord message, before you acknowledge it) or "
+        "--question QID (answered by the owner or a trusted user), and the PR is reworked at once. For anyone else's "
+        "request, ask staff with a Helio question first, or add --unsourced to have the controller ask the owner.")
 
 
 def main() -> int:
@@ -185,6 +204,9 @@ def main() -> int:
             command.add_argument("--question", help="the answered question this change records")
             command.add_argument("--message", help="the Discord message this change records; needs --channel")
             command.add_argument("--channel")
+            command.add_argument("--unsourced", action="store_true",
+                                 help="record a requirements change on an issue with a handed-off PR without a source; "
+                                      "the PR controller then asks the owner")
     followup = sub.add_parser("followup")
     followup.add_argument("--previous", type=int, required=True)
     followup.add_argument("--message")
@@ -266,6 +288,10 @@ def main() -> int:
                   "adopt": args.adopt, "labels": args.labels, "delivery": facts["delivery"]}
         if args.command == "update" and (args.question or args.message):
             change["source"] = update_source(args)
+        elif args.command == "update" and args.unsourced:
+            change["unsourced"] = True  # the PR controller asks the owner about it
+        elif args.command == "update" and change["body"] is not None:
+            require_source(gh, args.issue, change["body"])
         if args.labels is None and "Plan " in change["projection"] and ": Approved" in change["projection"]:
             current = gh.get(args.issue)
             change["labels"] = [item["name"] for item in current.get("labels", []) if item["name"] != "needs-owner-review"]

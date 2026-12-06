@@ -173,10 +173,29 @@ class LaneLifecycleTests(LifecycleCase):
         self.assertEqual((code, line.split()[0]), (0, "PR_CUSTODY_ACK"))
         self.assertEqual(self.wait().data["scope"], FORMAT["digest"]("Confirmed requirements\n- Round to whole seconds."))
         self.assertEqual(self.held(1), [])
-        self.edit_issue("Confirmed requirements\n- Round to whole seconds.\n- Something nobody asked for.", "Scope grew.")
+        self.edit_issue("Confirmed requirements\n- Round to whole seconds.\n- Something nobody asked for.", "Scope grew.",
+                        "--unsourced")
         self.custody.poll(2)
         escalation = self.wait().data["escalation"]
         self.assertEqual((escalation["kind"], escalation["options"][0]), ("scope-authority", "Include the new requirements in this PR"))
+
+    def test_a_requirements_change_after_handoff_must_name_who_asked_for_it(self):
+        """Issue 68 (2026-12-06): the lead recorded a reviewer's change without its source, so the controller treated
+        it as unverified and asked the owner instead of reworking the PR."""
+        self.hand_off(self.custody.submit())
+        before = self.custody.store.get(7)["body"]
+        files = self.custody.store.state.parent
+        (files / "body.md").write_text("Confirmed requirements\n- Mention the command.")
+        (files / "note.md").write_text("Reviewer asked for a command mention.")
+        argv = ("update", "--issue", "7", "--body-file", str(files / "body.md"), "--note-file", str(files / "note.md"),
+                "--adopt", DIGEST(before))
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            code, _ = self.issue_command(*argv)
+        self.assertEqual(code, 2)
+        self.assertIn("--message M --channel C", errors.getvalue())
+        self.assertEqual(self.custody.store.get(7)["body"], before)
+        self.assertEqual(self.issue_command(*argv, "--unsourced")[1].split()[0], "ISSUE_UPDATED")
 
     def test_helios_own_status_update_after_handoff_leaves_the_scope_unchanged(self):
         self.hand_off(self.custody.submit())
@@ -260,6 +279,7 @@ class LaneLifecycleTests(LifecycleCase):
         self.lane(pane="w1:p2", launchState="started")
         self.helio("work", "block", "--issue", "7", "--reason", "awaiting answer", "--question", "q1")
         calls = self.native_dori()
+        (self.custody.store.state / "herdr/open").touch()  # the pane is there; its session cannot be authenticated
         self.custody.poll(5, self.dori)
         self.assertEqual([argv[:3] for argv in calls], [["dori", "reclaim", "issue7-regression"]])
         lane = json.loads(self.custody.lane_path.read_text())

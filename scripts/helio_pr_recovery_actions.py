@@ -44,6 +44,18 @@ def reclaim(store: Store, wait: Wait, run: Runner) -> tuple[bool, str]:
     return P["lane"](store, wait).get("status") == "hibernated", ""
 
 
+def terminal_gone(store: Store, wait: Wait, run: Runner) -> bool:
+    """Release a delivered worker only when its terminal no longer exists (a workspace stop before it acknowledged its
+    phase); an open terminal, idle or not, is still starting and keeps its slot."""
+    try:
+        run(["dori", "reclaim", wait.data["lane"], "--if-gone"])
+    except RuntimeError as error:
+        if str(error).startswith(f"REFUSED {wait.data['lane']}:"):
+            return False
+        raise
+    return P["lane"](store, wait).get("status") == "hibernated"
+
+
 def release(store: Store, wait: Wait, run: Runner) -> bool:
     return reclaim(store, wait, run)[0]
 
@@ -69,11 +81,13 @@ def dispatch(store: Store, wait: Wait, run: Runner, now: float) -> Wait:
     if (wait.data["intent"] and wait.data["intent"]["kind"] == "wake" and
             (current.get("phase") or {}).get("generation") == wait.generation and current.get("status", "working") == "working"):
         if current.get("pane") and current.get("launchState") == "started":
-            return wait  # A delivered process still has to acknowledge its exact active goal.
-        run(["dori", "recover-start", wait.data["lane"], "--expected-revision", str(current.get("revision", 0))])
-        current = P["lane"](store, wait)
-        if current.get("status") == "working":
-            return wait  # Its recorded launch owner is still alive, not an acknowledged delivery.
+            if not terminal_gone(store, wait, run):
+                return wait  # A delivered process still has to acknowledge its exact active goal.
+        else:
+            run(["dori", "recover-start", wait.data["lane"], "--expected-revision", str(current.get("revision", 0))])
+            current = P["lane"](store, wait)
+            if current.get("status") == "working":
+                return wait  # Its recorded launch owner is still alive, not an acknowledged delivery.
     released, refusal = reclaim(store, wait, run)
     if refusal != (wait.data.get("release_refusal") or ""):
         wait = S["save"](store, replace(wait, data={**wait.data, "release_refusal": refusal}))

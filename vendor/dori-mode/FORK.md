@@ -167,3 +167,14 @@ if the lane revision changed since it was read. The plain `reclaim` (idle sessio
 `discordText` removes `<!-- ... -->` outside code spans and quotes before sending; a comment on its own line goes
 with its line break, an inline one goes alone, and only the message end is trimmed. Discord renders comments verbatim, so text copied from GitHub showed hidden markers and hashes
 (an issue-closure notice did). Text without comments is unchanged.
+
+## `dori reclaim` releases a lane whose terminal is gone (2026-12-06)
+
+A working lane whose recorded pane no longer exists (a workspace stop or crash closed it) is recorded as
+hibernated with its session checkpoint, so `dori resume` can wake it, instead of being refused as "current session
+is missing" forever. It is refused while any listed terminal runs that session or cannot be inspected, while any live
+omo host record serves it or cannot be asked (`sessionHostState`, independent of which herdr server answered), while
+its launch is unfinished, for a legacy lane without a verified job, with an open lane question, or without a
+readable checkpoint. Paused lanes, idle reclamation and `--stop` are unchanged. `dori reclaim KEY --if-gone`
+releases only such a lane and never an open terminal, for callers that must not stop a starting session. After a
+stop and start, Helio's PR controller could otherwise never resume a worker with its next phase brief (issue 68).

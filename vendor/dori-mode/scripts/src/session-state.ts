@@ -52,6 +52,43 @@ async function controlState(path: string): Promise<unknown> {
   });
 }
 
+const errorCode = (error: unknown): string => error instanceof Error && "code" in error ? String(error.code) : "";
+
+/**
+ * Whether any live omo host still serves `session` (an id or a session file path), judged from every host record
+ * rather than terminal labels, so a terminal list from another herdr server or an unlabelled pane cannot hide it.
+ * A live host that cannot be asked makes the answer "unknown".
+ */
+export async function sessionHostState(session: string): Promise<"free" | "running" | "unknown"> {
+  const root = join(process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? homedir(), ".omo/agent"), "rpc-host-daemon");
+  let names: string[];
+  try { names = await readdir(root); } catch (error) { return errorCode(error) === "ENOENT" ? "free" : "unknown"; }
+  for (const name of names.filter(entry => /^[0-9a-f]{16}$/.test(entry))) {
+    const directory = join(root, name);
+    let socket: string;
+    try {
+      const endpoint = row(JSON.parse(await readFile(join(directory, "endpoint.json"), "utf8")));
+      const pointer = row(JSON.parse(await readFile(join(directory, "host.pid"), "utf8")));
+      const owner = row(JSON.parse(await readFile(join(directory, "generations", String(pointer.instance_id), "host.pid"), "utf8")));
+      if (typeof endpoint.socket !== "string" || typeof owner.pid !== "number") return "unknown";
+      try { process.kill(owner.pid, 0); } catch (error) { if (errorCode(error) === "ESRCH") continue; }
+      socket = endpoint.socket;
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") continue; // an exited or half-written host record
+      return "unknown";
+    }
+    try {
+      const state = row(await controlState(socket));
+      const id = String(state.sessionId), file = String(state.sessionFile);
+      if (session === id || session === file || session.endsWith(`_${id}.jsonl`)) return "running";
+    } catch (error) {
+      if (["ENOENT", "ECONNREFUSED"].includes(errorCode(error))) continue; // nothing listens: the host is gone
+      return "unknown";
+    }
+  }
+  return "free";
+}
+
 /** A TUI label describes its process; authenticated engine state describes its actual work. */
 export async function paneExecution(run: Runner, pane: string): Promise<SessionExecution | undefined> {
   const reply = await run(["herdr", "pane", "process-info", "--pane", pane]);

@@ -261,6 +261,46 @@ class PullRequestStateTests(unittest.TestCase):
   with self.assertRaisesRegex(m['Refused'],'after one retry: gh timed out'): m['pr_view']('o/r','6',run=run,sleep=lambda s:None)
   run,_=self.run_results(self.result(1,err='HTTP 502: Bad Gateway'),self.result(1,err='HTTP 401: Bad credentials'))
   with self.assertRaisesRegex(m['Refused'],'Bad credentials'): m['pr_view']('o/r','6',run=run,sleep=lambda s:None)
+ def discord(self,*outcomes):
+  calls=[]; waits=[]; outcomes=list(outcomes)
+  class Response:
+   def __init__(self,body): self.body=body
+   def __enter__(self): return self
+   def __exit__(self,*a): return False
+   def read(self,*a): return self.body
+  def urlopen(req,timeout):
+   calls.append(req.full_url); outcome=outcomes.pop(0)
+   if isinstance(outcome,Exception): raise outcome
+   return Response(outcome)
+  return urlopen,calls,waits
+ def http_error(self,code,headers=None):
+  import email.message,urllib.error
+  h=email.message.Message()
+  for k,v in (headers or {}).items(): h[k]=v
+  return urllib.error.HTTPError('https://discord.com/api/v10/x',code,'error',h,None)
+ def test_discord_reads_retry_transient_failures(self):
+  import urllib.error
+  # One dropped connection or Discord hiccup must not fail a PR submit: the 2026-12-06 incident.
+  for first in (urllib.error.URLError('timed out'),TimeoutError('read timed out'),self.http_error(503),self.http_error(429,{'Retry-After':'2.5'})):
+   with self.subTest(first=repr(first)):
+    urlopen,calls,waits=self.discord(first,b'{"id":"7"}')
+    self.assertEqual(m['api']('/users/@me','t',urlopen=urlopen,sleep=waits.append),{'id':'7'})
+    self.assertEqual(len(calls),2)
+  for header,wait in (('2.5',2.5),('600',10),('nan',1),('soon',1)):
+   with self.subTest(header=header):
+    urlopen,calls,waits=self.discord(self.http_error(429,{'Retry-After':header}),b'{}')
+    m['api']('/users/@me','t',urlopen=urlopen,sleep=waits.append); self.assertEqual(waits,[wait])
+  self.assertEqual(m['retry_after']('Thu, 01 Jan 2099 00:00:06 GMT',1,now=4070908800),6)
+ def test_discord_reads_report_a_definite_answer_at_once_and_persistent_outages_by_cause(self):
+  import urllib.error
+  urlopen,calls,_=self.discord(self.http_error(404))
+  with self.assertRaisesRegex(m['Refused'],'Discord verification failed: HTTP 404 on /channels/5/messages/6'):
+   m['api']('/channels/5/messages/6','t',urlopen=urlopen,sleep=lambda s:None)
+  self.assertEqual(len(calls),1)
+  urlopen,calls,_=self.discord(*[urllib.error.URLError('Temporary failure in name resolution')]*3)
+  with self.assertRaisesRegex(m['Refused'],'Discord unreachable after 3 attempts.*name resolution.*try again'):
+   m['api']('/users/@me','t',urlopen=urlopen,sleep=lambda s:None)
+  self.assertEqual(len(calls),3)
  def test_check_results_name_what_blocks_the_merge(self):
   run=lambda name,status='COMPLETED',conclusion='SUCCESS':{'__typename':'CheckRun','name':name,'status':status,'conclusion':conclusion}
   m['require_passing']([run('Unit tests'),run('Lint',conclusion='SKIPPED'),{'__typename':'StatusContext','context':'ci/legacy','state':'SUCCESS'}])

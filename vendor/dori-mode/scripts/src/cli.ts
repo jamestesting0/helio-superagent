@@ -89,7 +89,7 @@ const flags = parseArgs({
     title: { type: "string" }, brief: { type: "string" }, done: { type: "string" }, thread: { type: "string" },
     model: { type: "string" }, cwd: { type: "string" }, pane: { type: "string" }, evidence: { type: "string" },
     reason: { type: "string", multiple: true }, note: { type: "string" }, write: { type: "boolean" }, "with-unpushed": { type: "boolean" }, loop: { type: "string" },
-    job: { type: "string" }, priority: { type: "string" }, hours: { type: "string" }, json: { type: "boolean" }, apply: { type: "boolean" }, verify: { type: "boolean" }, stop: { type: "boolean" },
+    job: { type: "string" }, priority: { type: "string" }, hours: { type: "string" }, json: { type: "boolean" }, apply: { type: "boolean" }, verify: { type: "boolean" }, stop: { type: "boolean" }, "if-gone": { type: "boolean" },
     source: { type: "string" }, repository: { type: "string" }, channel: { type: "string" },
     phase: { type: "string" }, "expected-revision": { type: "string" }, profile: { type: "string" },
     manifest: { type: "string" }, failed: { type: "string" }, replacement: { type: "string" },
@@ -207,7 +207,8 @@ try {
     case "reclaim": {
       // --stop releases a paused session whose engine is stop-ready (after `dori pause`), bound to the revision read back.
       const stopAt = flags.values.stop ? { expected: Number(opt("expected-revision") ?? die("--stop needs --expected-revision")) } : undefined;
-      const result = await reclaimLane(deps, key ?? die("reclaim needs a lane key"), stopAt);
+      // --if-gone releases only a lane whose terminal no longer exists, never an open (possibly starting) session.
+      const result = await reclaimLane(deps, key ?? die("reclaim needs a lane key"), stopAt, { ifGone: Boolean(flags.values["if-gone"]) });
       for (const line of result.lines) console.log(line);
       process.exitCode = result.released ? 0 : 2;
       break;

@@ -317,6 +317,73 @@ test("a reused pane cannot replace a recorded lane session during reclamation", 
   } finally { observation.mockRestore(); }
 });
 
+test("a working lane whose terminal is gone keeps its checkpoint and becomes resumable", async () => {
+  // Issue 68 (2026-12-06): after a workspace stop closed every terminal, reclaim refused "current session is missing"
+  // forever, so the PR controller could never resume the worker with its new phase brief.
+  const s = setup();
+  const checkpoint = join(s.state.dir, "owned.jsonl");
+  writeFileSync(checkpoint, "{}\n");
+  s.world.panes.push({ pane_id: "w:p1", workspace_id: "w" }); // an unrelated shell
+  await s.deps.registry.write(lane("worker", { session: checkpoint, pane: "w:p7", tab: "w:t7", launchState: "started" }));
+  const hosts = spyOn(sessionState, "sessionHostState").mockResolvedValue("free");
+  try {
+    const result = await reclaimLane(s.deps, "worker", undefined, { ifGone: true });
+    expect(result.released).toBe(true);
+    expect(hosts).toHaveBeenCalledWith(checkpoint);
+  } finally { hosts.mockRestore(); }
+  const released = (await s.deps.registry.read("worker"))!;
+  expect([statusOf(released), released.session, released.pane, released.tab, released.closedAt, released.claim])
+    .toEqual(["hibernated", checkpoint, undefined, undefined, undefined, undefined]);
+  expect(s.world.panes).toHaveLength(1);
+});
+
+test("reclaim --if-gone never releases a lane whose terminal is still open, even an idle one", async () => {
+  const s = setup();
+  const checkpoint = join(s.state.dir, "owned.jsonl");
+  writeFileSync(checkpoint, "{}\n");
+  s.world.panes.push({ pane_id: "w:p1", workspace_id: "w", agent: "pi", agent_status: "idle" });
+  observeIdle({ "w:p1": { session: checkpoint, id: "owned" } });
+  await s.deps.registry.write(lane("worker", { session: checkpoint, pane: "w:p1", tab: "w:t1", launchState: "started" }));
+  const before = await s.deps.registry.read("worker");
+  expect((await reclaimLane(s.deps, "worker", undefined, { ifGone: true })).released).toBe(false);
+  expect(await s.deps.registry.read("worker")).toEqual(before);
+  expect(s.world.panes).toHaveLength(1);
+});
+
+test.each(["no-checkpoint", "running-elsewhere", "unknown-terminal", "host-running", "host-unknown", "question", "paused",
+  "launching", "legacy", "stop"])(
+  "a missing terminal is not released when its session may still run or is unrecoverable: %s", async variant => {
+  const s = setup();
+  const checkpoint = join(s.state.dir, "owned.jsonl");
+  if (variant !== "no-checkpoint") writeFileSync(checkpoint, "{}\n");
+  if (variant === "running-elsewhere" || variant === "unknown-terminal") {
+    s.world.panes.push({ pane_id: "w:p9", workspace_id: "w", agent: "pi", agent_status: "working" });
+  }
+  if (variant === "question") {
+    mkdirSync(s.state.dir, { recursive: true });
+    using db = new Database(join(s.state.dir, "discord-questions.sqlite"));
+    db.run("CREATE TABLE questions (lane TEXT, status TEXT)");
+    db.run("INSERT INTO questions VALUES ('worker', 'awaiting_answer')");
+  }
+  await s.deps.registry.write(lane("worker", { session: checkpoint, pane: "w:p7", tab: "w:t7",
+    launchState: variant === "launching" ? "pane-created" : "started", ...(variant === "paused" ? { status: "paused" } : {}),
+    ...(variant === "legacy" ? { job: undefined } : {}) }));
+  const before = await s.deps.registry.read("worker");
+  const observation = spyOn(sessionState, "paneExecution").mockResolvedValue(variant === "unknown-terminal"
+    ? { status: "unknown", reason: "Cannot inspect the pane process" }
+    : { status: "working", session: checkpoint, id: "owned", pid: 123, since: new Date(T0).toISOString(),
+        state: "running", version: "123:1", reason: "Active engine turn", stopReady: false });
+  // Process-level evidence, independent of which terminals this herdr server lists.
+  const hosts = spyOn(sessionState, "sessionHostState").mockResolvedValue(
+    variant === "host-running" ? "running" : variant === "host-unknown" ? "unknown" : "free");
+  try {
+    const result = await reclaimLane(s.deps, "worker", variant === "stop" ? { expected: before?.revision ?? 0 } : undefined);
+    expect(result.released).toBe(false);
+    expect(result.lines[0]).toStartWith("REFUSED worker:");
+    expect(await s.deps.registry.read("worker")).toEqual(before);
+  } finally { observation.mockRestore(); hosts.mockRestore(); }
+});
+
 test.each(["recorded", "legacy"])("a shell foreground cannot authorize %s checkpoint adoption or release", async kind => {
   const s = setup();
   const owned = join(s.state.dir, "owned.jsonl"), foreign = join(s.state.dir, "foreign.jsonl");

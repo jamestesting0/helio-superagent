@@ -58,7 +58,8 @@ def lane(store: Store, wait: Wait) -> Lane:
     return value
 
 
-def objective(wait: Wait) -> str:
+def legacy_objective(wait: Wait) -> str:
+    """The objective briefs issued before PHASE_SUPERSEDED existed; a goal created from one still starts its phase."""
     return (f"Complete Helio job {wait.job} phase {wait.generation}. "
             f"Execute this phase's generated brief, verify and publish through its authorized submit path, "
             f"then transfer external waiting with helio pr wait --issue {wait.issue} --generation {wait.generation} "
@@ -67,10 +68,26 @@ def objective(wait: Wait) -> str:
             "PHASE_HANDED_OFF, PHASE_READY or PHASE_BLOCKED. Custody is not issue completion, merge or deployment authority.")
 
 
+def objective(wait: Wait) -> str:
+    return (f"Complete Helio job {wait.job} phase {wait.generation}. "
+            f"Execute this phase's generated brief, verify and publish through its authorized submit path, "
+            f"then transfer external waiting with helio pr wait --issue {wait.issue} --generation {wait.generation} "
+            "--verification VERIFIED_ID. Finish this worker goal only when "
+            f"helio pr phase check --issue {wait.issue} --generation {wait.generation} prints "
+            "PHASE_HANDED_OFF, PHASE_READY, PHASE_BLOCKED or PHASE_SUPERSEDED. Custody is not issue completion, merge or "
+            "deployment authority.")
+
+
 def scope_bound(wait: Wait) -> bool:
     """Scope is the issue's current confirmed requirements until a verified handoff binds it; an authorized rework
     round reopens it until its own handoff."""
     return wait.data["verification"] is not None and not wait.data.get("rescope")
+
+
+def bound_scope(wait: Wait) -> str | None:
+    """The requirements digest the issue must keep: the handed-off scope, or during an authorized rework round the
+    requirements that round was authorized for, so a later change is judged by its own source."""
+    return wait.data.get("rescope") or (wait.data["scope"] if wait.data["verification"] is not None else None)
 
 
 class IssueClosed(S["Refused"]):
@@ -90,8 +107,8 @@ def access(store: Store, wait: Wait, run: Runner, *, merged: bool = False) -> No
                            "--json", "state,body,labels"]))
     if issue["state"] != "OPEN" and not merged:
         raise IssueClosed("issue scope or open task identity changed: the issue is closed")
-    if scope_bound(wait) and not merged and requirements(issue) != wait.data["scope"]:
-        raise ScopeChanged("issue scope or open task identity changed: requirements differ from the handed-off scope")
+    if bound_scope(wait) and not merged and requirements(issue) != bound_scope(wait):
+        raise ScopeChanged("issue scope or open task identity changed: requirements differ from the authorized scope")
     AUTH["require_unheld"](store.repo, wait.issue)
     try:
         grant = WORK["available"](store.repo, wait.issue, datetime.datetime.now(datetime.timezone.utc), include_used=True)
@@ -174,8 +191,8 @@ def start(store: Store, wait: Wait, run: Runner) -> Wait:
                 observed = (message.get("details") or {}).get("goal")
                 if observed is not None:
                     goal = observed
-    if not goal or (goal.get("threadId"), goal.get("status"), goal.get("objective")) != (
-            session, "active", objective(wait)):
+    if not goal or (goal.get("threadId"), goal.get("status")) != (session, "active") or goal.get("objective") not in (
+            objective(wait), legacy_objective(wait)):
         raise S["Refused"]("create the exact active phase goal directly before acknowledging phase start")
     if wait.data["started_session"] == session:
         return wait
@@ -197,8 +214,8 @@ def handoff(store: Store, wait: Wait, identity: str, run: Runner) -> Wait:
     context = evidence["context"]
     if (context["issue"], context["job"], context["branch"]) != (wait.issue, wait.job, wait.data["branch"]):
         raise S["Refused"]("verification belongs to another task")
-    if scope_bound(wait) and context["scope"] != wait.data["scope"]:
-        raise S["Refused"]("verification belongs to another scope than the one already handed off")
+    if bound_scope(wait) and context["scope"] != bound_scope(wait):
+        raise S["Refused"]("verification belongs to another scope than the one this phase is authorized for")
     if context["generation"] != wait.generation and wait.data["verification"] != identity:
         raise S["Refused"]("verification belongs to another phase")
     if wait.data["acknowledgment"] == wait.generation and wait.data["verification"] != identity:

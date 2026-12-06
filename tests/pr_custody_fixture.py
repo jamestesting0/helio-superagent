@@ -51,6 +51,7 @@ class Custody:
         self.mode = "infra"
         self.reruns: list[float] = []
         self.safe_release = True
+        self.terminal_gone = False  # the worker's terminal was closed by a workspace stop
         self.unpushed = False  # the worker's worktree holds commits that were never pushed
         self.pr_state = "OPEN"
         self.replacement = False
@@ -192,7 +193,12 @@ class Custody:
                                    "status": self.run_status})
         if argv[0] == "dori":
             lane = json.loads(self.lane_path.read_text())
-            if argv[1] == "reclaim" and "--stop" not in argv:
+            if argv[1] == "reclaim" and "--if-gone" in argv:
+                if not self.terminal_gone:
+                    raise RuntimeError(f"REFUSED {argv[2]}: its terminal is still open or the lane is paused; no terminal closed")
+                lane["status"], self.terminal_gone = "hibernated", False
+                lane.pop("pane", None)
+            elif argv[1] == "reclaim" and "--stop" not in argv:
                 if not self.safe_release:
                     raise RuntimeError("REFUSED issue7-regression: current session is working; no terminal closed")
                 if self.question_hold(argv[2]):

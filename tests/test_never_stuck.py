@@ -95,12 +95,81 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         self.assertEqual((self.wait().data["scope"], self.wait().data["rescope"]),
                          (lifecycle.FORMAT["digest"](REQUIREMENTS), None))
 
-    def test_a_trusted_users_change_asks_the_owner_and_include_reworks_the_pr(self):
+    def test_a_trusted_users_change_after_handoff_reworks_the_pr_without_asking_the_owner(self):
+        """Issue 68 (2026-12-06): the owner wants PR revisions from the owner or trusted staff to just happen."""
+        with patch.dict(os.environ, {"DORI_DISCORD_TRUSTED_IDS": TRUSTED}):
+            self.handed_off()
+            self.answered_question("q1", author=TRUSTED)
+            self.edit_issue(REQUIREMENTS, "Staff asked: make the command a mention.", "--question", "q1")
+            self.set_question("q1", status="done")  # the lead acknowledges the applied answer
+            # A later label-only write records no source; it must not hide the trusted one.
+            self.assertEqual(self.issue_command("update", "--issue", "7", "--labels", "bug", "confirmed")[0], 0)
+            self.custody.poll(1)
+        wait = self.wait()
+        self.assertEqual((wait.generation, wait.data["intent"]["kind"], bool(wait.data["rescope"])), (2, "wake", True))
+        self.assertIsNone(wait.data.get("escalation"))
+        self.assertEqual(self.questions("lane='custody-issue7'"), [])
+
+    def test_a_later_change_during_an_authorized_rework_needs_its_own_source(self):
+        with patch.dict(os.environ, {"DORI_DISCORD_TRUSTED_IDS": TRUSTED}):
+            self.handed_off()
+            self.answered_question("q1", author=TRUSTED)
+            self.edit_issue(REQUIREMENTS, "Staff asked: whole seconds.", "--question", "q1")
+            self.set_question("q1", status="done")
+            self.custody.poll(1)
+            self.assertEqual(self.wait().generation, 2)
+            self.edit_issue(REQUIREMENTS + "\n- Also log it.", "Someone else asked to log it.", "--unsourced")
+            self.custody.poll(2)
+        wait = self.wait()
+        self.assertEqual((wait.generation, wait.data["escalation"]["kind"]), (2, "scope-authority"))
+
+    def test_an_outside_edit_back_to_an_earlier_sourced_text_does_not_borrow_its_source(self):
+        original = self.custody.store.get(7)["body"]
+        self.answered_question("q1")
+        self.edit_issue(REQUIREMENTS, "Owner answered: whole seconds.", "--question", "q1")  # before the handoff
+        self.set_question("q1", status="done")
+        self.edit_issue(original, "Back to the original requirements.")
+        self.handed_off()
+        self.custody.publication.github.issue["body"] = REQUIREMENTS  # someone edits GitHub directly
+        self.custody.poll(1)
+        wait = self.wait()
+        self.assertEqual(wait.generation, 1)
+        self.assertTrue(any("edited outside Helio" in item["detail"] for item in wait.data["notices"]))
+
+    def test_the_source_guard_protects_the_current_requirements_not_the_handed_off_ones(self):
+        with patch.dict(os.environ, {"DORI_DISCORD_TRUSTED_IDS": TRUSTED}):
+            self.handed_off()
+            original = self.custody.store.get(7)["body"]
+            self.answered_question("q1", author=TRUSTED)
+            self.edit_issue(REQUIREMENTS, "Staff asked: whole seconds.", "--question", "q1")
+        files = self.custody.store.state.parent
+        for body, expected in ((original, 2), (REQUIREMENTS, 0)):  # reverting the trusted change needs a source
+            (files / "body.md").write_text(body)
+            with self.subTest(body=body), contextlib.redirect_stderr(io.StringIO()):
+                code, _ = self.issue_command("update", "--issue", "7", "--body-file", str(files / "body.md"),
+                                             "--adopt", lifecycle.DIGEST(self.custody.store.get(7)["body"]))
+                self.assertEqual(code, expected)
+
+    def test_a_goal_created_from_a_brief_issued_before_this_release_still_starts_its_phase(self):
+        self.handed_off()
+        S["save"](self.custody.store, replace(self.wait(), data={**self.wait().data, "started_session": None}))
+        with self.custody.checkpoint.open("a") as output:
+            output.write(json.dumps({"type": "message", "message": {"role": "toolResult", "toolName": "create_goal",
+                "isError": False, "details": {"goal": {"threadId": self.custody.session, "status": "active",
+                                                       "objective": P["legacy_objective"](self.wait())}}}}) + "\n")
+        self.lane(status="working")
+        wait = self.wait()
+        S["save"](self.custody.store, replace(wait, data={**wait.data, "intent": {"kind": "wake", "generation": 1,
+                                                                               "observation": "resumed"}}))
+        code, line = self.helio("pr", "phase", "start", "--issue", "7", "--generation", "1")
+        self.assertEqual((code, line.split()[0]), (0, "PHASE_STARTED"), line)
+
+    def test_a_change_from_a_user_no_longer_trusted_asks_the_owner_and_include_reworks_the_pr(self):
         with patch.dict(os.environ, {"DORI_DISCORD_TRUSTED_IDS": TRUSTED}):
             self.handed_off()
             self.answered_question("q1", author=TRUSTED)
             self.edit_issue(REQUIREMENTS, "Staff answered: whole seconds.", "--question", "q1")
-        self.custody.poll(1)
+        self.custody.poll(1)  # trust was revoked before the controller acted on the change
         escalation = self.wait().data["escalation"]
         self.assertEqual((escalation["kind"], self.wait().generation), ("scope-authority", 1))
         [row] = self.questions("lane='custody-issue7'")
@@ -116,7 +185,7 @@ class NeverStuckTests(lifecycle.LifecycleCase):
     def test_leaving_new_requirements_for_a_related_issue_keeps_the_pr_and_grants_creation_only(self):
         self.handed_off()
         original = self.custody.store.get(7)["body"]
-        self.edit_issue(REQUIREMENTS, "Someone added a requirement.")
+        self.edit_issue(REQUIREMENTS, "Someone added a requirement.", "--unsourced")
         self.custody.poll(1)
         qid = self.tap("Leave them for a related issue")
         files = self.custody.store.state.parent
@@ -416,6 +485,42 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         # Delivered, not just recorded: a new generation whose wake brief carries the answer, even for a live worker.
         self.assertGreater(wait.generation, 1)
         self.assertIn("lead answer: verify the rendered output", wait.data["intent"]["observation"])
+
+    def test_a_worker_superseded_by_a_lead_answer_can_finish_and_is_resumed_with_the_answer(self):
+        """Issue 68 (2026-12-06): the lead answered a live worker's post-submit blocker, which started a new generation
+        while the worker's goal was bound to the old one. Every later phase check was refused, so the goal could never
+        finish, the session never went idle and the controller never resumed it (five hours)."""
+        self.handed_off()
+        wait = self.wait()
+        S["save"](self.custody.store, replace(wait, data={**wait.data, "acknowledgment": None}))
+        self.helio("work", "block", "--issue", "7", "--kind", "clarification", "--reason", "Discord verification failed")
+        self.assertEqual(self.helio("pr", "phase", "check", "--issue", "7", "--generation", "1")[1].split()[0], "PHASE_BLOCKED")
+        code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "Discord is back; submit again")
+        self.assertEqual((code, self.wait().generation), (0, 2), line)
+        code, line = self.helio("pr", "phase", "check", "--issue", "7", "--generation", "1")
+        self.assertEqual((code, line.split()[0]), (0, "PHASE_SUPERSEDED"))
+        self.assertIn("PHASE_SUPERSEDED", P["objective"](replace(wait, generation=1)))  # a finish its goal accepts
+        code, line = self.hand_off(self.custody.verification, 1)
+        self.assertNotEqual(code, 0)
+        self.assertIn("superseded by generation 2", line)
+        self.assertNotEqual(self.helio("pr", "phase", "check", "--issue", "7", "--generation", "3")[0], 0)
+        # The finished worker's idle session is released and resumed with a brief that carries the answer and says how
+        # to retire the earlier phase goal instead of reporting it as a startup conflict.
+        self.lane(pane="w1:p2", launchState="started", status="working")
+        self.custody.poll(1)
+        lane = json.loads(self.custody.lane_path.read_text())
+        self.assertEqual((lane["status"], lane["phase"]["generation"]), ("working", 2))
+        brief = (self.custody.store.state / "helio-briefs/issue7-regression-phase-2.md").read_text()
+        self.assertIn("Discord is back; submit again", brief)
+        self.assertIn("PHASE_SUPERSEDED", brief)
+        # A workspace stop before the resumed worker acknowledged its phase: its terminal is gone, so it is resumed again
+        # instead of waiting forever for an acknowledgment from a closed terminal.
+        self.custody.poll(2)
+        self.assertEqual(json.loads(self.custody.lane_path.read_text())["revision"], lane["revision"])  # still starting
+        self.custody.terminal_gone = True
+        self.custody.poll(3)
+        resumed = json.loads(self.custody.lane_path.read_text())
+        self.assertEqual((resumed["status"], resumed["pane"], resumed["revision"]), ("working", "fixture:worker", lane["revision"] + 2))
 
     def test_a_worker_decision_is_never_cleared_by_the_lead(self):
         self.handed_off()
@@ -825,7 +930,7 @@ class NeverStuckTests(lifecycle.LifecycleCase):
 
     def test_requirements_changed_after_merge_complete_the_lane_and_ask_for_a_follow_up(self):
         self.handed_off()
-        self.edit_issue(REQUIREMENTS, "Clarified after merge.")
+        self.edit_issue(REQUIREMENTS, "Clarified after merge.", "--unsourced")
         self.custody.pr_state = "MERGED"
         self.custody.publication.github.issue["state"] = "CLOSED"
         self.custody.poll(1)
@@ -1001,7 +1106,7 @@ class NeverStuckTests(lifecycle.LifecycleCase):
             with self.subTest(option=option):
                 self.setUp()
                 self.handed_off()
-                self.edit_issue(REQUIREMENTS, "Clarified after merge.")
+                self.edit_issue(REQUIREMENTS, "Clarified after merge.", "--unsourced")
                 self.custody.pr_state = "MERGED"
                 self.custody.publication.github.issue["state"] = "CLOSED"
                 self.custody.poll(1)
@@ -1052,7 +1157,7 @@ class NeverStuckTests(lifecycle.LifecycleCase):
 
     def test_an_unanswered_follow_up_keeps_its_lifecycle_after_the_merged_lane_closes(self):
         self.handed_off()
-        self.edit_issue(REQUIREMENTS, "Clarified after merge.")
+        self.edit_issue(REQUIREMENTS, "Clarified after merge.", "--unsourced")
         self.custody.pr_state = "MERGED"
         self.custody.publication.github.issue["state"] = "CLOSED"
         self.custody.poll(1)

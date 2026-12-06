@@ -40,7 +40,14 @@ one `scope` row per confirmed requirement, `deviation` for anything left open, w
 A direct owner/trusted instruction such as "remove that fact", "fix this in #14" or
 "change the copy" in the PR's conversation requests the revision, including its
 necessary commit and non-forced branch update. Resolve the target from permitted
-context and lane records. For an open issue, record the new source with
+context and lane records. When the PR is still open and managed (`helio pr phase show --issue N` finds it; a merged
+PR's change is a linked follow-up under issue-truth-workflow.md instead), add the change to the
+issue's confirmed requirements with `helio issue update --issue N --body-file F --note-file F --message M
+--channel C`, where M is their message and is recorded before you acknowledge it (`--question QID` when they
+answered a Helio question). The controller then reworks the same PR at once, with no owner question: a new
+generation whose brief carries the note. The update refuses a requirements change without its source. Someone
+else's request becomes a question for trusted staff (questions.md), applied with `--question QID`; `--unsourced`
+leaves the decision to the owner. For an open issue without a managed PR, record the new source with
 `helio work authorize` for that issue. For closed history, first resolve the
 linked new issue under issue-truth-workflow.md. Carry its current scope/limits
 into the existing PR lane and update through `helio pr submit`. Do not ask
@@ -63,7 +70,9 @@ worker goal. `PHASE_HANDED_OFF` finishes the phase while CI remains pending.
 The controller safely releases the worker, observes CI, schedules bounded
 infrastructure recovery, and resumes the same session with a fresh generation
 only for actionable repair. Workers never rerun CI, wait for CI, claim job
-completion or close the lane after handoff.
+completion or close the lane after handoff. Only the controller moves generations (a repair, a revision, your
+answer to a worker): a live worker's older check then prints `PHASE_SUPERSEDED`, it finishes that goal, and the
+controller resumes it with the new brief. Never tell a worker to continue in its old generation.
 
 Scope is the issue's current confirmed requirements until the first handoff: updating the issue after
 an answer before submitting is expected. The handoff binds the scope that submit verified, and later
@@ -105,7 +114,7 @@ a `decision` already asked of the requester or staff reaches the owner only afte
 | `ready`, `settled` | Send the requester's one completion to the authorizing message (`authority` in `helio pr phase show`) with evidence.ts or reply.ts `--event KEY`, using that output's `completion_event`, then acknowledge. `helio pr phase ack` refuses until that send is recorded; `--no-completion REASON` only when the requester must not be told. A later `ready` after a repair needs no second announcement. |
 | `decision` "Asked owner (QID)" or "Owner answered QID" | When answered, apply it: `helio pr phase decide --issue N --question QID` (add `--option LABEL` for a typed reply; `--title`, `--body-file`, `--restored-body-file` when the option creates an issue). Never `helio question ack` a custody question. |
 | `decision` "Parked until the owner decides" | Nothing until the owner speaks; then apply his message: `helio pr phase decide --issue N --message M --channel C --option LABEL`. |
-| `decision` "edited outside Helio" | Review the issue and adopt it with `helio issue update ... --question QID` or `--message M --channel C` naming who asked; only an owner source reworks the PR, others become the owner's scope question. |
+| `decision` "edited outside Helio" | Review the issue and adopt it with `helio issue update ... --question QID` or `--message M --channel C` naming who asked; a change from the owner or a trusted user reworks the PR, anyone else's becomes the owner's scope question. |
 | `decision` "Requirements changed after merge" | Create the linked follow-up with the requester's message (`helio issue followup`); without one, the controller asks the owner. |
 | `decision` "Worker blocked" | Act by its kind (table above): answer a clarification, repair an environment, or get the requester's or trusted staff's decision and apply it with `helio work unblock --issue N --message M --channel C` (or `helio pr phase decide --issue N --message M --channel C`). Never send the owner a plain message about a blocker someone else can clear. |
 | `diagnosis` "Stopped N min" or "made no change" | Inspect `helio pr phase show`, the lane pane and `dori show`; fix within your authority (tell the lane a fact, retry a delivery, `helio work unblock --issue N --lead --reason R` for a stall, no-progress, clarification or environment blocker); otherwise the owner question follows at 90 minutes. |

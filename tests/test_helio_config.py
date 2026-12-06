@@ -38,6 +38,11 @@ class HelioConfigTests(unittest.TestCase):
         self.assertIn(f"export HELIO_PROJECT={self.home}/PythonProjects/elo-bot", env)
         self.assertIn("export DORI_DISCORD_BUG_REPORT_SOURCE=1212767017917218876:1566842840716152962", env)
 
+    def test_agent_sessions_never_self_update_the_coding_agent(self):
+        # omo's daily self-update hot-reloaded every live session into an approval prompt.
+        env = CONFIG["generate"](SECRETS, self.home)["env"][0].decode()
+        self.assertIn("export OMO_SKIP_VERSION_CHECK=1\n", env)
+
     def test_validation_reports_typos_and_inconsistent_channels(self):
         issues = CONFIG["problems"]({**SECRETS, "DORI_DISCORD_TRUSTED_CHANNELS": "12345678", "HELIO_TRUSTED_USER": "1"})
         self.assertTrue(any("HELIO_TRUSTED_USER" in issue for issue in issues))

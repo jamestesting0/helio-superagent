@@ -28,6 +28,7 @@ READINESS = runpy.run_path(str(HERE / "helio_pr_readiness.py"))
 LINK = runpy.run_path(str(HERE / "helio_issue_link.py"))
 SYNC = runpy.run_path(str(HERE / "helio_issue_sync.py"))
 E = runpy.run_path(str(HERE / "helio_pr_escalation.py"))
+POLICY = runpy.run_path(str(HERE / "helio_runtime_policy.py"))
 Runner = Callable[[list[str]], str]
 FIELDS = READINESS["FIELDS"] + ",body"
 
@@ -91,28 +92,36 @@ def repair(before: Wait, after: Wait) -> tuple[Wait, E["Condition"]]:
 
 
 def recorded_update(store: Store, issue: int, digest: str) -> dict | None:
-    """The newest completed `helio issue update` whose requirements produce this digest, with its stored source."""
+    """The newest completed Helio write that set the requirements, with its stored source, when it produced this digest.
+    Status, label and sync writes that keep the requirements and name no source never hide it; an older write that
+    happened to produce the same text never lends its source to a later edit made outside Helio."""
     with store.operations() as db:
-        rows = db.execute("SELECT after_body,change FROM operations WHERE repo=? AND issue=? AND completed=1 "
+        rows = db.execute("SELECT before_body,after_body,change FROM operations WHERE repo=? AND issue=? AND completed=1 "
                           "ORDER BY rowid DESC", (store.repo, issue)).fetchall()
-    for after, change in rows:
-        if P["requirements"]({"body": after}) == digest:
-            return json.loads(change)
+    for before, after, raw in rows:
+        change = json.loads(raw)
+        if (P["requirements"]({"body": before}) == P["requirements"]({"body": after})
+                and not change.get("source") and not change.get("unsourced")):
+            continue
+        return change if P["requirements"]({"body": after}) == digest else None
     return None
 
 
 def requirements_changed(store: Store, wait: Wait, run: Runner, digest: str, now: float) -> tuple[Wait, E["Condition"]]:
-    """R1: only an owner-sourced change after handoff reworks the PR automatically; it may add scope."""
+    """R1: a change after handoff sourced by the owner or a currently trusted user reworks the PR automatically (owner
+    direction after issue 68); it may add scope."""
     change = recorded_update(store, wait.issue, digest)
     source = (change or {}).get("source") or {}
-    owner = os.environ.get("DORI_DISCORD_OWNER_ID", "")
-    authorized = wait.data.get("scope_grant") == digest or bool(owner and source.get("author") == owner)
+    settings = POLICY["values"](os.environ)
+    owner = settings.get("DORI_DISCORD_OWNER_ID", "")
+    staff = {owner, *settings.get("DORI_DISCORD_TRUSTED_IDS", "").split(",")} - {""}
+    authorized = wait.data.get("scope_grant") == digest or source.get("author") in staff
     note = ((change or {}).get("note") or "").strip()[:300]
     if not authorized and change is None:
         wait = S["save"](store, S["notice"](wait, "decision",
             f"Issue #{wait.issue} was edited outside Helio after handoff. Review it (helio issue show {wait.issue}) and "
             f"adopt it with helio issue update --issue {wait.issue} --adopt SHA --body-file F --note-file F "
-            "--question QID (or --message M --channel C); an owner-sourced change starts a rework round", now))
+            "--question QID (or --message M --channel C); a change from the owner or a trusted user starts a rework round", now))
         return wait, ("stalled", "issue requirements edited outside Helio after handoff")
     if not authorized:
         who = source.get("author") and f"<@{source['author']}>" or "an unverified source"
@@ -126,7 +135,7 @@ def requirements_changed(store: Store, wait: Wait, run: Runner, digest: str, now
             "The worker returned from the requirements rework round without handing off the updated requirements.", now), None
     wait = S["save"](store, replace(wait, data={**wait.data, "rescope": digest, "reworked": [*reworked, digest]}))
     return repair(wait, actionable(store, wait, run, "scope:" + digest,
-                      f"Requirements changed after handoff: {note or 'owner decision'}. Update this PR to the current "
+                      f"Requirements changed after handoff: {note or 'staff decision'}. Update this PR to the current "
                       "requirements, verify and submit again.", now))
 
 
@@ -287,7 +296,7 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
                           f"The PR branch moved from {str(wait.data['head'])[:12]} to {moved[:12]} outside this phase. "
                           "Review those commits, merge current main, verify and submit again.", now))
     issue = json.loads(run(["gh", "issue", "view", str(wait.issue), "--repo", store.repo, "--json", "state,body"]))
-    if issue.get("state") == "OPEN" and P["scope_bound"](wait) and P["requirements"](issue) != wait.data["scope"]:
+    if issue.get("state") == "OPEN" and P["bound_scope"](wait) and P["requirements"](issue) != P["bound_scope"](wait):
         return requirements_changed(store, wait, run, P["requirements"](issue), now)
     wait, allowed, condition = guarded_access(store, wait, run, now)
     if not allowed:

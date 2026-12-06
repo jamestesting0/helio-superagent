@@ -200,6 +200,9 @@ def generate(values: dict[str, str], home: Path) -> dict[str, tuple[bytes, int]]
     env = [header.rstrip("\n")]
     env += [export_line(k, v[k]) for k in RUNTIME]
     env += ['export DORI_CONFIG="$HOME/.dori/elobot/config.json"', 'export DORI_STATE_DIR="$HOME/.dori/elobot/state"']
+    # omo otherwise self-updates once a day and hot-reloads every live session into an
+    # approval prompt; update it deliberately with `omo update` while Helio is stopped.
+    env += ["export OMO_SKIP_VERSION_CHECK=1"]
     files = {"env": (("\n".join(env) + "\n").encode(), 0o600)}
     beta = header + "".join(f"{name}={v[key]}\n" for name, key in BETA)
     files["beta.env"] = (beta.encode(), 0o600)

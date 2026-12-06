@@ -116,7 +116,18 @@ def execute(args: argparse.Namespace, store: Store, run: Runner) -> int:
         wait = S["load"](store, args.issue)
         if wait is None:
             raise S["Refused"]("issue has no managed worker phase")
-        if getattr(args, "generation", wait.generation) != wait.generation:
+        requested = getattr(args, "generation", wait.generation)
+        if requested < wait.generation and args.pr_command == "phase" and args.phase_action == "check":
+            # A worker whose phase a lead answer or repair replaced must still be able to finish its goal (issue 68).
+            print(f"PHASE_SUPERSEDED issue={wait.issue} generation={requested} active={wait.generation}: this phase is "
+                  "over; stop the monitors you started and complete this worker goal. The controller resumes you with "
+                  "the new phase's brief.")
+            return 0
+        if requested < wait.generation:
+            raise S["Refused"](f"generation {requested} was superseded by generation {wait.generation}; finish this "
+                               f"worker goal (helio pr phase check --issue {wait.issue} --generation {requested} prints "
+                               "PHASE_SUPERSEDED); the controller resumes the worker with the new phase's brief")
+        if requested != wait.generation:
             raise S["Refused"]("requested generation is not the active phase")
         if args.pr_command == "wait":
             wait = P["handoff"](store, wait, args.verification, run)

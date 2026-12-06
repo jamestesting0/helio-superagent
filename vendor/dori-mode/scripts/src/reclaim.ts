@@ -2,12 +2,12 @@ import { Database } from "bun:sqlite";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { FlowDeps } from "./done-flow.ts";
-import { withLaunchLock } from "./launch.ts";
+import { sessionFile, withLaunchLock } from "./launch.ts";
 import { listPanes, type Pane } from "./panes.ts";
 import { type Lane, statusOf, withStatus } from "./registry.ts";
 import { iso } from "./run.ts";
 import { START_WINDOW_MS } from "./session-id.ts";
-import type { SessionExecution } from "./session-state.ts";
+import { type SessionExecution, sessionHostState } from "./session-state.ts";
 
 async function legacyOrigin(lane: Lane, checkpoint: string, sessionId: string): Promise<boolean> {
   try {
@@ -108,8 +108,36 @@ async function finishRelease(deps: FlowDeps, lane: Lane): Promise<ReclaimResult>
     `wake="dori resume ${lane.key}"` : "legacy job binding remains unverified; no new work was authorized"}`] };
 }
 
+const runsSession = (lane: Lane, execution: Pane["execution"]): boolean =>
+  Boolean(lane.session && execution && "session" in execution && (lane.session === execution.session ||
+    lane.session === execution.id || lane.session.endsWith(`_${execution.id}.jsonl`)));
+
+/**
+ * A workspace stop or crash closed the lane's terminal, so nothing runs its session: record the checkpoint as
+ * hibernated, exactly as an idle release would, so its job can be woken. Refused while any terminal might still run
+ * that session, while its launch is unfinished, or when the checkpoint cannot be resumed (issue 68).
+ */
+async function releaseGoneTerminal(deps: FlowDeps, lane: Lane, panes: readonly Pane[]): Promise<ReclaimResult> {
+  const refuse = (why: string): ReclaimResult => ({ released: false, lines: [`REFUSED ${lane.key}: ${why}; no terminal closed`] });
+  if (lane.launchState !== undefined && lane.launchState !== "started") return refuse(`terminal is missing while its launch is ${lane.launchState}`);
+  if (!lane.job) return refuse("terminal is missing and the legacy lane has no verified job to resume");
+  if (panes.some(pane => pane.execution?.status === "unknown")) return refuse("terminal is missing and another terminal's session is unknown");
+  if (panes.some(pane => runsSession(lane, pane.execution))) return refuse("its session runs in another terminal");
+  if (!lane.session) return refuse("terminal is missing and no session checkpoint is recorded");
+  const host = await sessionHostState(lane.session);
+  if (host !== "free") return refuse(host === "running" ? "its session is still running" : "whether its session still runs is unknown");
+  const question = questionHold(deps, lane.key);
+  if (question) return refuse(question);
+  const checkpoint = sessionFile(deps, lane); // last: it restores an archived checkpoint for the wake
+  if (!checkpoint || !readableCheckpoint(checkpoint)) return refuse("terminal is missing and no readable resumable session checkpoint is recorded");
+  await deps.registry.write(withStatus(lane, "hibernated", "terminal gone; session checkpoint kept, completion unchanged", iso(deps.clock),
+    { pane: undefined, tab: undefined, idleSince: undefined }));
+  return { released: true, lines: [`LANE_HIBERNATED ${lane.key} terminal was gone; session kept; wake="dori resume ${lane.key}"`] };
+}
+
 /** Release a resource, never manufacture a completion or abandon unfinished work. */
-export const reclaimLane = async (deps: FlowDeps, key: string, stop?: { readonly expected: number }): Promise<ReclaimResult> => withLaunchLock(deps, async () => {
+export const reclaimLane = async (deps: FlowDeps, key: string, stop?: { readonly expected: number },
+  options: { readonly ifGone?: boolean } = {}): Promise<ReclaimResult> => withLaunchLock(deps, async () => {
   const lane = await deps.registry.read(key);
   if (!lane) return { released: false, lines: [`REFUSED ${key}: lane not found`] };
   if (stop && (lane.revision ?? 0) !== stop.expected) return { released: false, lines: [`REFUSED ${key}: lane changed before stopping; refresh its confirmation`] };
@@ -118,7 +146,10 @@ export const reclaimLane = async (deps: FlowDeps, key: string, stop?: { readonly
     return { released: false, lines: [`REFUSED ${key}: ${statusOf(lane)} is not an idle reclaim candidate`] };
   }
   const paneId = lane.pane;
-  const pane = (await listPanes(deps.run)).find(item => item.pane_id === paneId);
+  const panes = await listPanes(deps.run);
+  const pane = panes.find(item => item.pane_id === paneId);
+  if (!pane && !stop && statusOf(lane) !== "paused") return releaseGoneTerminal(deps, lane, panes);
+  if (options.ifGone) return { released: false, lines: [`REFUSED ${key}: its terminal is still open or the lane is paused; no terminal closed`] };
   if (!pane || !releaseReady(pane, Boolean(stop) && statusOf(lane) === "paused")) return { released: false,
     lines: [`REFUSED ${key}: current session is ${pane?.agent_status ?? "missing"}; no terminal closed`] };
   const execution = pane.execution;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verify a specific, still-pending Discord release approval. Performs no production action."""
-import argparse, hashlib, json, os, re, runpy, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, email.utils, hashlib, http.client, json, math, os, re, runpy, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 HOME=Path.home(); BASE=HOME/'.dori/elobot'; STATE=Path(os.environ.get('DORI_STATE_DIR', str(BASE/'state')))
 APPROVAL=runpy.run_path(str(Path(__file__).resolve().parent/'helio_approval.py'))
@@ -44,11 +44,30 @@ def verify_source(payload,live,owner,trusted,channel_ok):
   if not channel_ok: raise Refused('owner confirmation must be in a permitted location')
  elif author not in trusted or not channel_ok: raise Refused('sender is not currently an authorized release approver in an allowed location')
  return author
-def api(path,token):
+def retry_after(value,default,now=None):
+ """Seconds a 429 asks us to wait (delta-seconds or an HTTP date), capped at 10; anything unreadable keeps the backoff."""
+ try: seconds=float(value)
+ except (TypeError,ValueError):
+  try: seconds=email.utils.parsedate_to_datetime(value).timestamp()-(time.time() if now is None else now)
+  except (TypeError,ValueError,IndexError): return default
+ return min(max(seconds,0),10) if math.isfinite(seconds) else default
+def api(path,token,urlopen=None,sleep=None):
+ """Discord GET. Retries what may pass a moment later (network, 429, 5xx); a definite answer such as 404 is final."""
+ urlopen=urlopen or urllib.request.urlopen; sleep=sleep or time.sleep
  req=urllib.request.Request('https://discord.com/api/v10'+path,headers={'Authorization':'Bot '+token,'User-Agent':'DiscordBot (https://discord.com, 1.0)'})
- try:
-  with urllib.request.urlopen(req,timeout=10) as r: return json.load(r)
- except (urllib.error.URLError,ValueError) as e: raise Refused('Discord verification failed') from e
+ reason=''
+ for attempt in (1,2,3):
+  wait=2*attempt-1
+  try:
+   with urlopen(req,timeout=10) as r: return json.load(r)
+  except urllib.error.HTTPError as e:
+   if e.code!=429 and e.code<500: raise Refused(f'Discord verification failed: HTTP {e.code} on {path}') from e
+   reason=f'HTTP {e.code}'
+   if e.code==429: wait=retry_after(e.headers.get('Retry-After'),wait)
+  except (OSError,http.client.HTTPException) as e: reason=str(getattr(e,'reason',None) or e) or type(e).__name__
+  except ValueError as e: raise Refused(f'Discord verification failed: unreadable response on {path}') from e
+  if attempt<3: sleep(wait)
+ raise Refused(f'Discord verification failed: Discord unreachable after 3 attempts ({reason}); try again in a few minutes')
 def pr_view(repo,num,run=None,sleep=None):
  run=run or subprocess.run; sleep=sleep or time.sleep
  argv=['gh','pr','view',num,'--repo',repo,'--json','state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,closingIssuesReferences,body']
