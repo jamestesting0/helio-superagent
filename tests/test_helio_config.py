@@ -43,6 +43,11 @@ class HelioConfigTests(unittest.TestCase):
         env = CONFIG["generate"](SECRETS, self.home)["env"][0].decode()
         self.assertIn("export OMO_SKIP_VERSION_CHECK=1\n", env)
 
+    def test_agent_sessions_never_stop_at_the_telemetry_consent_prompt(self):
+        # omo 5.1.100 froze the restarted lead and a worker at "Allow anonymous usage telemetry?".
+        env = CONFIG["generate"](SECRETS, self.home)["env"][0].decode()
+        self.assertIn("export DO_NOT_TRACK=1\n", env)
+
     def test_validation_reports_typos_and_inconsistent_channels(self):
         issues = CONFIG["problems"]({**SECRETS, "DORI_DISCORD_TRUSTED_CHANNELS": "12345678", "HELIO_TRUSTED_USER": "1"})
         self.assertTrue(any("HELIO_TRUSTED_USER" in issue for issue in issues))

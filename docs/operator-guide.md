@@ -224,7 +224,7 @@ dori close <key>   # close a lane whose Done signals are met
 
 | What | How |
 |---|---|
-| omo CLI | Stop Helio with `/stop`, run `omo update`, then `/start`. Helio's sessions never update omo themselves (`OMO_SKIP_VERSION_CHECK=1` in the generated env), because an update in the middle of work reloads every live session into an approval prompt |
+| omo CLI | Stop Helio with `/stop`, run `omo update`, then `/start`. Helio's sessions never update omo themselves (`OMO_SKIP_VERSION_CHECK=1` in the generated env), because an update in the middle of work reloads every live session into an approval prompt. `DO_NOT_TRACK=1` keeps omo's telemetry consent question from stopping new sessions |
 | herdr | `herdr update` |
 | Dori mode | Helio runs a fork in `vendor/dori-mode`; don't reinstall upstream over it. Follow `vendor/dori-mode/FORK.md` to take upstream changes |
 | Helio itself | `helio update --preview`, then `helio update`; see `docs/workflow.md` |
