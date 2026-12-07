@@ -21,9 +21,11 @@ ADMIN_BUNDLE = (
     "helio_admin_recovery.py", "helio_workspace.py", "helio_admin_lifecycle.py", "helio_admin_install.py", "helio_root_bundle.py",
 )
 BUNDLE = ("helio-beta.py", "helio_beta_backup.py", "helio_beta_broker.py", "helio_beta_service.py",
-          "helio_beta_vault.py", "helio_release_service.py", "helio_approval.py", "helio_discord_text.py", *ADMIN_BUNDLE)
+          "helio_beta_vault.py", "helio_release_service.py", "helio_approval.py", "helio_discord_text.py",
+          "helio_prod_read_service.py", *ADMIN_BUNDLE)
 TARGET = Path("/opt/helio-beta-service/scripts")
-UNITS = ("helio-release.service", "helio-beta-maintenance.service", "helio-admin.service", "helio-admin-controller.service")
+UNITS = ("helio-release.service", "helio-beta-maintenance.service", "helio-prod-read.service", "helio-admin.service",
+         "helio-admin-controller.service")
 UNIT_TARGET = Path("/etc/systemd/system")
 BACKUPS = Path("/var/lib/helio-agent-backups/brokers")
 INSTALL = "sudo python3 ~/PythonProjects/helio-superagent/scripts/helio_root_bundle.py --apply"
@@ -87,6 +89,9 @@ def main() -> int:
         subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
     if any(name in changed for name in ("helio_release_service.py", "helio_approval.py", "helio_discord_text.py", "helio-release.service")):
         subprocess.run(["systemctl", "restart", "helio-release.service"], check=True, timeout=30)
+    if any(name in changed for name in ("helio_prod_read_service.py", "helio-prod-read.service")):
+        # try-restart: a machine without the production credential keeps the service off.
+        subprocess.run(["systemctl", "try-restart", "helio-prod-read.service"], check=True, timeout=30)
     if any(name in changed for name in ("helio-beta.py", "helio_beta_backup.py", "helio_beta_broker.py", "helio_beta_service.py", "helio_beta_vault.py", "helio-beta-maintenance.service")):
         subprocess.run(["systemctl", "restart", "helio-beta-maintenance.service"], check=True, timeout=30)
     return 0

@@ -1,0 +1,38 @@
+[Unit]
+Description=Helio read-only production Elo Bot data for trusted-chat conversations
+After=network-online.target
+Wants=network-online.target
+# The launcher installs the credential from helio.env; without it the feature is off.
+ConditionPathExists=/etc/helio-prod-read/credential.env
+
+[Service]
+Type=simple
+User=helio-reader
+Group=helio-reader
+# Lets the service hand its socket to the agent group, as the beta service does.
+SupplementaryGroups=helio-agent
+RuntimeDirectory=helio-prod-read
+RuntimeDirectoryMode=0750
+ExecStartPre=+/usr/bin/chgrp helio-agent /run/helio-prod-read
+StateDirectory=helio-prod-read
+StateDirectoryMode=0700
+Environment=PYTHONPATH=/opt/helio-beta-service/packages
+Environment=PYTHONNOUSERSITE=1
+ExecStart=/opt/helio-beta-service/python/bin/python3.12 -P /opt/helio-beta-service/scripts/helio_prod_read_service.py --socket /run/helio-prod-read/read.sock --config /etc/helio-prod-read/auth.json --credentials /etc/helio-prod-read/credential.env --audit /var/lib/helio-prod-read/reads.jsonl --allowed-uid 999 --socket-gid 999
+ExecStopPost=/usr/bin/rm -f /run/helio-prod-read/read.sock
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+Restart=on-failure
+# A credential that is not read-only refuses to start; do not hammer Atlas while the owner fixes it.
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

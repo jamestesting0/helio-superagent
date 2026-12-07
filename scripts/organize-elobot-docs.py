@@ -23,9 +23,10 @@ RUNBOOKS = (
     "questions.md",
     "monitor-events.md",
     "discord-reference.md",
+    "prod-read.md",
 )
 NEW_RUNBOOKS = ("github-writing-workflow.md", "beta-maintenance-workflow.md", "autofix-workflow.md", "issue-plan-workflow.md", "decisions-workflow.md", "issue-truth-workflow.md", "startup-recovery-workflow.md",
-                "lead-turns.md", "request-intake.md", "questions.md", "monitor-events.md", "discord-reference.md")
+                "lead-turns.md", "request-intake.md", "questions.md", "monitor-events.md", "discord-reference.md", "prod-read.md")
 
 
 def validate(base: Path) -> None:

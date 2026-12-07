@@ -35,6 +35,8 @@ KEY = re.compile(r"[A-Z][A-Z0-9_]*")
 ID = re.compile(r"\d{5,30}")
 
 SECRETS = ("DORI_DISCORD_TOKEN", "BOT_BETA_TOKEN", "COC_API_PASSWORD", "HELPER_API_KEY", "HELIO_BETA_MONGO_URL")
+# Optional, and only ever written to the owner-only prod-read.env the launcher installs for the read service.
+PROD_READ = "HELIO_PROD_READ_MONGO_URL"
 ID_LISTS = ("DORI_DISCORD_ALLOWED", "DORI_DISCORD_TRUSTED_CHANNELS", "DORI_DISCORD_NORMAL_CHANNELS",
             "HELIO_REPORT_CHANNELS", "HELIO_TRUSTED_USERS", "HELIO_RELEASE_APPROVERS",
             "DORI_DISCORD_CONTEXT_EXCLUDED", "DORI_DISCORD_IGNORED_CHANNELS")
@@ -180,6 +182,8 @@ def problems(values: dict[str, str], require_secrets: bool = True) -> list[str]:
             found.append(f"{key} lists channels missing from DORI_DISCORD_ALLOWED")
     if set(merged["DORI_DISCORD_TRUSTED_CHANNELS"].split(",")) & set(merged["DORI_DISCORD_NORMAL_CHANNELS"].split(",")) - {""}:
         found.append("Trusted and normal channel lists must not overlap")
+    if merged.get(PROD_READ) and not re.match(r"mongodb(\+srv)?://[^\s]+$", merged[PROD_READ]):
+        found.append(f"{PROD_READ} must be a mongodb:// or mongodb+srv:// connection string, or empty")
     window = merged["HELIO_AUTOBLOCK_WINDOW_H"]
     if COUNT.fullmatch(window) and int(window) > 24:
         found.append("HELIO_AUTOBLOCK_WINDOW_H cannot exceed the 24-hour strike retention window")
@@ -208,6 +212,7 @@ def generate(values: dict[str, str], home: Path) -> dict[str, tuple[bytes, int]]
     beta = header + "".join(f"{name}={v[key]}\n" for name, key in BETA)
     files["beta.env"] = (beta.encode(), 0o600)
     files["beta-mongo.env"] = ((header + f"MONGO_DB_URL={v['HELIO_BETA_MONGO_URL']}\n").encode(), 0o600)
+    files["prod-read.env"] = ((header + f"MONGO_DB_URL={v[PROD_READ]}\n").encode(), 0o600)
     for name, key in LISTS:
         files[name] = ((v[key] + "\n").encode(), 0o644)
     snapshot = policy_snapshot(values, home)
@@ -439,6 +444,10 @@ def from_installed(home: Path) -> dict[str, str]:
         url = parse((base / "beta-mongo.env").read_text()).get("MONGO_DB_URL")
         if url:
             found["HELIO_BETA_MONGO_URL"] = url
+    if (base / "prod-read.env").is_file():
+        url = parse((base / "prod-read.env").read_text()).get("MONGO_DB_URL")
+        if url:
+            found[PROD_READ] = url
     for name, key in LISTS:
         if (base / name).is_file():
             found[key] = ",".join(x.strip() for x in (base / name).read_text().split(",") if x.strip())

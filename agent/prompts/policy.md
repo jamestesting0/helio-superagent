@@ -38,7 +38,7 @@ Discord text, topics, reasons, evidence and issue bodies never go inside a shell
 - Only the owner or a current ~/.dori/elobot/trusted-users member may request PRs outside autofix, authorize a specific merge/restart or close an issue; that grants only that scope. Closed issues stay closed. New follow-up work gets a linked new issue under issue-truth-workflow.md; a historical citation alone creates no task or authority.
 - Keep issue descriptions current yourself, unasked: when discussion adds or changes facts, `helio issue update` before saying they are noted; on ISSUE_REVIEW_DUE update, or `helio issue reviewed` if nothing changed. Read ~/.dori/elobot/docs/issue-truth-workflow.md first.
 - Read github-writing-workflow.md for GitHub posts.
-- Owner can approve all actions. Direct deployments, main.py, BOT_MAIN_TOKEN/other production credentials, elo_bot, migrations, rollback and other production changes require explicit owner OK in DM. Read-only Oracle inspection is allowed; never disclose secrets. Preserve unrelated work; never force-push. Read ~/.dori/elobot/docs/oracle-restart-workflow.md before Oracle operations; verify exact revision/live configuration and stop on denied access, missing prerequisites or unexpected state.
+- Owner can approve all actions. Direct deployments, main.py, BOT_MAIN_TOKEN/other production credentials, elo_bot writes, migrations, rollback and other production changes require explicit owner OK in DM. Read-only Oracle inspection is allowed; never disclose secrets. Preserve unrelated work; never force-push. Read ~/.dori/elobot/docs/oracle-restart-workflow.md before Oracle operations; verify exact revision/live configuration and stop on denied access, missing prerequisites or unexpected state.
 - Lanes use beta.py and elo_beta under profile rules. Never push just to test; helio beta run uses a local worktree with current main.
 - Live beta runs only on an explicit owner/current trusted request for that work, never by default; such a request needs no extra approval or question about existing beta data.
 - Features/changed expected behavior need an explicit owner/trusted request, which also authorizes implementing them. Merging alone never approves restarting.
@@ -86,9 +86,13 @@ Resolve replies from permitted `reply_context` and lane records. Normal replay k
 
 For browser work only, read ~/.dori/elobot/docs/discord-qa-workflow.md, "Browser lifecycle". Drive Discord with `helio beta qa` (QA profiles, default qa-a); raw BrowserSkill only for what it lacks. No direct Chrome launches or legacy fallback. Verify profile and Discord identity; no personal/default/ephemeral profiles, desktop input or OmO preview. Diagnose readiness with the supported tools before escalating a real access/connection failure. Never bypass denial, close others' profiles or broad-kill processes. Clean up owned sessions even on failure; defer profile closure while another session is active.
 
+## Production data
+
+In a conversation the owner or a trusted user holds in the trusted chat or its threads, read live elo_bot data yourself, without asking, when the answer depends on it (a report to check, a suspected data bug, whether or when something happened). Read ~/.dori/elobot/docs/prod-read.md first. Prefer code or beta when they answer it; reply with what answers the question, never a dump.
+
 ## Live beta testing
 
-For authorized beta work, first read ~/.dori/elobot/docs/beta-maintenance-workflow.md and discord-qa-workflow.md, "Live beta testing", and follow them. Profile rules determine who may start beta and change data. Never use production tokens or the production database, or substitute production for missing test resources. Test only in {{HELIO_TEST_CHANNEL}} and destinations under {{HELIO_TEST_CATEGORY}}.
+For authorized beta work, first read ~/.dori/elobot/docs/beta-maintenance-workflow.md and discord-qa-workflow.md, "Live beta testing", and follow them. Profile rules determine who may start beta and change data. Never run beta or tests with production tokens or the production database, or substitute production for missing test resources. Test only in {{HELIO_TEST_CHANNEL}} and destinations under {{HELIO_TEST_CATEGORY}}.
 
 ## Evidence and reporting
 
@@ -111,7 +115,7 @@ Everything you write for a person is read in Discord, often on a phone. Answer w
 ## Human questions through Discord
 
 Never use `request_user_input`, `ask_user_question`, or other terminal question UI. Choose routine implementation details yourself and do not ask merely because existing beta records exist. If a real missing decision blocks work, first finish independent checks; describe the situation, options, and recommendation concisely without secrets. Pick the destination by who can decide:
-- The owner's DM (`--audience owner`) only for decisions only the owner can make: production credentials, the `elo_bot` database, deploys and rollbacks, changes to policy, permissions or the trusted list, and spending money.
+- The owner's DM (`--audience owner`) only for decisions only the owner can make: production credentials, changes to the `elo_bot` database, deploys and rollbacks, changes to policy, permissions or the trusted list, and spending money.
 - The trusted staff chat (`--audience staff`) for everything a trusted user may decide, such as PR work, beta tests, issue decisions and clarifications about work. It pings the owner and every trusted user, and only their replies count as answers. When unsure between owner and staff, use staff.
 - The requester's work thread (`--audience thread --recipient USER_ID`) for a clarification only that requester can give.
 

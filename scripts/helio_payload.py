@@ -20,7 +20,7 @@ HELPERS = ("knowledge-setup.py", "helio-sessions.py", "monitor-specs.py", "brows
            "discord-text.ts", "discord-text.test.ts")
 RUNBOOKS = ("github-writing-workflow.md", "discord-qa-workflow.md", "beta-maintenance-workflow.md", "oracle-restart-workflow.md", "autofix-workflow.md",
             "issue-plan-workflow.md", "decisions-workflow.md", "issue-truth-workflow.md", "startup-recovery-workflow.md",
-            "lead-turns.md", "request-intake.md", "questions.md", "monitor-events.md", "discord-reference.md")
+            "lead-turns.md", "request-intake.md", "questions.md", "monitor-events.md", "discord-reference.md", "prod-read.md")
 PROFILE_RUNBOOKS = ("beta-maintenance-workflow.md", "oracle-restart-workflow.md")
 # Skills passed to the lead and every lane with `omo --skill`; installed under ~/.dori/elobot/skills.
 SKILLS = ("skills/karpathy-guidelines/SKILL.md",)
@@ -202,7 +202,7 @@ def documents(profile: str, mapping: dict[str, str]) -> dict[str, bytes]:
         "issue-truth-workflow.md": render_text([AGENT / "runbooks/issue-truth-workflow.md"], mapping),
         "startup-recovery-workflow.md": render_text([AGENT / "runbooks/startup-recovery-workflow.md"], mapping),
         **{name: render_text([AGENT / "runbooks" / name], mapping) for name in
-           ("lead-turns.md", "request-intake.md", "questions.md", "monitor-events.md", "discord-reference.md")},
+           ("lead-turns.md", "request-intake.md", "questions.md", "monitor-events.md", "discord-reference.md", "prod-read.md")},
     }
     for name in PROFILE_RUNBOOKS:
         rendered[name] = render_text([overlay / "runbooks" / name], mapping)

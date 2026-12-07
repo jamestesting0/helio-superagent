@@ -86,7 +86,7 @@ class OriginalDocumentationMigrationTests(unittest.TestCase):
                                              "issue-truth-workflow.md": b"issue truth runbook",
                                              "startup-recovery-workflow.md": b"startup recovery runbook",
                                              **{name: name.encode() for name in ("lead-turns.md", "request-intake.md", "questions.md",
-                                                                                 "monitor-events.md", "discord-reference.md")}})
+                                                                                 "monitor-events.md", "discord-reference.md", "prod-read.md")}})
             for name in ("discord-qa-workflow.md", "oracle-restart-workflow.md"):
                 self.assertEqual((base / name).read_text(), "local instructions for " + name)
                 self.assertEqual(os.readlink(base / name), f"docs/{name}")

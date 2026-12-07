@@ -14,6 +14,7 @@ Helio installs in one of two profiles. Most of this guide applies to both; diffe
 | EloBot checkout | Your WSL clone and shared venv | An isolated copy of your WSL checkout, not synced automatically |
 | Oracle restart | Direct `ssh elo-bot` with verified non-interactive sudo for `systemctl restart elobot` | Only through the `helio release` broker; the agent has no Oracle SSH key |
 | Beta maintenance | Mutation path not enabled; no new beta process or beta data writes until the prerequisites are verified | Protected `helio beta` service enabled for single-record edits |
+| Production data | Not available | `helio prod`, read-only, for conversations the owner or a trusted user holds in the trusted chat (optional; setup.md 8g) |
 | Starting beta | `"$HELIO_PROJECT/.venv/bin/python" -u beta.py` | `helio beta run --check`, then `helio beta run` |
 
 ## Who can do what
@@ -43,6 +44,7 @@ Learning channels: only direct text/announcement channels under EloBot category 
 | `~/.config/helio/helio.env` | The one file you edit: secrets, channel and people IDs, paths, models. `helio update` generates the files below from it |
 | `~/.dori/elobot/env` | Token, channels, paths and models for every Helio process (mode 600); generated from `helio.env` |
 | `~/.dori/elobot/beta.env`, `beta-mongo.env` | Beta bot and restricted beta database credentials (mode 600); generated from `helio.env`, read only by the beta launcher |
+| `~/.dori/elobot/prod-read.env` | Read-only production database URL (mode 600) from `HELIO_PROD_READ_MONGO_URL`; installed by the launcher for `helio-prod-read.service`, never copied into the sandbox |
 | `~/.dori/elobot/config.json` | Dori settings: state folder, lane folder, lane command, thread hooks |
 | `~/.dori/elobot/start` | Starts the lead in the current herdr pane |
 | `~/.dori/elobot/browser-env` | BrowserSkill executable path for newly started lead and worker sessions |

@@ -94,7 +94,7 @@ class HelioConfigTests(unittest.TestCase):
     def test_render_writes_private_files_and_is_idempotent(self):
         self.write_settings(HELIO_TRUSTED_USERS="11111,22222")
         with redirect_stdout(StringIO()):
-            self.assertEqual(CONFIG["render"](self.home, False), 8)
+            self.assertEqual(CONFIG["render"](self.home, False), 9)
             self.assertFalse((self.home / ".dori").exists())
             CONFIG["render"](self.home, True)
             self.assertEqual(CONFIG["render"](self.home, True), 0)

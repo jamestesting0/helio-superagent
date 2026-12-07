@@ -2,7 +2,7 @@
 
 Shared by the root launcher (every start) and the root admin tool (deploy). Runs as root.
 """
-import fcntl, grp, hashlib, json, os, pwd, re, secrets, stat, sys, tempfile
+import fcntl, grp, hashlib, json, os, pwd, re, secrets, stat, subprocess, sys, tempfile
 from pathlib import Path
 
 # Helio controls its home, so root must never follow a link there: every component is opened
@@ -106,7 +106,8 @@ def refresh_locked(HOME, account):
     snapshot_path = base / 'policy/policy.json'
     snapshot = json.loads(snapshot_path.read_text())
     public = snapshot.get('values')
-    forbidden = {'DORI_DISCORD_TOKEN', 'BOT_BETA_TOKEN', 'COC_API_PASSWORD', 'HELPER_API_KEY', 'HELIO_BETA_MONGO_URL'}
+    forbidden = {'DORI_DISCORD_TOKEN', 'BOT_BETA_TOKEN', 'COC_API_PASSWORD', 'HELPER_API_KEY', 'HELIO_BETA_MONGO_URL',
+                 'HELIO_PROD_READ_MONGO_URL'}
     if (snapshot.get('version') != 1 or not isinstance(public, dict) or
         any(not isinstance(key, str) or not isinstance(value, str) for key, value in public.items()) or
         forbidden.intersection(public) or public.get('DORI_DISCORD_OWNER_ID') != owner_id or
@@ -141,7 +142,57 @@ def refresh_locked(HOME, account):
         os.replace(tmp,directory/'auth.json')
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
+    try:
+        reader=pwd.getpwnam('helio-reader')
+    except KeyError:
+        reader=None  # production reads are not installed on this machine
+    if reader:
+        install_prod_read(base,owner.pw_uid,{'token':token,'owner':owner_id,'trusted':lists['trusted-users'],
+                          'channels':[x.strip() for x in values.get('DORI_DISCORD_TRUSTED_CHANNELS','').split(',') if x.strip()]},
+                          reader)
     return policy
+
+
+def publish(directory, name, data, uid, gid, mode):
+    fd, tmp = tempfile.mkstemp(prefix='.' + name + '-', dir=directory)
+    try:
+        os.fchown(fd, uid, gid); os.fchmod(fd, mode)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data); stream.flush(); os.fsync(stream.fileno())
+        os.replace(tmp, directory / name)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+
+def install_prod_read(base, owner_uid, config, reader, directory=Path('/etc/helio-prod-read'),
+                      systemctl=lambda *a: subprocess.run(['systemctl', *a, 'helio-prod-read.service'],
+                                                          capture_output=True, timeout=60)):
+    """Give helio-prod-read.service the owner's read-only credential and who may ask. Nothing here reaches the agent
+    home. An empty credential stops the service; a changed one restarts it."""
+    from dotenv import dotenv_values
+    source = base / 'prod-read.env'
+    url = ''
+    if source.exists():
+        info = source.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_mode & 0o077:
+            raise RuntimeError('Owner production read credential permissions are unsafe')
+        url = dotenv_values(source).get('MONGO_DB_URL') or ''
+    directory.mkdir(mode=0o750, exist_ok=True)
+    os.chown(directory, os.geteuid(), reader.pw_gid); os.chmod(directory, 0o750)
+    credential = directory / 'credential.env'
+    before = credential.read_bytes() if credential.exists() else None
+    if not url:
+        if before is not None:
+            credential.unlink()
+            systemctl('stop')
+        return
+    publish(directory, 'auth.json', (json.dumps(config) + '\n').encode(), os.geteuid(), reader.pw_gid, 0o640)
+    content = f'MONGO_DB_URL={url}\n'.encode()
+    if content != before:
+        publish(directory, 'credential.env', content, reader.pw_uid, reader.pw_gid, 0o600)
+        systemctl('restart')
+    else:
+        systemctl('start')
 
 
 def bind_policy_links(HOME):
