@@ -30,8 +30,9 @@ DATABASE = 'elo_bot'
 ID = re.compile(r'[0-9]{5,30}')
 COLLECTION = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}')
 # The actions of MongoDB's built-in read role; anything else means the credential could change data.
+# MongoDB's built-in read role; Atlas 8 adds planCacheRead.
 READ_ACTIONS = {'changeStream', 'collStats', 'dbHash', 'dbStats', 'find', 'killCursors', 'listCollections',
-                'listIndexes', 'listSearchIndexes'}
+                'listIndexes', 'listSearchIndexes', 'planCacheRead'}
 # Live admin override codes: holding one is holding the override.
 HIDDEN = {'override_codes'}
 # Stages and operators that write or run code. The credential already cannot write; this keeps the request honest.

@@ -27,10 +27,11 @@ OWNER, TRUSTED, STAFF = '111111111111111111', '222222222222222222', '33333333333
 CHAT, THREAD, NORMAL, MESSAGE = '500000000000000001', '500000000000000002', '500000000000000003', '600000000000000001'
 SETTINGS = {'token': 't', 'owner': OWNER, 'trusted': [TRUSTED], 'channels': [CHAT]}
 ANCHOR = {'channel': CHAT, 'message': MESSAGE}
-# MongoDB's built-in read role as Atlas reports it for `read@elo_bot`.
-READ = [{'resource': {'db': 'elo_bot', 'collection': ''}, 'actions': ['changeStream', 'collStats', 'dbHash', 'dbStats', 'find',
-                                                                       'killCursors', 'listCollections', 'listIndexes', 'listSearchIndexes']},
-        {'resource': {'db': 'elo_bot', 'collection': 'system.js'}, 'actions': ['find', 'listIndexes', 'collStats']}]
+# MongoDB's built-in read role exactly as Atlas reported it for `read@elo_bot` on 2026-12-07.
+ACTIONS = ['changeStream', 'collStats', 'dbHash', 'dbStats', 'find', 'killCursors', 'listCollections', 'listIndexes',
+           'listSearchIndexes', 'planCacheRead']
+READ = [{'resource': {'db': 'elo_bot', 'collection': ''}, 'actions': ACTIONS},
+        {'resource': {'db': 'elo_bot', 'collection': 'system.js'}, 'actions': ACTIONS}]
 
 
 def auth(privileges):
