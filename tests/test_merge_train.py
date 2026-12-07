@@ -348,6 +348,7 @@ class MergeTrainTests(Case):
         self.gh.ci_conclusions = ["failure", "failure"]
         blocked = self.plan(18, 20, restart=False)
         self.assertIn("Unit tests failed with all of them together", blocked["reason"])
+        self.assertTrue(blocked["next"].startswith(f"helio merge drop --train {blocked['id']}"))
         lines = TRAIN["drop"](self.world, blocked["id"], 20)
         self.assertTrue(lines[0].startswith("MERGE_TRAIN_DROPPED"))
         ready = json.loads(lines[-1].split(" ", 1)[1])
@@ -389,9 +390,13 @@ class MergeTrainTests(Case):
     def test_ci_needs_both_required_jobs_on_the_run_it_dispatched(self):
         self.gh.open_pr(18, "a.py", "x = 1\n")
         self.gh.jobs = ("Unit tests",)
-        self.assertIn("CI did not run Integration tests", self.plan(18)["reason"])
+        blocked = self.plan(18)
+        self.assertIn("CI did not run Integration tests", blocked["reason"])
+        self.assertTrue(blocked["next"].startswith(f"helio merge retry --train {blocked['id']}"))
         self.gh.jobs = ("Unit tests", "Integration tests")
-        ready = self.plan(18)
+        lines = TRAIN["retry"](self.world, blocked["id"])
+        ready = json.loads(next(line for line in lines if line.startswith("MERGE_TRAIN_READY")).split(" ", 1)[1])
+        self.assertEqual((ready["members"], TRAIN["load"](self.world, ready["id"])["request"]), ([18], "400"))
         record = TRAIN["load"](self.world, ready["id"])["ci"]
         self.assertEqual((record["run"], record["attempt"], record["passed"]), (self.gh.runs[-1]["databaseId"], 1, True))
 

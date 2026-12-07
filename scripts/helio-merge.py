@@ -26,6 +26,8 @@ def main(argv: list[str] | None = None, world=None) -> int:
     run = sub.add_parser("run", help="merge an approved train (resumes safely after any interruption)")
     run.add_argument("--train", required=True)
     run.add_argument("--message", help="the typed request that names exactly these PRs (decision D1); omit after a click")
+    retry = sub.add_parser("retry", help="re-plan a blocked train with the same PRs when no test failed")
+    retry.add_argument("--train", required=True)
     drop = sub.add_parser("drop", help="leave a PR out of a blocked train and re-plan the rest")
     drop.add_argument("--train", required=True)
     drop.add_argument("--pr", type=int, required=True)
@@ -40,6 +42,8 @@ def main(argv: list[str] | None = None, world=None) -> int:
             lines = TRAIN["ask"](world, args.train)
         elif args.command == "run":
             lines = TRAIN["run"](world, args.train, args.message)
+        elif args.command == "retry":
+            lines = TRAIN["retry"](world, args.train)
         elif args.command == "drop":
             lines = TRAIN["drop"](world, args.train, args.pr)
         elif args.command == "reask":

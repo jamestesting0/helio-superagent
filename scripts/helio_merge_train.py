@@ -322,6 +322,8 @@ def ci(world: World, train: dict) -> tuple[bool, str]:
             world.sleep(10)
             continue
         names = ", ".join(job["name"] for job in failed)
+        train["ci"]["tests_failed"] = True
+        save(world, train)
         return False, f"{names} failed with all of them together ({link})"
 
 
@@ -391,9 +393,14 @@ def finish_blocked(world: World, train: dict, reason: str) -> list[str]:
     train.update(status="blocked", error=reason)
     save(world, train)
     delete_branch(world, train)
+    # Only a failing test implicates a PR. CI that never ran a kind of test, never started or ran out of time says
+    # nothing about the PRs, so the same train is re-planned once its cause is fixed instead of dropping anyone.
+    tests_failed = bool((train.get("ci") or {}).get("tests_failed"))
+    next_step = (f"helio merge drop --train {train['id']} --pr N  (after reading the failed log)" if tests_failed or
+                 not train["members"] else f"helio merge retry --train {train['id']}  (no test failed; once the cause is fixed)")
     return [line("MERGE_TRAIN_BLOCKED", {"id": train["id"], "reason": reason, "excluded": train["excluded"],
                                          "members": [m["pr"] for m in train["members"]], "run": train.get("run"),
-                                         "next": f"helio merge drop --train {train['id']} --pr N  (after reading the failed log)"})]
+                                         "next": next_step})]
 
 
 def joined(numbers: list[int]) -> str:
@@ -876,6 +883,16 @@ def drop(world: World, train_id: str, number: int) -> list[str]:
                                                 "reason": "it broke the combined tests twice; tell the owner once with both runs"}))
     retry = {**train, "id": uuid.uuid4().hex[:20], "created_at": world.now(), "carried": [*train["excluded"], item]}
     return lines + plan(world, rest, None, train["restart"], train["request"], train["channel"], train["reply_to"], retry)
+
+
+def retry(world: World, train_id: str) -> list[str]:
+    """Re-plan a blocked train for the same request with every PR it named, after a cause that implicated no PR
+    (such as a change in how CI names its jobs) is fixed. The request's approval is checked again when it runs."""
+    train = load(world, train_id)
+    if train["status"] != "blocked":
+        raise TrainError(f"merge train {train_id} is {train['status']}; only a blocked train is re-planned")
+    prs = [m["pr"] for m in train["members"]] + [item["pr"] for item in train["excluded"]]
+    return plan(world, prs, None, train["restart"], train["request"], train["channel"], train["reply_to"])
 
 
 def excluded_again(world: World, request: str, number: int, evidence: str) -> tuple[int, list[str]]:
