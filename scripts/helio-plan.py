@@ -1135,6 +1135,9 @@ def lead_unblock(args: argparse.Namespace) -> list[str]:
         wait, after = custody_tick(store, wait, now)  # the worker wakes with the answer in its brief
         by = "lead-answer" if need == "clarification" else "lead-repair"
         return [f"WORK_UNBLOCKED issue={args.issue} by={by} changed=true generation={wait.generation} {after}"]
+    escalation = wait.data.get("escalation") or {}
+    if escalation.get("kind") == "repair-exhausted" and escalation.get("question"):
+        return lead_retry(store, wait, escalation, answer, args)
     blocked = wait.data.get("blocked") or {}
     stop = wait.data.get("stop") or {}
     controller_block = (blocked.get("stage") == "controller" and blocked.get("kind") in ("stalled", "no-progress")
@@ -1160,6 +1163,34 @@ def lead_unblock(args: argparse.Namespace) -> list[str]:
     # The controller acts now (for PR #27 this dispatches the waiting repair) instead of at its next watch cycle.
     wait, after = custody_tick(store, wait, now)
     return [f"WORK_UNBLOCKED issue={args.issue} by=lead changed=true generation={wait.generation} {after}"]
+
+
+def lead_retry(store: object, wait: object, escalation: dict, diagnosis: str, args: argparse.Namespace) -> list[str]:
+    """The lead takes the owner's "Try once more" itself, once per exhausted observation, after diagnosing it: an
+    exhausted repair is usually mechanical (issue 68 waited on the owner for a controller slip), and the owner is
+    asked only if the lead's round runs out too. The owner's question is closed so it cannot be applied twice."""
+    S, E = PR_RECOVERY_CLI["S"], PR_RECOVERY_CLI["C"]["E"]
+    key = escalation.get("observation") or wait.data.get("pending") or ""
+    if wait.data.get("lead_retried") == key:
+        raise Refused("the lead already retried this observation once and it ran out again; the owner decides "
+                      "(helio pr phase decide)")
+    qid = escalation["question"]
+    row = E["question"](store, qid) or {}
+    if row.get("status") == "answered":
+        raise Refused(f"the owner answered {qid}; apply it with helio pr phase decide --issue {args.issue} --question {qid}")
+    questions = runpy.run_path(str(HERE / "helio-questions.py"))
+    if row and row["lane"] == E["lane_key"](args.issue) and row["status"] != "done":
+        with closing(questions["db_connect"]()) as db:
+            questions["close"](db, qid)
+    now = args.now.timestamp()
+    # As the owner's "Try once more": one more round for exactly this observation; every other budget is unchanged.
+    reworked = [item for item in wait.data.get("reworked") or [] if "scope:" + item != key and item != key]
+    attempts = {**(wait.data.get("attempts") or {}), key: 1}
+    wait = S["save"](store, S["notice"](replace(wait, data={
+        **wait.data, "escalation": None, "blocked": None, "reworked": reworked, "attempts": attempts, "pending": key,
+        "last_action": key, "lead_retried": key}), "decision", f"Lead retried once (owner question {qid} closed): {diagnosis}", now))
+    wait, after = custody_tick(store, wait, now)
+    return [f"WORK_UNBLOCKED issue={args.issue} by=lead-retry changed=true generation={wait.generation} {after}"]
 
 
 def authored(text: str) -> str:

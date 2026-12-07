@@ -145,7 +145,9 @@ def escalate(store: Store, wait: Wait, kind: str, detail: str, now: float, *, bu
     qid, status = ask(store, wait.issue, wording(wait, escalation["detail"], escalation["options"]), escalation["options"])
     summary = (f"Owner answered {qid}; apply it with helio pr phase decide --issue {wait.issue} --question {qid}"
                if status == "answered" else
-               f"Asked owner ({qid}): {escalation['detail'][:200]}; recommended: {escalation['options'][0]}")
+               f"Asked owner ({qid}): {escalation['detail'][:200]}; recommended: {escalation['options'][0]}"
+               + (f"; the lead may diagnose it and take that round itself first: helio work unblock --issue {wait.issue} "
+                  "--lead --reason DIAGNOSIS" if kind == "repair-exhausted" else ""))
     return S["save"](store, S["notice"](replace(wait, data={**wait.data, "escalation": {**escalation, "question": qid}}),
                                         "decision", summary, now))
 

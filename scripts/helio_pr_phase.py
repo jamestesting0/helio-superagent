@@ -283,8 +283,10 @@ def unblock(store: Store, wait: Wait, evidence: str, now: float, deliver: bool =
     if live:
         updated = replace(wait, data=data)
     else:
+        intent = {"kind": "wake", "observation": f"blocker cleared: {evidence}", "generation": wait.generation + 1}
+        if data.get("expected_head"):  # still the moved-branch round; without it the next poll asks the owner (issue 68)
+            intent["expected_head"] = data["expected_head"]
         updated = replace(wait, generation=wait.generation + 1, data={
-            **data, "status": "starting", "acknowledgment": None, "started_session": None,
-            "intent": {"kind": "wake", "observation": f"blocker cleared: {evidence}", "generation": wait.generation + 1},
+            **data, "status": "starting", "acknowledgment": None, "started_session": None, "intent": intent,
         })
     return S["save"](store, S["notice"](updated, "decision", f"Blocker cleared by {evidence}", now))

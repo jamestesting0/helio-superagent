@@ -225,6 +225,26 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         self.worker_round(2)
         self.assertEqual(self.wait().data["head"], moved)
 
+    def test_a_lead_answer_during_the_reverify_round_keeps_the_round_bound_to_the_moved_head(self):
+        """Issue 68 (2026-12-07): the worker of a moved-branch round asked which instruction governed; the lead's
+        answer started a generation without the moved head, and the next poll took it for a second move of the same
+        head and asked the owner (repair-exhausted) although no round had finished."""
+        self.handed_off()
+        self.custody.auto.write("value.py", "def value():\n    return 2  # owner tweak\n")
+        self.custody.auto.commit()
+        self.custody.auto.git("push", "origin", "HEAD:helio/autofix-7")
+        moved = self.custody.head = self.custody.auto.git("rev-parse", "HEAD")
+        self.custody.poll(1)
+        code, line = self.helio("work", "block", "--issue", "7", "--kind", "clarification",
+                                "--reason", "which instruction governs the new commit?")
+        self.assertEqual(code, 0, line)
+        code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "the owner's commit governs")
+        self.assertEqual(code, 0, line)
+        self.custody.poll(2)
+        wait = self.wait()
+        self.assertIsNone((wait.data.get("escalation") or {}).get("kind"), wait.data.get("escalation"))
+        self.assertEqual(wait.data["intent"].get("expected_head"), moved)
+
     # S4: repairs that do not change the observation
 
     def test_a_repair_that_changes_nothing_gets_one_retry_then_one_owner_question(self):
@@ -250,6 +270,29 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         self.worker_round(4)  # the one approved round also changes nothing: ask again, no fifth round
         self.custody.poll(6)
         self.assertEqual((self.wait().generation, self.wait().data["escalation"]["kind"]), (4, "repair-exhausted"))
+
+    def test_the_lead_takes_one_more_round_itself_before_the_owner_decides(self):
+        """Issue 68 (2026-12-07): an exhausted repair waited on the owner's tap although the lead had diagnosed it."""
+        self.handed_off()
+        self.custody.mode = "assertion"
+        for round_ in (1, 2, 3):
+            self.custody.poll(round_)
+            if round_ < 3:
+                self.worker_round(round_ + 1)
+        self.custody.poll(4)
+        (qid,) = [row["id"] for row in self.questions()]
+        code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "fixture fixed; retry")
+        self.assertEqual(code, 0, line)
+        self.assertIn("by=lead-retry", line)
+        self.assertNotEqual(self.questions(f"id='{qid}'")[0]["status"], "awaiting_answer")  # the owner cannot also apply it
+        self.custody.poll(5)
+        self.assertEqual((self.wait().generation, self.wait().data["escalation"]), (4, None))
+        self.worker_round(4)  # the lead's round changes nothing either: now only the owner decides
+        self.custody.poll(6)
+        self.assertEqual(self.wait().data["escalation"]["kind"], "repair-exhausted")
+        code, line = self.helio("work", "unblock", "--issue", "7", "--lead", "--reason", "again")
+        self.assertEqual(code, 1, line)
+        self.assertIn("already retried", line)
 
     # S5: worker startup failures
 

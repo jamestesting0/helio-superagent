@@ -73,6 +73,9 @@ only for actionable repair. Workers never rerun CI, wait for CI, claim job
 completion or close the lane after handoff. Only the controller moves generations (a repair, a revision, your
 answer to a worker): a live worker's older check then prints `PHASE_SUPERSEDED`, it finishes that goal, and the
 controller resumes it with the new brief. Never tell a worker to continue in its old generation.
+When the controller asks the owner about an exhausted repair (`repair-exhausted`), diagnose why the round
+returned without handing off, then take one more round yourself with `helio work unblock --issue N --lead --reason
+DIAGNOSIS`; it closes the owner's question. The owner decides only if your round runs out too.
 
 Scope is the issue's current confirmed requirements until the first handoff: updating the issue after
 an answer before submitting is expected. The handoff binds the scope that submit verified, and later
