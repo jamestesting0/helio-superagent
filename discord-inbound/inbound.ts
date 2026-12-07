@@ -17,7 +17,7 @@
 import { DiscordBotClient, DiscordBotListener, DiscordIntent } from "agent-messenger/discordbot";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fetchBacklog, PAGE_SIZE, skippedThrough, type Caps, type FetchPage, type RestMessage } from "./intake/catchup.ts";
-import { countsTowardCatchUp, classify, insideAllowed, insideCategory, type FilterConfig, type Inbound, type IncomingMessage } from "./intake/filter.ts";
+import { countsTowardCatchUp, classify, insideAllowed, insideCategory, opensIntakeWindow, type FilterConfig, type Inbound, type IncomingMessage } from "./intake/filter.ts";
 import { LastSeen } from "./intake/lastseen.ts";
 import { RecentIds } from "./intake/recent-ids.ts";
 import { Delivery, REQUEST_MAX_AGE_MS, requestTimestamp } from "./delivery/delivery.ts";
@@ -382,6 +382,8 @@ async function deliver(msg: IncomingMessage, backlog: boolean): Promise<boolean>
       // Stage the authorized message before any slow enrichment: a crash or a slow download loses nothing.
       const minimal = JSON.stringify({ ...staged, attachments: [], preparation_complete: false });
       if (prior ? !delivery.recover(msg.id, prior.payload, minimal) : !delivery.stage("inbound", msg.id, minimal)) return false;
+      // Opened in queue order, before slow preparation, so a follow-up classified meanwhile is already an addition.
+      if (opensIntakeWindow(inbound)) conversations.openWorking(msg.channel_id, msg.author.id, msg.id, Date.now());
       const channel = msg.channel_id;
       if (backlog) backlogOrder.set(msg.id, backlogOrder.size);
       const enrichment = (enrichments.get(channel) ?? Promise.resolve())
@@ -451,9 +453,6 @@ async function enrich(msg: IncomingMessage, inbound: Inbound, staged: Inbound & 
   const payload = JSON.stringify(message);
   if (backlog) delivery.recovery.flag(msg.id, payload);
   if (!delivery.refresh(msg.id, JSON.stringify(record), payload)) return;
-  if (message.pinged && message.role !== "BOT_BUG_REPORT") {
-    conversations.openWorking(msg.channel_id, msg.author.id, msg.id, Date.now());
-  }
   await reactOnArrival({ store: conversations, rest, now: Date.now(), warn },
     { ...message, entry: describeMessage(msg, 10_000).entry });
   if (backlog) backlogMessages.push(message);
@@ -564,7 +563,7 @@ enqueue("catch-up", async () => {
     const question_id = answerFor(current);
     const message = { ...current, backlog: true, recovered: true, ...(question_id ? { question_id } : {}) };
     if (!delivery.refresh(item.id, item.payload, JSON.stringify(message))) continue;
-    if (message.pinged && message.role !== "BOT_BUG_REPORT") {
+    if (opensIntakeWindow(message)) {
       conversations.openWorking(message.channel_id, message.author_id, message.message_id, Date.now());
     }
     await reactOnArrival({ store: conversations, rest, now: Date.now(), warn }, {

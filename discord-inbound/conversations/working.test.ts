@@ -8,7 +8,7 @@ import { Delivery } from "../delivery/delivery.ts";
 import { describeMessage } from "../messages/reply-context.ts";
 import { guardedReply } from "./reply-guard.ts";
 import type { Rest } from "../discord/rest.ts";
-import { normal, T0, MIN, idAt, eyesPath, withStores, stage, fakeRest, reply } from "../fixtures/working.ts";
+import { normal, T0, MIN, idAt, eyesPath, withStores, stage, fakeRest, reply, said } from "../fixtures/working.ts";
 
 test("a deleted original with no follow-up table keeps the plain skip", async () => {
   await withStores(async (delivery, store) => {
@@ -46,6 +46,7 @@ test.each([true, false])("a direct reply clears only Helio's own 😴 reaction (
         deleted.push(decodeURIComponent(path));
         return JSON.parse("null");
       }
+      if (path.includes("?after=")) return JSON.parse("[]");
       return JSON.parse(JSON.stringify({ content: "help", reactions: [{ me, emoji: { id: null, name: "😴" } }] }));
     };
     const { result } = reply(delivery, store, rest, target, T0);
@@ -77,6 +78,33 @@ test("a newer message holds the reply; covering it sends one reply and marks it 
     expect(covered.sent).toEqual([[]]);
     expect(delivery.status("inbound", addition).disposition).toBe("done");
     expect(delivery.status("inbound", anchor).disposition).toBe("pending");
+  });
+});
+
+test("what others said in the channel since the request holds the reply until it has been read", async () => {
+  await withStores(async (delivery, store) => {
+    const request = idAt(T0), objection = idAt(T0 + 1000), addition = idAt(T0 + 8000), botPost = idAt(T0 + 9000),
+      pointer = idAt(T0 + 30_000);
+    stage(delivery, request);
+    stage(delivery, addition, { content: "there are a lot of commands now", attention: "review", addition_to: request });
+    store.claimWorking(normal, "66", request, T0 + 30_000);
+    const channel = [
+      said(objection, "67", "Don't do it Helio"),
+      said(addition, "66", "there are a lot of commands now"),
+      said(botPost, "55", "Match 12 started", { author: { id: "55", username: "elobot", bot: true } }),
+      said(pointer, "67", "The app lists them in the match hosting thread"),
+    ];
+    const { rest } = fakeRest({ [request]: "help" }, new Set(), channel);
+
+    const held = await reply(delivery, store, rest, request, T0 + MIN).result;
+    expect(held.code).toBe(3);
+    const report = JSON.parse(held.lines[0]!.slice("REPLY_HELD ".length));
+    expect(report.newer.map((m: { message_id: string }) => m.message_id)).toEqual([addition]);
+    expect(report.said_since.map((m: { message_id: string; author_id: string; content: string }) => [m.message_id, m.author_id, m.content]))
+      .toEqual([[objection, "67", "Don't do it Helio"], [pointer, "67", "The app lists them in the match hosting thread"]]);
+
+    const sent = reply(delivery, store, rest, request, T0 + MIN + 10_000, { covers: [addition], seen: [objection, pointer] });
+    expect(await sent.result).toEqual({ code: 0, lines: ["SENT 900", `REPLY_COVERED ${addition}`] });
   });
 });
 

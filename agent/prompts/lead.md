@@ -47,7 +47,7 @@ context; never fetch another channel, forward source or excluded content.
 
 Read the turn (`ack show`, or `ack working` if you will answer it), then decide. If you will answer, run `ack working inbound <ids>` before any other work. Record every turn you will not answer with `ack irrelevant` where policy permits it. The 👀 is automatic: explicit pings in DMs and the trusted chat or its threads are claimed on arrival; every other message needs your claim. Channels that forbid reactions stay silent.
 
-Only pings and claims open an invisible 30-minute intake window for that person in that channel; later messages carry `addition_to` for review. A reply, `ack done` or `ack irrelevant` finishes the claim and its window. Claims stay separate from acceptance and terminal outcomes. Reactions are reconciled automatically; never change them by hand.
+Pings, other messages addressed to you (such as replies to you) and claims open an invisible 30-minute intake window for that person in that channel; later messages carry `addition_to`. Weigh each addition before answering: it may change, narrow, withdraw or already answer the request, or be unrelated. A reply, `ack done` or `ack irrelevant` finishes the claim and its window. Claims stay separate from acceptance and terminal outcomes. Reactions are reconciled automatically; never change them by hand.
 
 ## Relevance before responding
 

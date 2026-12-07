@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { filterConfig } from "../intake/authorization.ts";
-import { classify, type IncomingMessage } from "../intake/filter.ts";
+import { classify, opensIntakeWindow, type IncomingMessage } from "../intake/filter.ts";
 import { DiscordRestError, type Rest } from "../discord/rest.ts";
 import { finishWorking, reactOnArrival, showWorking, sweepWorking, syncReceipts } from "./working.ts";
 import { normal, other, T0, MIN, idAt, withStores, stage } from "../fixtures/working.ts";
@@ -101,6 +101,27 @@ test.each([false, true])("an addition is admitted for review and names its ping 
     const admitted = await classify(msg, cfg, async () => undefined);
     expect([admitted?.addition_to, admitted?.attention, admitted?.role]).toEqual([anchor, "review", "STAFF_QUESTION"]);
     expect(await classify({ ...msg, author: { id: "67", username: "bystander" } }, cfg, async () => undefined)).toBeNull();
+  });
+});
+
+test("a reply to Helio opens the asker's window on arrival, so a follow-up sent before any claim is an addition", async () => {
+  await withStores(async (_delivery, store) => {
+    const cfg = filterConfig({ DORI_DISCORD_OWNER_ID: "99", DORI_DISCORD_ALLOWED: normal, DORI_DISCORD_TRUSTED_CHANNELS: normal },
+      { workingAnchor: (channel, user, id) => store.workingAnchor(channel, user, id) });
+    cfg.botId = "88";
+    const sent = (at: number, content: string, extra: Partial<IncomingMessage> = {}): IncomingMessage => ({
+      id: idAt(at), type: 0, channel_id: normal, guild_id: "300", author: { id: "66", username: "staff" },
+      content, timestamp: new Date(at).toISOString(), mentions: [], ...extra,
+    });
+    const request = await classify(sent(T0, "can you make a help command to find other commands", {
+      type: 19, message_reference: { message_id: "5" }, referenced_message: { author: { id: "88" } },
+    }), cfg, async () => undefined);
+    if (!request) throw new Error("A reply to Helio must be admitted");
+    expect(request.pinged).toBeUndefined();
+    if (opensIntakeWindow(request)) store.openWorking(normal, "66", request.message_id, T0);
+    const followUp = await classify(sent(T0 + 8000, "there are a lot of commands, we need one that finds the exact one"),
+      cfg, async () => undefined);
+    expect(followUp?.addition_to).toBe(request.message_id);
   });
 });
 

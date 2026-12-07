@@ -7,6 +7,7 @@ import { snowflakeTime } from "./working-store.ts";
 import { issueUrls, recordDiscussion } from "./issue-review.ts";
 import { RecoveryRequiredError } from "../delivery/recovery-store.ts";
 import { ReplySettlements, type ReplyMeaning } from "./reply-settlement.ts";
+import type { RestMessage } from "../intake/catchup.ts";
 
 const gone = (error: unknown) => error instanceof DiscordRestError && error.status === 404;
 
@@ -20,6 +21,18 @@ export interface NewerMessage {
   readonly embed_text?: string;
   readonly attachments: number;
 }
+
+/** Said in the channel after the original by someone else or outside intake: context the reply must not ignore. */
+export interface SaidSince {
+  readonly message_id: string;
+  readonly author_id: string;
+  readonly author: string;
+  readonly reply_to?: string;
+  readonly content: string;
+  readonly attachments: number;
+}
+
+const SAID_SINCE_SHOWN = 10;
 
 type Payload = Partial<NewerMessage> & { channel_id?: string; reply_to?: string; attachments?: unknown[]; embed_text?: string; for_owner?: boolean;
   sleeping_reaction?: boolean };
@@ -44,13 +57,15 @@ export function newerPending(delivery: Delivery, channel: string, target: string
 
 export type ReplyCheck =
   | { readonly action: "send"; readonly leftover: readonly string[]; readonly author_id?: string; readonly sleeping_reaction?: true }
-  | { readonly action: "hold"; readonly newer: readonly NewerMessage[]; readonly edited?: string }
+  | { readonly action: "hold"; readonly newer: readonly NewerMessage[]; readonly said_since: readonly SaidSince[];
+      readonly said_since_omitted: number; readonly edited?: string }
   | { readonly action: "withhold"; readonly reason: string }
   | { readonly action: "skip"; readonly reason: string; readonly gone?: true };
 
 /**
  * Before a reply goes out: skip it if the original was deleted, and hold it (at most twice within two
- * minutes) when the original was edited or newer messages in the channel are unaccounted for.
+ * minutes) when the original was edited, newer pending messages are unaccounted for, or people said something in
+ * the channel since that the reply has not reviewed.
  * `known` lists message IDs the reply covers or has reviewed; listing the target acknowledges an edit.
  */
 export async function checkBeforeReply(options: {
@@ -92,29 +107,47 @@ export async function checkBeforeReply(options: {
     warn(`could not re-read message_id=${target}; reply retained pending: ${error.message}`);
     return { action: "withhold", reason: "Current source message is unavailable; inspect before retrying." };
   }
+  let later: RestMessage[];
+  try {
+    later = await rest<RestMessage[]>(`/channels/${channel}/messages?after=${target}&limit=50`);
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    warn(`could not read the channel since message_id=${target}: ${error.message}`);
+    return { action: "withhold", reason: "Cannot read what was said in the channel since the original; retained pending." };
+  }
   // Answering for the owner: once the owner has spoken in the channel since, the answer is theirs.
-  if (payload?.for_owner === true && owner) {
-    try {
-      const later = await rest<{ author?: { id?: string } }[]>(`/channels/${channel}/messages?after=${target}&limit=50`);
-      if (later.some((message) => message.author?.id === owner)) return { action: "skip", reason: "the owner already answered" };
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
-      warn(`could not check whether the owner answered message_id=${target}: ${error.message}`);
-      return { action: "withhold", reason: "Cannot verify whether the owner already answered; retained pending." };
-    }
+  if (payload?.for_owner === true && owner && later.some((message) => message.author.id === owner)) {
+    return { action: "skip", reason: "the owner already answered" };
   }
   const newer = newerPending(delivery, channel, target, known);
+  const listed = new Set([...known, ...newer.map((message) => message.message_id)]);
+  // Intake admits only messages addressed to Helio; a person would also read the rest of the channel since the question.
+  const said = later.filter((message) => BigInt(message.id) > BigInt(target) && !listed.has(message.id) &&
+    !message.author.bot && (message.type === 0 || message.type === 19) && !delivery.contains("inbound", message.id) &&
+    !delivery.moderation.isBlocked(message.author.id))
+    .sort((a, b) => BigInt(a.id) > BigInt(b.id) ? 1 : -1);
   const source = { ...(author_id ? { author_id } : {}), ...(sleeping ? { sleeping_reaction: true as const } : {}) };
-  if (!newer.length && edited === undefined) return { action: "send", leftover: [], ...source };
+  if (!newer.length && !said.length && edited === undefined) return { action: "send", leftover: [], ...source };
   if (store.holdReply(channel, payload?.author_id ?? "", target, now)) {
-    return { action: "hold", newer, ...(edited !== undefined ? { edited } : {}) };
+    return {
+      action: "hold", newer, said_since: said.slice(0, SAID_SINCE_SHOWN).map(saidSince),
+      said_since_omitted: Math.max(0, said.length - SAID_SINCE_SHOWN), ...(edited !== undefined ? { edited } : {}),
+    };
   }
   return { action: "send", leftover: newer.map((message) => message.message_id), ...source };
 }
 
-const HELD_HINT = "REPLY_HELD_HINT Nothing was sent. Fold in the same person's additions, mention others only if directly related, " +
-  "then resend with --covers <IDs this reply answers> and --seen <IDs reviewed and left as their own turns>; " +
-  "add the original message ID to --seen to accept its edit.";
+const saidSince = (message: RestMessage): SaidSince => ({
+  message_id: message.id, author_id: message.author.id, author: message.author.global_name ?? message.author.username,
+  ...(message.message_reference?.type !== 1 && message.message_reference?.message_id ?
+    { reply_to: message.message_reference.message_id } : {}),
+  content: clip(message.content, 400) ?? "", attachments: message.attachments?.length ?? 0,
+});
+
+const HELD_HINT = "REPLY_HELD_HINT Nothing was sent. Judge each message as a person in that conversation would: does it change, narrow, " +
+  "withdraw or already answer the request, or is it unrelated? Rework the reply around what matters and leave the rest out; " +
+  "mention others only if directly related. Resend with --covers <pending IDs this reply answers> and --seen <every other ID " +
+  "you reviewed>; add the original message ID to --seen to accept its edit.";
 
 /**
  * The full reply step. Exit codes: 0 sent, 3 held for newer messages or an edit, 4 skipped (original deleted,
@@ -171,7 +204,8 @@ export async function guardedReply(o: {
     return { code: 4, lines: [`REPLY_SKIPPED message_id=${o.target}: ${check.reason}; nothing was sent. Run: ack done inbound ${o.target}`] };
   }
   if (check.action === "hold") {
-    const held = { message_id: o.target, ...(check.edited !== undefined ? { edited_content: check.edited } : {}), newer: check.newer };
+    const held = { message_id: o.target, ...(check.edited !== undefined ? { edited_content: check.edited } : {}), newer: check.newer,
+      said_since: check.said_since, ...(check.said_since_omitted ? { said_since_omitted: check.said_since_omitted } : {}) };
     return { code: 3, lines: [`REPLY_HELD ${JSON.stringify(held)}`, HELD_HINT] };
   }
   const pending = new Map(o.delivery.pending("inbound").map((item) => [item.id, JSON.parse(item.payload) as Payload]));
