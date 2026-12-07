@@ -12,13 +12,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import sqlite3
 import subprocess
 import tempfile
 import time
-from typing import Final, Iterator, Protocol, TypedDict
+from typing import Final, Iterable, Iterator, Protocol, TypedDict
 
 PROOF: Final = runpy.run_path(str(Path(__file__).with_name("helio_regression_proof.py")))
 PROBE: Final = """
@@ -174,10 +175,22 @@ def uv_command() -> tuple[str, dict[str, str]]:
     # Inherited UV_*/PIP_* settings (an index URL, a constraint file) must not redirect what gets installed.
     env = {key: value for key, value in os.environ.items() if not key.startswith(("UV_", "PIP_"))}
     env["UV_INDEX_STRATEGY"] = "unsafe-best-match"  # requirements.txt adds PyTorch indexes, as in CI
+    # uv's 30 s default failed three issue 68 submits on a stalled read of a 600 MB CUDA wheel.
+    env["UV_HTTP_TIMEOUT"] = "300"
     return uv, env
 
 
-def uv_requirements(project: Path, files: dict[str, str], python: Path) -> None:
+CUDA_PIN = re.compile(r"^[ \t]*([A-Za-z0-9][A-Za-z0-9._-]*)[ \t]*==[ \t]*([^\s;#+]+)\+cu\d+", re.MULTILINE)
+
+
+def cpu_overrides(texts: Iterable[str]) -> str:
+    """One `name==version+cpu` override per CUDA-pinned requirement, as EloBot's CI installs them
+    (.github/actions/setup-python-deps): verification never needs a GPU, and the CUDA build was 7 GB."""
+    lines = dict.fromkeys(f"{name}=={version}+cpu" for text in texts for name, version in CUDA_PIN.findall(text))
+    return "".join(line + "\n" for line in lines)
+
+
+def uv_requirements(project: Path, files: dict[str, str], python: Path, overrides: str = "") -> None:
     """`uv pip install` (dependencies resolved) of main's root requirements files, from the exact blobs that were
     hashed, so a fetch in between cannot change what is installed; never a task's files, never the checkout's uv
     configuration."""
@@ -187,6 +200,9 @@ def uv_requirements(project: Path, files: dict[str, str], python: Path) -> None:
         for path, blob in sorted(files.items()):  # root-level names only; -r lines inside resolve next to them
             (Path(temporary) / path).write_text(command(["git", "cat-file", "blob", blob], project))
             argv += ["-r", str(Path(temporary) / path)]
+        if overrides:
+            (Path(temporary) / "helio-overrides.txt").write_text(overrides)
+            argv += ["--overrides", str(Path(temporary) / "helio-overrides.txt")]
         result = subprocess.run(argv, cwd=temporary, capture_output=True, text=True, timeout=3600, env=env)
     if result.returncode:
         raise Refused("installing main's requirements failed: " + (result.stderr or result.stdout).strip()[-600:])
@@ -276,7 +292,9 @@ def interpreter(project: Path) -> Path:
     if not files:
         return bare_interpreter(project)
     ensure_environment(project)  # the shared interpreter follows main too, for workers' focused tests and beta
-    wanted = digest(json.dumps(files, sort_keys=True))
+    # CPU builds here only: the shared .venv also runs beta, so its torch build is left to main's requirements.
+    overrides = cpu_overrides(command(["git", "cat-file", "blob", blob], project) for blob in files.values())
+    wanted = digest(json.dumps([files, overrides], sort_keys=True))
     root = verification_root()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = root / wanted[:16]
@@ -296,7 +314,7 @@ def interpreter(project: Path) -> Path:
                                  str(target)], cwd=root, capture_output=True, text=True, timeout=600, env=env)
         if result.returncode:
             raise Refused("creating the verification interpreter failed: " + (result.stderr or result.stdout).strip()[-600:])
-        uv_requirements(project, files, python)
+        uv_requirements(project, files, python, overrides)
         stamp.write_text(json.dumps({"manifests": wanted, "installed": installed(python, project)}) + "\n")
         built = lambda path: (path / "helio-verified.json").stat().st_mtime if (path / "helio-verified.json").exists() else 0
         others = sorted((path for path in root.iterdir() if path.is_dir() and path != target), key=built)

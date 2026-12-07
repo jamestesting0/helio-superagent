@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shutil
 import sqlite3
 import shlex
 import subprocess
@@ -51,6 +52,7 @@ DISCORD_TEXT = runpy.run_path(str(HERE / "helio_discord_text.py"))
 LANE = runpy.run_path(str(HERE / "helio_task_lane.py"))
 PROOF = runpy.run_path(str(HERE / "helio_regression_proof.py"))
 VERIFICATION = runpy.run_path(str(HERE / "helio_pr_verification.py"))
+VISUALS = runpy.run_path(str(HERE / "helio_visual_review.py"))
 PR_RECOVERY_CLI = runpy.run_path(str(HERE / "helio_pr_recovery_cli.py"))
 MERGE_TRAIN = runpy.run_path(str(HERE / "helio_merge_train.py"))
 CLI = runpy.run_path(str(HERE / "helio_cli.py"))
@@ -265,12 +267,18 @@ def announcement(issue: int, data: dict, url: str) -> str:
     return f"{prefix}{lead}{tail}"
 
 
-def pr_body(issue: int, data: dict, plan_url: str, result: dict, summary: str, tests_passed: int, structured: bool = False, history: str = "") -> str:
+def pr_body(issue: int, data: dict, plan_url: str, result: dict, summary: str, tests_passed: int, structured: bool = False, history: str = "",
+            extra_checks: tuple[tuple[str, str], ...] = ()) -> str:
     coverage = tuple(POSTS["Coverage"](f"{scope['where']}: {scope['today']} \u2192 {scope['after']}", row["status"], row["evidence"])
                      for scope, row in zip(data["scope"]["changes"], result["scope"], strict=True))
     coverage += tuple(POSTS["Coverage"](condition, row["status"], row["evidence"])
                       for condition, row in zip(data["done_when"], result["done_when"], strict=True))
-    return POSTS["pr_body"](issue, data["revision"], POSTS["report"](summary, structured), coverage, tests_passed, plan_url, history)
+    return POSTS["pr_body"](issue, data["revision"], POSTS["report"](summary, structured), coverage, tests_passed, plan_url, history,
+                            extra_checks)
+
+
+# PR 69's coverage table cited `.omo/evidence/issue68/...log`; repository paths such as tests/test_x.py stay allowed.
+LOCAL_EVIDENCE = re.compile(r"(?<![\w.-])(?:\.omo/|/tmp/|/home/|~/)")
 
 
 def check_result(data: dict | None, result: object) -> dict:
@@ -291,6 +299,13 @@ def check_result(data: dict | None, result: object) -> dict:
             if (not isinstance(entry, dict) or entry.get("status") not in ("met", "deviation")
                     or not isinstance(entry.get("evidence"), str) or not entry["evidence"].strip()):
                 raise Refused(f"result {key}[{index}] needs status met or deviation and evidence")
+            if LOCAL_EVIDENCE.search(entry["evidence"]):
+                raise Refused(f"result {key}[{index}] evidence cites a local file; name the test or check, "
+                              "reviewers cannot open files in Helio's workspace")
+    visuals = result.get("visuals")
+    if visuals is not None and not (isinstance(visuals, dict) and set(visuals) == {"none"} and isinstance(visuals["none"], str)
+                                    and visuals["none"].strip() and not LOCAL_EVIDENCE.search(visuals["none"])):
+        raise Refused('result visuals, when given, must be {"none": "<why nothing a Discord user sees changed>"}')
     return result
 
 
@@ -1269,7 +1284,38 @@ def unblock_work(args: argparse.Namespace, discord: DiscordReader) -> list[str]:
             + (f" generation={wait.generation}" if wait is not None else "")] + notes
 
 
-def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Suite], discord: DiscordReader) -> list[str]:
+def visual_review(project: Path, base: str, head: str, out: Path):
+    return VISUALS["review"](project, base, head, VERIFICATION["interpreter"](project), out)
+
+
+def preview_visuals(args: argparse.Namespace, review: Callable) -> list[str]:
+    """What submit's visual gate will decide for the task head, with the renders for the worker to look at."""
+    project = Path(os.environ["HELIO_PROJECT"]).expanduser().resolve()
+    tree, _ = task_worktree(project, TaskIssue(args.issue), args.worktree)
+    command(["git", "fetch", "--quiet", "origin", "main"], cwd=tree)
+    if command(["git", "status", "--porcelain"], cwd=tree):
+        raise Refused("commit the change first: screens are captured from commits")
+    base, head = command(["git", "merge-base", "origin/main", "HEAD"], cwd=tree), command(["git", "rev-parse", "HEAD"], cwd=tree)
+    if not VISUALS["touched"](project, base, head):
+        return [f"VISUALS_UNTOUCHED issue={args.issue}: no bot code, asset or screen fixture changed; submit adds no row"]
+    out = tree / ".omo/evidence/visuals"
+    result = review(project, base, head, out)
+    if not result.screens:
+        return [f"VISUALS_NONE issue={args.issue}: bot code changed but no screen changed. If Discord users see the change, "
+                'cover it in tests/_visual_*.py; otherwise give "visuals": {"none": "<why>"} in the result file']
+    return [f"VISUALS_RENDERED issue={args.issue} {VISUALS['summary'](result)}; open each image and fix what looks wrong",
+            *(f"  {screen.key}: {screen.after}" + (f" (before: {screen.before})" if screen.before else " (new)")
+              for screen in result.screens)]
+
+
+def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Suite], discord: DiscordReader,
+           review: Callable = visual_review, post_visuals: Callable = VISUALS["post"]) -> list[str]:
+    with ExitStack() as held:
+        return _submit(args, gh, suite, discord, review, post_visuals, held)
+
+
+def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Suite], discord: DiscordReader,
+            review: Callable, post_visuals: Callable, held: ExitStack) -> list[str]:
     issue, comment_id, plan_url, body = gh.plan_comment(args.issue)
     found, data = state(args.issue, body)
     if found not in ("PLAN_APPROVED", "PLAN_NONE"):
@@ -1279,6 +1325,7 @@ def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Su
     if previous and (previous == args.issue or gh.issue(previous).get("state") != "CLOSED"):
         raise Refused("follow-up predecessor is not a distinct closed issue; inspect the current relationship")
     tree, branch = task_worktree(project, TaskIssue(args.issue, previous), args.worktree)
+    held.enter_context(VISUALS["exclusive"](branch))  # until this submit's visual comment is settled
     if branch in MERGE_TRAIN["frozen"](Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state"))), REPO):
         raise Refused(f"{branch} is being merged by an approved merge train; wait for MERGE_TRAIN_DONE or STOPPED")
     existing = gh.open_pr(branch)
@@ -1348,6 +1395,9 @@ def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Su
     if git("merge-base", base, head) != base:
         git("merge", "--no-edit", "origin/main")
         head = git("rev-parse", "HEAD")
+    # Before the suite: it has no cache, so a missing screen or reason found after it would cost a full rerun.
+    visuals = review(project, base, head, VISUALS["workspace"](args.issue)) if VISUALS["touched"](project, base, head) else None
+    visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
     verified = suite(project, head)
     VERIFICATION["check_suite"](verified)
     passed = verified["counts"]["run"]
@@ -1378,6 +1428,7 @@ def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Su
         "authority_proof": proof,
         "scope": scope, "job": f"issue-{args.issue}", "generation": VERIFICATION["phase"](store, args.issue),
     }, verified)
+    VISUALS["hold"](branch, head)  # before the push exposes this head: readiness waits for its visual comment
     if not remote or remote.split()[0] != head:
         git("push", "origin", f"{head}:refs/heads/{branch}")
     delivered = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
@@ -1387,10 +1438,11 @@ def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Su
         coverage = tuple(POSTS["Coverage"](entry.get("requirement") or entry["evidence"], entry["status"], entry["evidence"])
                          for entry in result["scope"])
         text = POSTS["pr_body"](args.issue, None, author, coverage, passed,
-                               history=f"https://github.com/{gh.repo}/issues/{previous}" if previous else "")
+                               history=f"https://github.com/{gh.repo}/issues/{previous}" if previous else "",
+                               extra_checks=visual_rows)
     else:
         text = pr_body(args.issue, data, plan_url, result, summary, passed, args.report_file is not None,
-                       f"https://github.com/{gh.repo}/issues/{previous}" if previous else "")
+                       f"https://github.com/{gh.repo}/issues/{previous}" if previous else "", visual_rows)
     url = PUBLICATION["publish"](store, args.issue, branch, head, text, data["title"], proof, scope,
         existing, args.adopt_body, plan_body=current_body if not authorization else "", authorize=verify_request,
         verification=verification)
@@ -1402,11 +1454,17 @@ def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Su
     latest = git("ls-remote", "--heads", "origin", "refs/heads/main")
     if not latest or latest.split()[0] != base:
         raise Refused("main advanced during PR publication; update this same PR and verify its new head before reporting delivery")
-    return [f"PLAN_PR {url}" + (f" verification={verification}" if VERIFICATION["phase"](store, args.issue) is not None else "")]
+    # Every submit, so a reverted UI change leaves no stale renders showing.
+    posted = post_visuals(url, visuals or VISUALS["Review"](), head, base, authorize=verify_request)
+    if visuals:
+        shutil.rmtree(visuals.directory, ignore_errors=True)
+    return [f"PLAN_PR {url}" + (f" verification={verification}" if VERIFICATION["phase"](store, args.issue) is not None else ""),
+            *([posted] if posted else [])]
 
 
 def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: DiscordReader = discord_message,
-         suite: Callable[[Path, str], Suite] = full_suite, now: datetime.datetime | None = None) -> int:
+         suite: Callable[[Path, str], Suite] = full_suite, now: datetime.datetime | None = None,
+         review: Callable = visual_review, post_visuals: Callable = VISUALS["post"]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     REQUEST_CLI["register"](commands)
@@ -1474,6 +1532,9 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
     inspection = prs.add_parser("check").add_mutually_exclusive_group(required=True)
     inspection.add_argument("--number", type=int)
     inspection.add_argument("--issue", type=int, help="the issue's canonical PR; prints PR_MERGED or PR_NONE when none is open")
+    preview = prs.add_parser("visuals", example="helio pr visuals --issue 23")
+    preview.add_argument("--issue", type=positive, required=True)
+    preview.add_argument("--worktree", type=Path, help="task worktree; otherwise discovered automatically")
     pr = prs.add_parser("submit", example='helio pr submit --issue 23 --result-file /tmp/result.json --report-file /tmp/report.json --worktree ~/.dori/elobot/state/worktrees/issue23-example')
     pr.add_argument("--example", action="store_true", help="print a valid result file and report file, then exit")
     pr.add_argument("--issue", type=positive)
@@ -1526,8 +1587,10 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
             lines = post(args, gh, discord, now)
         elif args.command == "approve":
             lines = approve(args, gh, discord, now)
+        elif args.command == "pr" and args.pr_command == "visuals":
+            lines = preview_visuals(args, review)
         elif args.command == "pr":
-            lines = submit(args, gh, suite, discord)
+            lines = submit(args, gh, suite, discord, review, post_visuals)
         elif args.command == "work" and args.work_command == "start":
             lines = start_work(args, gh, discord)
         elif args.command == "work" and args.work_command == "block":
@@ -1580,7 +1643,7 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
         pending = error.uncertain or ISSUES["SYNC"]["failure_kind"](str(error)) == "transport"
         print(f"{'PLAN_PENDING' if pending else 'PLAN_REFUSED'} {error}".replace("\n", " "))
         return 2 if pending else 1
-    except (Refused, VERIFICATION["Refused"], WORK["Refused"], FOLLOWUP["Refused"], REQUEST_CLI["REQUESTS"]["Refused"], ValueError) as error:
+    except (Refused, VERIFICATION["Refused"], VISUALS["Refused"], WORK["Refused"], FOLLOWUP["Refused"], REQUEST_CLI["REQUESTS"]["Refused"], ValueError) as error:
         print(f"PLAN_REFUSED {error}".replace("\n", " "))
         return 1
     except (RuntimeError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
@@ -1596,7 +1659,8 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
         except (OSError, sqlite3.Error) as error:
             print(f"ISSUE_SYNC_PENDING issue={args.issue}: {type(error).__name__}; run helio issue sync")
     ok = ("PLAN_POSTED", "PLAN_APPROVED", "PLAN_ADOPTED", "PLAN_NONE", "PLAN_PR", "PLAN_DROPPED", "PLANS_AWAITING", "PLAN_REQUEST",
-          "WORK_AUTHORIZED", "WORK_STARTED", "WORK_IN_CUSTODY", "WORK_BLOCKED", "WORK_CLARIFY", "WORK_UNBLOCKED", "ENV_SYNCED", "{")
+          "WORK_AUTHORIZED", "WORK_STARTED", "WORK_IN_CUSTODY", "WORK_BLOCKED", "WORK_CLARIFY", "WORK_UNBLOCKED", "ENV_SYNCED",
+          "VISUALS_RENDERED", "VISUALS_NONE", "VISUALS_UNTOUCHED", "{")
     return 0 if lines and lines[0].startswith(ok) else 1
 
 

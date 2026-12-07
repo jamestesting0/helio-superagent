@@ -7,6 +7,7 @@ import json
 import io
 import os
 from pathlib import Path
+import re
 import runpy
 import stat
 import subprocess
@@ -35,8 +36,34 @@ class PayloadTests(unittest.TestCase):
         # A file the payload omits is never deployed, and intake crashes importing it.
         source = ROOT / "discord-inbound"
         shipped = {str(path.relative_to(source)) for path in source.rglob("*")
-                   if path.is_file() and "node_modules" not in path.parts and path.name != "AGENTS.md"}
+                   if path.is_file() and "node_modules" not in path.parts and path.name != "AGENTS.md"
+                   and "private" not in path.relative_to(source).parts}  # Discord's files: the font test covers them
         self.assertEqual(sorted(shipped - set(runpy.run_path(str(INSTALLER))["INBOUND_FILES"])), [])
+
+    def test_renderer_fonts_ship_only_as_the_complete_set_the_renderer_loads(self):
+        # A partial set would render some weights in a fallback face; a renamed font would refuse every render.
+        payload = runpy.run_path(str(ROOT / "scripts/helio_payload.py"))
+        fonts = payload["VISUAL_FONTS"]
+        render = (ROOT / "discord-inbound/visuals/render.ts").read_text()
+        loaded = re.search(r"export const FONTS = \[([^\]]*)\]", render).group(1)
+        self.assertEqual(sorted(f"visuals/private/fonts/{name}.woff2" for name in re.findall(r'"([^"]+)"', loaded)),
+                         sorted(fonts))
+        with tempfile.TemporaryDirectory() as temporary:
+            inbound = Path(temporary)
+            for name in fonts[:-1]:
+                (inbound / name).parent.mkdir(parents=True, exist_ok=True)
+                (inbound / name).write_bytes(b"wOF2")
+            self.assertEqual(payload["visual_fonts"](inbound), ())
+            (inbound / fonts[-1]).write_bytes(b"wOF2")
+            self.assertEqual(payload["visual_fonts"](inbound), fonts)
+
+    def test_discord_font_files_and_captures_are_never_tracked(self):
+        # Both repositories are public; Discord's files may only reach GitHub as rendered images.
+        private = "discord-inbound/visuals/private/fonts/gg-sans-400.woff2"
+        ignored = subprocess.run(["git", "check-ignore", "-q", private], cwd=ROOT)
+        tracked = subprocess.run(["git", "ls-files", "discord-inbound/visuals/private"], cwd=ROOT,
+                                 capture_output=True, text=True, check=True).stdout
+        self.assertEqual((ignored.returncode, tracked), (0, ""))
 
 
 class InstallerTests(unittest.TestCase):

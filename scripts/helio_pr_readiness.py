@@ -86,6 +86,8 @@ def inspect(repo: str, pull: Pull, run: Runner) -> tuple[str, Observation]:
         reason = str(error)
         target = waiting if reason.startswith("PR checks still running:") else repair
         target.append(reason)
+    if runpy.run_path(str(Path(__file__).with_name("helio_visual_review.py")))["pending"](pull["headRefName"], head):
+        repair.append("the visual review comment for this head was not posted; rerun helio pr submit (or helio autofix submit)")
     observation: Observation = {
         "number": pull["number"], "url": pull["url"], "branch": pull["headRefName"],
         "head": head, "base": base, "repair": repair, "waiting": waiting,

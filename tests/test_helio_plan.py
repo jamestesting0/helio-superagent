@@ -125,8 +125,12 @@ class PlanCase(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.dir)], check=True))
         self.work_message = None
         self.approval_message = None
+        self.visual_posts = []
+        self.review = lambda project, base, head, out: P["VISUALS"]["Review"](directory=out)
 
     def run_cli(self, *argv, discord_fn=None, now=POSTED, suite=None):
+        def post(url, review, head, base, authorize):
+            self.visual_posts.append((url, review))
         if argv[:2] == ("work", "authorize") and discord_fn is not None:
             self.work_message = discord_fn
         reader = discord_fn
@@ -137,7 +141,7 @@ class PlanCase(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = P["main"](list(argv), gh=self.gh, discord=reader, now=now,
-                             suite=suite or (lambda project, head: verified_suite()))
+                             suite=suite or (lambda project, head: verified_suite()), review=self.review, post_visuals=post)
         return code, out.getvalue().strip()
 
     def post(self, plan=PLAN, now=POSTED, request=True, discord_fn=None, from_message=None):
@@ -1107,6 +1111,12 @@ class SubmitTests(PlanCase):
                 code, out = self.submit()
                 self.assertEqual(code, 1, out)
                 self.assertEqual(self.gh_fake.created_bodies, [])
+        for evidence in (".omo/evidence/issue12/suite.log", "log at /tmp/run.txt", "see ~/notes.md"):
+            with self.subTest(evidence=evidence):  # PR 69 cited a sandbox log reviewers cannot open
+                (self.dir / "result.json").write_text(json.dumps({"scope": [{"status": "met", "evidence": evidence}], "done_when": []}))
+                code, out = self.submit()
+                self.assertIn("evidence cites a local file", out)
+                self.assertEqual(self.gh_fake.created_bodies, [])
 
     def test_recorded_work_uses_current_issue_scope_and_partial_metadata(self):
         code, out = self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
@@ -1296,6 +1306,93 @@ class SubmitTests(PlanCase):
         with patch.dict(os.environ, {"HELIO_PROJECT": str(shared)}):
             code, out = self.submit(suite=P["full_suite"])
         self.assertEqual(code, 0, out)
+
+    def touch_bot_code(self, result: dict) -> None:
+        (self.work / "elo_bot").mkdir()
+        (self.work / "elo_bot/ui.py").write_text("LABEL = 'Pick'\n")
+        self.git(self.work, "add", "elo_bot/ui.py")
+        self.git(self.work, "commit", "-m", "ui")
+        (self.dir / "result.json").write_text(json.dumps(result))
+
+    def test_bot_code_change_without_a_changed_screen_needs_a_stated_reason_before_the_suite(self):
+        self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
+                     discord_fn=discord(content="implement #12"))
+        result = {"scope": [{"status": "met", "evidence": "test_label"}], "done_when": []}
+        self.touch_bot_code(result)
+        suites = []
+        code, out = self.submit(suite=lambda project, head: suites.append(head) or verified_suite())
+        self.assertEqual(code, 1, out)
+        self.assertIn('"visuals": {"none"', out)
+        self.assertEqual((suites, self.gh_fake.created_bodies), ([], []))
+        (self.dir / "result.json").write_text(json.dumps({**result, "visuals": {"none": "only a log line changed"}}))
+        code, out = self.submit()
+        self.assertEqual(code, 0, out)
+        self.assertIn("| Visual review | none: only a log line changed |", self.gh_fake.created_bodies[0])
+
+    def test_readiness_is_held_before_the_push_exposes_the_head(self):
+        # A submit that stops after pushing must still keep helio pr check from reporting the PR ready.
+        self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
+                     discord_fn=discord(content="implement #12"))
+        self.setUp_result(direct=True)
+        hook = self.dir / "origin.git/hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        code, out = self.submit()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(P["VISUALS"]["pending"]("helio/issue-12", self.git(self.work, "rev-parse", "HEAD")))
+
+    def test_a_second_submit_of_the_same_branch_refuses_before_the_suite_while_the_first_runs(self):
+        # Overlapping submits would race on the shared readiness hold and on which comparison stays posted.
+        self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
+                     discord_fn=discord(content="implement #12"))
+        self.setUp_result(direct=True)
+        suites = []
+        with P["VISUALS"]["exclusive"]("helio/issue-12"):
+            code, out = self.submit(suite=lambda project, head: suites.append(head) or verified_suite())
+        self.assertEqual(code, 1, out)
+        self.assertIn("another submit for helio/issue-12 is running", out)
+        self.assertEqual((suites, self.gh_fake.created_bodies), ([], []))
+        self.assertEqual(self.submit()[0], 0)
+
+    def test_malformed_visual_declarations_are_refused(self):
+        self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
+                     discord_fn=discord(content="implement #12"))
+        for visuals in ({"none": " "}, {"none": "x", "screens": 1}, "none", {"none": "see /tmp/a.png"}):
+            with self.subTest(visuals=visuals):
+                (self.dir / "result.json").write_text(json.dumps(
+                    {"scope": [{"status": "met", "evidence": "t"}], "done_when": [], "visuals": visuals}))
+                code, out = self.submit()
+                self.assertIn("result visuals", out)
+                self.assertEqual(self.gh_fake.created_bodies, [])
+
+    def test_rendered_screens_add_a_row_to_direct_and_planned_bodies_and_are_posted(self):
+        V = P["VISUALS"]
+        rendered = V["Review"]((V["Screen"]("a", "A", "/a", self.dir / "a--before.png", self.dir / "a--after.png"),
+                                V["Screen"]("b", "B", "/b", None, self.dir / "b--after.png")),
+                               "d" * 64, self.dir / "renders", {"changed": 1, "new": 1})
+        self.review = lambda project, base, head, out: rendered
+        for planned in (False, True):
+            with self.subTest(planned=planned), patch.dict(os.environ, {"DORI_STATE_DIR": str(self.dir / str(planned))}):
+                self.gh_fake.comments.clear()
+                self.gh_fake.prs.clear()
+                self.gh_fake.created_bodies.clear()
+                self.visual_posts.clear()
+                if planned:
+                    self.approved_plan()
+                else:
+                    self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
+                                 discord_fn=discord(content="implement #12"))
+                if not (self.work / "elo_bot").exists():
+                    self.touch_bot_code({})
+                self.setUp_result(direct=not planned)
+                code, out = self.submit()
+                self.assertEqual(code, 0, out)
+                self.assertIn("| Visual review | 1 changed, 1 new (renders in the Visual review comment) |",
+                              self.gh_fake.created_bodies[0])
+                self.assertEqual([(url.rsplit("/", 2)[-2], review) for url, review in self.visual_posts],
+                                 [("pull", rendered)])
+                # Written before publication; only a finished post clears it (this fake post does not).
+                self.assertTrue(P["VISUALS"]["pending"]("helio/issue-12", self.git(self.work, "rev-parse", "HEAD")))
 
     def setUp_result(self, direct=False):
         result = {"scope": [{"status": "met", "evidence": "t"}] * 2,

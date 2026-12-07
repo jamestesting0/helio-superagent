@@ -1,0 +1,321 @@
+import hermetic  # noqa: F401  # must precede anything that reads HOME or PATH
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+V = runpy.run_path(str(ROOT / "scripts/helio_visual_review.py"))
+
+SCREENS = '''
+import bot
+from tests._visual import screen
+def label(): return screen("Label", "/label", bot.LABEL)
+def icon(): return screen("Icon", "/icon", "", image="https://assets.example/icon.png")
+SCREENS = {"label": label, "icon": icon}
+'''
+HELPER = '''
+def screen(title, where, content, image=None):
+    embeds = [{"image": {"url": image}}] if image else []
+    return {"title": title, "where": where, "message": {"content": content, "embeds": embeds}, "files": {},
+            "names": {}, "now": "2026-12-07T12:00:00+00:00", "bot": {"name": "Bot", "avatar": "assets/bot.png"},
+            "local_assets": {"https://assets.example/": "assets/"}}
+'''
+
+
+class CaptureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.dir)], check=True)
+        self.repo = self.dir / "repo"
+        self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.dir)
+        self.write("tests/__init__.py", "")
+        self.write("tests/_visual.py", HELPER)
+        self.write("tests/_visual_demo.py", SCREENS)
+        self.write("bot.py", "LABEL = 'Pick'\n")
+        self.write("assets/bot.png", "bot")
+        self.write("assets/icon.png", "old icon")
+        self.base = self.commit()
+        self.rendered: list[str] = []
+
+    def git(self, *argv: str, cwd: Path | None = None) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *argv], cwd=cwd or self.repo,
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, name: str, text: str) -> None:
+        (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / name).write_text(text)
+
+    def commit(self) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-qm", "change")
+        return self.git("rev-parse", "HEAD")
+
+    def render(self, captures: Path, out: Path) -> None:
+        for capture in sorted(captures.iterdir()):
+            self.rendered.append(capture.name)
+            (out / f"{capture.name}.png").write_bytes(b"png")
+
+    def review(self, head: str):
+        return V["review"](self.repo, self.base, head, Path(sys.executable), self.dir / "out", render=self.render)
+
+    def test_changed_new_and_unchanged_screens_are_told_apart(self):
+        # Bot code changes the label; a new screen needs a builder main does not have, so it fails there.
+        self.write("bot.py", "LABEL = 'Choose'\ndef extra(): return 'x'\n")
+        self.write("tests/_visual_extra.py", "import bot\nfrom tests._visual import screen\n"
+                   "SCREENS = {'extra': lambda: screen('Extra', '/x', bot.extra())}\n")
+        result = self.review(self.commit())
+        self.assertEqual([(screen.key, screen.before is not None) for screen in result.screens],
+                         [("label", True), ("extra", False)])
+        self.assertEqual(result.counts, {"changed": 1, "new": 1})
+        self.assertEqual(sorted(self.rendered), ["extra--after", "label--after", "label--before"])
+        self.assertEqual(len(result.digest), 64)
+
+    def test_an_image_only_change_under_local_assets_counts_as_changed(self):
+        # ASSETS_URL serves main, so the payload's URL is identical; only the file in each tree differs.
+        self.write("assets/icon.png", "new icon")
+        result = self.review(self.commit())
+        self.assertEqual([screen.key for screen in result.screens], ["icon"])
+
+    def test_nothing_changed_renders_nothing(self):
+        self.write("README", "docs only")
+        result = self.review(self.commit())
+        self.assertEqual((result.screens, result.digest, self.rendered), ((), "", []))
+
+    def test_a_screen_failing_on_head_refuses_with_its_name(self):
+        self.write("tests/_visual_demo.py", SCREENS.replace('def label(): return', 'def label(): raise KeyError("missing fixture"); return'))
+        with self.assertRaisesRegex(V["Refused"], r"label: KeyError: 'missing fixture'"):
+            self.review(self.commit())
+
+    def test_a_network_call_in_a_screen_fails_with_its_name_instead_of_hanging(self):
+        self.write("tests/_visual_demo.py", SCREENS.replace(
+            'def label(): return', 'def label():\n    import socket; socket.create_connection(("192.0.2.1", 80))\n    return'))
+        with self.assertRaisesRegex(V["Refused"], r"label: OSError: visual screens run offline"):
+            self.review(self.commit())
+
+    def test_a_capture_cannot_read_files_outside_the_repository(self):
+        # The capture is published on a public PR.
+        self.write("tests/_visual_demo.py", SCREENS.replace(
+            "https://assets.example/icon.png", "https://assets.example/../../secret.png"))
+        with self.assertRaisesRegex(V["Refused"], r"icon: ValueError: .* points outside the repository"):
+            self.review(self.commit())
+
+    def test_moving_an_asset_out_of_assets_counts_as_touched(self):
+        self.git("mv", "assets/icon.png", "icon.png")
+        self.assertTrue(V["touched"](self.repo, self.base, self.commit()))
+
+    def test_attachment_names_cannot_write_outside_the_capture(self):
+        self.write("tests/_visual_demo.py", SCREENS.replace(
+            'def label(): return screen("Label", "/label", bot.LABEL)',
+            'def label():\n    data = screen("Label", "/label", bot.LABEL)\n    data["files"] = {"../../x.png": b"x"}\n    return data'))
+        with self.assertRaisesRegex(V["Refused"], r"label: ValueError: attachment name"):
+            self.review(self.commit())
+
+    def test_only_bot_code_assets_and_screen_fixtures_count_as_touched(self):
+        for path, expected in (("elo_bot/x.py", True), ("assets/a.png", True), ("tests/_visual_x.py", True),
+                               ("tests/_fixture.py", True), ("tests/__init__.py", False), ("tests/test_x.py", False),
+                               ("docs/x.md", False)):
+            with self.subTest(path=path):
+                self.git("checkout", "-q", "--detach", self.base)
+                self.write(path, path)
+                self.assertEqual(V["touched"](self.repo, self.base, self.commit()), expected)
+
+
+URL = "https://github.com/o/r/pull/8"
+HEAD = "a" * 40
+BASE = "c" * 40
+BRANCH = "helio/issue-8"
+
+
+def ours(id: str, digest: str = "e" * 64, minimized: bool = False, author: bool = True) -> dict:
+    return {"id": id, "body": f"{V['MARKER']}{digest} -->\nold", "isMinimized": minimized, "viewerDidAuthor": author}
+
+
+class FakeGitHub:
+    """GitHub's comment list, pages of `page` comments, and gh's attachment rewrite."""
+
+    def __init__(self, comments: list[dict], page: int = 100):
+        self.comments, self.calls, self.page, self.head, self.main = comments, [], page, HEAD, BASE
+        self.upload = lambda body: body.replace("](./", "](https://github.com/user-attachments/assets/")
+        self.fail_after_posting = False
+        self.head_after_posting = ""
+        self.main_after_posting = ""
+
+    def __call__(self, argv: list[str], cwd: Path | None) -> str:
+        self.calls.append(argv[:3])
+        if argv[:3] == ["gh", "api", "graphql"] and any("minimizeComment" in part for part in argv):
+            target = next(part.removeprefix("id=") for part in argv if part.startswith("id="))
+            next(comment for comment in self.comments if comment["id"] == target)["isMinimized"] = True
+            return "{}"
+        if argv[:3] == ["gh", "api", "graphql"]:
+            start = int(next((part.removeprefix("after=") for part in argv if part.startswith("after=")), "0"))
+            nodes = self.comments[start:start + self.page]
+            more = start + self.page < len(self.comments)
+            return json.dumps({"data": {"repository": {"pullRequest": {"headRefOid": self.head, "headRefName": BRANCH,
+                "baseRef": {"target": {"oid": self.main}}, "comments": {
+                "pageInfo": {"hasNextPage": more, "endCursor": str(start + self.page)}, "nodes": nodes}}}}})
+        if argv[:3] == ["gh", "pr", "comment"]:
+            assert cwd is not None
+            body = (cwd / argv[argv.index("--body-file") + 1]).read_text()
+            self.comments.append({"id": f"C{len(self.comments)}", "body": self.upload(body), "isMinimized": False,
+                                  "viewerDidAuthor": True})
+            self.head = self.head_after_posting or self.head
+            self.main = self.main_after_posting or self.main
+            if self.fail_after_posting:
+                raise V["Refused"]("upload failed for 1 file")
+            return ""
+        raise AssertionError(argv)
+
+
+class PostTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.dir)], check=True)
+        state = patch.dict(os.environ, {"DORI_STATE_DIR": str(self.dir / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+        screens = (V["Screen"]("a", "A", "/a", self.dir / "a--before.png", self.dir / "a--after.png"),
+                   V["Screen"]("b", "B", "/b", None, self.dir / "b--after.png"))
+        self.review = V["Review"](screens, "d" * 64, self.dir, {"changed": 1, "new": 1})
+
+    def post(self, gh: FakeGitHub, review=None, authorize=lambda: None):
+        V["hold"](BRANCH, HEAD)  # as submit does before publishing the PR
+        return V["post"](URL, self.review if review is None else review, HEAD, BASE, authorize=authorize, command=gh)
+
+    def test_posts_once_then_minimizes_the_previous_set_after_verifying(self):
+        old = ours("OLD")
+        gh = FakeGitHub([old])
+        self.assertEqual(self.post(gh), "VISUALS_POSTED screens=2 1 changed, 1 new")
+        self.assertEqual(gh.comments[-1]["body"].count("](https://github.com/user-attachments/assets/"), 3)
+        self.assertTrue(old["isMinimized"])
+        self.assertEqual(self.post(gh), "VISUALS_POSTED screens=2 1 changed, 1 new")
+        self.assertEqual(gh.calls.count(["gh", "pr", "comment"]), 1)
+        self.assertFalse(V["pending"](BRANCH, HEAD))
+
+    def test_a_partial_upload_is_minimized_refused_and_left_pending_for_readiness(self):
+        old = ours("OLD")
+        gh = FakeGitHub([old])
+        gh.upload = lambda body: body.replace("](./a--before.png", "](https://github.com/user-attachments/assets/x", 1)
+        gh.fail_after_posting = True  # gh exits non-zero after posting what did upload
+        with self.assertRaisesRegex(V["Refused"], "did not keep every image.*upload failed"):
+            self.post(gh)
+        self.assertTrue(gh.comments[-1]["isMinimized"])
+        self.assertFalse(old["isMinimized"])
+        self.assertTrue(V["pending"](BRANCH, HEAD))
+        self.assertFalse(V["pending"](BRANCH, "b" * 40))
+
+    def test_a_failed_command_whose_comment_did_post_completely_counts_as_posted(self):
+        gh = FakeGitHub([])
+        gh.fail_after_posting = True  # e.g. the response was lost
+        self.assertEqual(self.post(gh), "VISUALS_POSTED screens=2 1 changed, 1 new")
+        self.assertFalse(V["pending"](BRANCH, HEAD))
+
+    def test_old_renders_beyond_the_first_page_are_still_found(self):
+        comments = [ours("OLD")] + [{"id": f"N{index}", "body": "chat", "isMinimized": False, "viewerDidAuthor": False}
+                                    for index in range(5)]
+        gh = FakeGitHub(comments, page=2)
+        self.assertIsNone(self.post(gh, V["Review"]()))
+        self.assertTrue(comments[0]["isMinimized"])
+
+    def test_no_changed_screen_minimizes_stale_renders_and_posts_nothing(self):
+        gh = FakeGitHub([ours("OLD")])
+        self.assertIsNone(self.post(gh, V["Review"]()))
+        self.assertTrue(gh.comments[0]["isMinimized"])
+        self.assertNotIn(["gh", "pr", "comment"], gh.calls)
+
+    def test_only_complete_markers_on_helios_own_comments_are_touched(self):
+        forged = ours("X", "d" * 64, author=False)
+        forged["body"] += "](https://github.com/user-attachments/assets/" * 3
+        quoted = {"id": "Q", "body": f"{V['MARKER']}see the bot's comment", "isMinimized": False, "viewerDidAuthor": True}
+        gh = FakeGitHub([forged, quoted])
+        self.post(gh)
+        self.assertIn(["gh", "pr", "comment"], gh.calls)
+        self.assertFalse(forged["isMinimized"] or quoted["isMinimized"])
+
+    def test_a_stale_submit_changes_nothing_once_the_head_moved(self):
+        newer = ours("NEW", "f" * 64)
+        gh = FakeGitHub([newer])
+        gh.head = "b" * 40
+        V["hold"](BRANCH, gh.head)
+        with self.assertRaisesRegex(V["Refused"], "rerun submit for the current head"):
+            self.post(gh)
+        self.assertEqual((gh.comments, newer["isMinimized"]), ([newer], False))
+        self.assertTrue(V["pending"](BRANCH, gh.head))  # the newer head's own hold is untouched
+
+    def test_the_same_head_verified_against_an_older_main_changes_nothing(self):
+        # Two submits of one head: the one compared with the older main must not replace the newer renders.
+        newer = ours("NEW", "f" * 64)
+        gh = FakeGitHub([newer])
+        gh.main = "d" * 40
+        with self.assertRaisesRegex(V["Refused"], "main moved"):
+            self.post(gh)
+        self.assertEqual((gh.comments, newer["isMinimized"]), ([newer], False))
+        self.assertTrue(V["pending"](BRANCH, HEAD))
+
+    def test_a_head_or_main_moving_during_the_upload_hides_only_this_attempts_comment(self):
+        # The newer submit owns the PR's visual comment; this one must neither hide it nor leave a second visible.
+        for moved, refusal in (("head_after_posting", "rerun submit for the current head"), ("main_after_posting", "main moved")):
+            with self.subTest(moved=moved):
+                older = ours("OLD")
+                gh = FakeGitHub([older])
+                setattr(gh, moved, "b" * 40)
+                with self.assertRaisesRegex(V["Refused"], refusal):
+                    self.post(gh)
+                self.assertEqual([comment["isMinimized"] for comment in gh.comments], [False, True])
+                self.assertTrue(V["pending"](BRANCH, HEAD))
+
+    def test_a_second_submit_of_the_same_branch_refuses_while_the_first_runs(self):
+        with V["exclusive"](BRANCH):
+            with self.assertRaisesRegex(V["Refused"], "another submit"):
+                with V["exclusive"](BRANCH):
+                    pass
+            with V["exclusive"]("helio/issue-9"):
+                pass
+        with V["exclusive"](BRANCH):  # released once the first ends
+            pass
+
+    def test_a_lock_that_cannot_be_created_is_a_refusal(self):
+        (self.dir / "state").write_text("not a directory")
+        with self.assertRaisesRegex(V["Refused"], "cannot lock"):
+            with V["exclusive"](BRANCH):
+                pass
+
+    def test_a_command_that_times_out_is_a_refusal_so_the_upload_is_read_back(self):
+        with self.assertRaisesRegex(V["Refused"], "timed out"):
+            V["run"]([sys.executable, "-c", "import time; time.sleep(5)"], self.dir, timeout=0.2)
+
+    def test_authorization_is_checked_before_any_write(self):
+        def held():
+            raise RuntimeError("held by requester")
+        for review, comments in ((None, []), (V["Review"](), [ours("OLD")])):
+            with self.subTest(posting=review is None):
+                gh = FakeGitHub(comments)
+                with self.assertRaisesRegex(RuntimeError, "held by requester"):
+                    self.post(gh, review, authorize=held)
+                self.assertEqual([call for call in gh.calls if call != ["gh", "api", "graphql"]], [])
+                self.assertFalse(any(comment["isMinimized"] for comment in gh.comments))
+
+    def test_readiness_reports_an_unposted_visual_comment_as_a_repair(self):
+        readiness = runpy.run_path(str(ROOT / "scripts/helio_pr_readiness.py"))
+        gh = FakeGitHub([])
+        gh.fail_after_posting = True
+        gh.upload = lambda body: body
+        with self.assertRaises(V["Refused"]):
+            self.post(gh)
+        pull = {"number": 8, "url": URL, "headRefName": "helio/issue-8", "headRefOid": HEAD, "baseRefOid": "c" * 40,
+                "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                "statusCheckRollup": [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+        state, observation = readiness["inspect"]("o/r", pull, lambda argv: "")
+        self.assertEqual((state, len(observation["repair"])), ("FOLLOWUP_PR_REPAIR", 1))
+        self.assertIn("visual review comment", observation["repair"][0])
+        self.assertEqual(readiness["inspect"]("o/r", {**pull, "headRefOid": "b" * 40}, lambda argv: "")[0],
+                         "FOLLOWUP_PR_READY")
+
+
+if __name__ == "__main__":
+    unittest.main()

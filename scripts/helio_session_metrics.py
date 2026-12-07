@@ -76,7 +76,8 @@ def classify(name: str, args: dict) -> str:
                 ("monitor", "tool.monitor" in low)):
             if found:
                 return category
-        return "explore"
+        # Workers read skills and runbooks inside eval cells too (issue 68: ~160k characters, reported as 7k).
+        return "instructions" if INSTRUCTIONS.search(str(a.get("code") or "")) else "explore"
     return "explore" if name in ("bash_output", "tool_search", "web_search", "webfetch") else "other:" + name
 
 

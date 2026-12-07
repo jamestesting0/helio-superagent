@@ -240,6 +240,27 @@ class EnvironmentSyncTests(unittest.TestCase):
             V["interpreter"](self.project)
         self.assertEqual(builds(), 2)  # rebuilt from nothing
 
+    def test_proofs_install_cpu_pytorch_where_main_pins_cuda_as_ci_does(self) -> None:
+        """Issue 68 (2026-12-07): the verification interpreter installed main's CUDA torch (7 GB); three submits
+        timed out downloading it. CI swaps in the CPU builds; so does verification, but not the shared .venv."""
+        marker = '; sys_platform == "linux" and platform_machine == "x86_64"'
+        self.commit({"requirements.txt": f"torch==2.7.1+cu128{marker}\ntorchvision==0.22.1+cu128{marker}\n"
+                                         'torch==2.7.1; sys_platform != "linux"\npillow==11.0.0\n'})
+        with patch.dict(V["interpreter"].__globals__, {"cpu_overrides": lambda texts: ""}):
+            V["interpreter"](self.project)  # a CUDA build made before overrides existed
+        V["interpreter"](self.project)
+        shared, cuda, cpu = (call for call in self.uv_calls() if call["argv"][0] == "pip")
+        self.assertNotIn("--overrides", shared["argv"])
+        self.assertNotIn("--overrides", cuda["argv"])
+        overrides = cpu["argv"][cpu["argv"].index("--overrides") + 1]
+        self.assertEqual(cpu["files"][overrides], "torch==2.7.1+cpu\ntorchvision==0.22.1+cpu\n")
+        self.assertEqual(sum(call["argv"][0] == "venv" for call in self.uv_calls()), 2)  # the CUDA build is not reused
+
+    def test_requirements_without_cuda_pins_get_no_overrides(self) -> None:
+        self.commit({"requirements.txt": "torch==2.7.1\ninteractions.py==6.0.0\n"})
+        V["interpreter"](self.project)
+        self.assertFalse(any("--overrides" in call["argv"] for call in self.uv_calls()))
+
     def test_old_verification_interpreters_are_pruned_but_the_previous_one_is_kept(self) -> None:
         roots = []
         for version in ("5.15.0", "6.0.0", "6.1.0"):

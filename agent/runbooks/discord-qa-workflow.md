@@ -270,7 +270,7 @@ The same method applies to other difficult flows: derive prerequisites and role 
 
 Save current screenshots, a short test matrix, scoped runtime logs, and before/after state evidence under the lane's `.omo/evidence/` directory. Record the source revision, account/role, channel ID, fixture ID, exact scenario, expected/observed outcome, and PASS/FAIL/UNVERIFIED.
 
-Capture private previews from their owning account. For UI changes include before/after screenshots and the relevant desktop/narrow views. Inspect images for unrelated content, secrets, personal data, and local desktop chrome before sending.
+Capture private previews from their owning account. For UI changes include before/after screenshots and the relevant desktop/narrow views. Inspect images for unrelated content, secrets, personal data, and local desktop chrome before sending. Live beta screenshots are evidence for the requester only: never attach them to a pull request, which is public and shows real names. PRs get offline fixture renders (github-writing-workflow.md, "Visual review").
 
 Workers return results and evidence paths privately to the lead. The lead sends the completion:
 `bun ~/.dori/elobot/evidence.ts <request channel_id> <current request message_id> --event completion

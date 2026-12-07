@@ -49,6 +49,9 @@ memory/
 .omo/
 evidence/
 
+# Discord's fonts and reference captures for the visual review renderer: Discord's files, never published.
+discord-inbound/visuals/private/
+
 # Recreated dependencies and local artifacts.
 node_modules/
 venv/

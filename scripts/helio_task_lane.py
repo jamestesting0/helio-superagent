@@ -28,7 +28,11 @@ STEPS = {
         "Helio answers it; use `--kind decision` only for product, scope or authority choices, which go to the requester.",
         "Make the smallest change that satisfies the issue's confirmed requirements "
         "(~/.dori/elobot/skills/karpathy-guidelines/SKILL.md); run focused tests while you work.",
-        "Commit on this branch. Write the result file (one `scope` row per confirmed requirement) and a structured report "
+        "Commit on this branch. If the change alters what a Discord user sees, cover each changed screen in "
+        "tests/_visual_*.py (see tests/_visual.py), run `helio pr visuals --issue {issue} --worktree {tree}` and open "
+        "every image it lists; if bot code changed but nothing visible did, add "
+        "`\"visuals\": {{\"none\": \"<why>\"}}` to the result file. "
+        "Write the result file (one `scope` row per confirmed requirement) and a structured report "
         "(github-writing-workflow.md), then run `helio pr submit --issue {issue} --result-file RESULT --report-file REPORT "
         "--worktree {tree}`. It runs the full suite, publishes the PR and re-proves bug regressions on main.",
         "Run `helio pr check --issue {issue}` and repair under issue-plan-workflow.md, \"PR recovery and readiness\", "

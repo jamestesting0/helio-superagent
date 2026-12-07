@@ -43,6 +43,8 @@ class SessionMetricsTests(unittest.TestCase):
                 {"type": "session", "timestamp": stamp(0)},
                 turn(1, "a1", "todo", {"op": "init"}), result(4, "a1", "todo", "ok"),
                 turn(5, "a2", "read", {"path": "/home/james/.dori/elobot/docs/lead-turns.md"}), result(6, "a2", "read", "x" * 1000),
+                turn(6, "a10", "eval", {"code": "console.log(fs.readFileSync('/home/james/.agents/skills/dori-mode/SKILL.md'))"}),
+                result(6, "a10", "eval", "s" * 2000),
                 turn(6, "a5", "eval", {"code": "helio pr check --issue 9"}),
                 result(7, "a5", "eval", "PR_OPEN previous PLAN_PR https://github.com/o/r/pull/3 Output truncated"),
                 turn(7, "a6", "eval", {"code": "helio pr submit --issue 9 --result-file r --report-file p"}),
@@ -75,8 +77,8 @@ class SessionMetricsTests(unittest.TestCase):
         self.assertEqual({key: lane[key] for key in ("status", "minutes_to_submit", "active_minutes", "round_trips",
                                                      "ceremony_share_pct", "instruction_kchars", "bookkeeping_trips",
                                                      "goal_continuations", "wakes_after_release", "profile")},
-                         {"status": "submitted", "minutes_to_submit": 1.0, "active_minutes": 1.0, "round_trips": 8,
-                          "ceremony_share_pct": 25, "instruction_kchars": 1, "bookkeeping_trips": 1,
+                         {"status": "submitted", "minutes_to_submit": 1.0, "active_minutes": 1.0, "round_trips": 9,
+                          "ceremony_share_pct": 33, "instruction_kchars": 3, "bookkeeping_trips": 1,
                           "goal_continuations": 2, "wakes_after_release": 1, "profile": "direct"})
         self.assertEqual((lane["closing_link_refusals"], lane["truncated_by"]), (1, {"helio pr check --issue 9": 1}))
 

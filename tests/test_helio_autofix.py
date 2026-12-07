@@ -52,6 +52,11 @@ elif args[:2] == ["pr", "view"]:
     print(json.dumps({{"state": "OPEN", "headRefName": branch, "headRefOid": head, "baseRefName": "main",
                       "isCrossRepository": False, "body": body,
                       "closingIssuesReferences": [{{"number": 7}}] if body.startswith("Fixes #7") else []}}))
+elif args[:2] == ["api", "graphql"]:
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=os.environ["HELIO_PROJECT"], check=True, capture_output=True, text=True).stdout.strip()
+    print(json.dumps({{"data": {{"repository": {{"pullRequest": {{"headRefOid": head, "headRefName": "helio/autofix-7",
+        "baseRef": {{"target": {{"oid": subprocess.run(["git", "rev-parse", "origin/main"], cwd=os.environ["HELIO_PROJECT"], check=True, capture_output=True, text=True).stdout.strip()}}}}, "comments": {{
+        "pageInfo": {{"hasNextPage": False, "endCursor": None}}, "nodes": []}}}}}}}}}}))
 elif args[:2] == ["pr", "edit"]:
     (root / "body").write_text(pathlib.Path(args[args.index("--body-file") + 1]).read_text())
 else:
@@ -226,6 +231,16 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, "AUTOFIX_PR https://github.com/o/r/pull/8\n"))
         self.assertEqual(self.git("ls-remote", "--heads", "origin", "helio/autofix-7"), "")
         self.assertFalse((self.root / "body").exists())
+
+    def test_a_retry_cannot_report_success_while_its_visual_comment_is_unposted(self) -> None:
+        # A legacy retry returns the existing PR without resubmitting; it must not hide a failed visual post.
+        self.data["pulls"] = [self.pull("helio/autofix-7")]
+        hold = self.root / "state/visuals/pending/helio%2Fautofix-7" / self.git("rev-parse", "HEAD")
+        hold.parent.mkdir(parents=True)
+        hold.touch()
+        result = self.invoke("submit")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(result.stdout.startswith("AUTOFIX_REFUSED visuals:"), result.stdout)
 
     def test_different_remote_head_is_never_overwritten(self) -> None:
         self.git("push", "origin", "origin/main:refs/heads/helio/autofix-7")

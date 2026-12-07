@@ -132,7 +132,23 @@ INBOUND_FILES = (
     # fixtures
     "fixtures/clock.ts", "fixtures/delivery-output.ts", "fixtures/discord-client.ts", "fixtures/discord-data.ts",
     "fixtures/discord.ts", "fixtures/now.ts", "fixtures/working.ts", "fixtures/hermetic.ts", "bunfig.toml",
+    # offline visual review renderer (scripts/helio_visual_review.py)
+    "visuals/cli.ts", "visuals/discord.css", "visuals/markdown.ts", "visuals/render.ts", "visuals/render.test.ts",
+    "visuals/shoot.ts", "visuals/shoot.test.ts",
 )
+# Discord's gg sans and gg mono, which the renderer needs (FONTS in visuals/render.ts). Both repositories are public,
+# so the files are never committed: `bun visuals/cli.ts fonts` fetches them into the gitignored folder and
+# `helio deploy` carries the working tree into the isolated stage.
+VISUAL_FONTS = tuple(f"visuals/private/fonts/gg-{name}.woff2" for name in (
+    *(f"sans-{weight}{style}" for weight in (400, 500, 600, 700, 800) for style in ("", "-italic")), "mono-400", "mono-700"))
+
+
+def visual_fonts(inbound: Path) -> tuple[str, ...]:
+    """The font group ships only complete: a partial set would render some weights in a fallback face."""
+    return VISUAL_FONTS if all((inbound / name).is_file() for name in VISUAL_FONTS) else ()
+
+
+INBOUND_FILES += visual_fonts(ROOT / "discord-inbound")
 PLACEHOLDER = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
 
 

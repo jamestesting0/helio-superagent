@@ -115,7 +115,8 @@ def run(home, action, update_launcher=False, profile=None):
  retired={name:dst/name for name in RETIRED if (dst/name).is_file() and not (dst/name).is_symlink()}
  # Intake files this installer recorded that the kit no longer ships (e.g. after a move) are retired the same way.
  inbound=home/'.dori/discord-inbound'
- dropped=[n for n in baseline if n.startswith('@inbound/') and n[9:] not in INBOUND_FILES]
+ # The private fonts are absent from a checkout without them, which is no reason to delete installed ones.
+ dropped=[n for n in baseline if n.startswith('@inbound/') and n[9:] not in INBOUND_FILES and n[9:] not in PAYLOAD['VISUAL_FONTS']]
  retired.update({n:inbound/n[9:] for n in dropped if (inbound/n[9:]).is_file() and not (inbound/n[9:]).is_symlink()})
  def reviewed(name,value): return value==baseline.get(name) or value in SHIPPED[profile].get(name,())
  # Already-converged files need no write, even with an older or missing baseline.

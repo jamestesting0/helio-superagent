@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import runpy
+import shutil
 import sqlite3
 from dataclasses import dataclass
 import fnmatch
@@ -27,6 +29,7 @@ ISSUES = runpy.run_path(str(Path(__file__).with_name("helio_issues.py")))
 PROOF = runpy.run_path(str(Path(__file__).with_name("helio_regression_proof.py")))
 AUTHORITY = runpy.run_path(str(Path(__file__).with_name("helio_pr_authority.py")))
 VERIFICATION = runpy.run_path(str(Path(__file__).with_name("helio_pr_verification.py")))
+VISUALS = runpy.run_path(str(Path(__file__).with_name("helio_visual_review.py")))
 RUNNER: Final = PROOF["RUNNER"]
 Counts = PROOF["Counts"]
 
@@ -64,6 +67,17 @@ def task_tree(project: Path, branch: str, explicit: Path | None) -> Path:
 
 
 def execute(args: argparse.Namespace) -> str:
+    if args.command != "submit":
+        return _execute(args)
+    with ExitStack() as held:
+        try:  # until this submit's visual comment is settled
+            held.enter_context(VISUALS["exclusive"](f"helio/autofix-{args.issue}"))
+        except VISUALS["Refused"] as error:
+            raise Refused("branch", str(error)) from None
+        return _execute(args)
+
+
+def _execute(args: argparse.Namespace) -> str:
     branch = f"helio/autofix-{args.issue}"
     gate = "disabled"
     try:
@@ -79,6 +93,10 @@ def execute(args: argparse.Namespace) -> str:
         existing = next((p["url"] for p in pulls if p["headRefName"] == branch), None)
         if (args.command == "submit" and existing and not args.report_file and not args.adopt_body
                 and VERIFICATION["phase"](store, args.issue) is None):
+            current = json.loads(run(["gh", "pr", "view", existing, "--repo", repo, "--json", "headRefOid"], project))["headRefOid"]
+            if VISUALS["pending"](branch, current):
+                raise Refused("visuals", "this head's visual review comment was never posted; "
+                                         "rerun with --report-file to resubmit and post it")
             return f"AUTOFIX_PR {existing}"
         issue = json.loads(run(["gh", "issue", "view", str(args.issue), "--repo", repo,
                                "--json", "state,labels,body,comments"], project))
@@ -137,6 +155,11 @@ def execute(args: argparse.Namespace) -> str:
         gate = "proof"
         verified = VERIFICATION["autofix_result"](project, head, tests, base=base)
         before, after = verified["regressions"][0]["before"], verified["regressions"][0]["after"]
+        gate = "visuals"
+        # An automatic fix has no result file to declare "nothing visible changed", so only rendered screens add a row.
+        visuals = VISUALS["review"](project, base, head, VERIFICATION["interpreter"](project),
+                                    VISUALS["workspace"](args.issue)) if VISUALS["touched"](project, base, head) else None
+        visual_rows = VISUALS["verification_row"](visuals, None) if visuals and visuals.screens else ()
         gate = "rate"
         count = sum(any(label["name"] == "helio-autofix" for label in p["labels"]) for p in pulls)
         if not existing and count >= int(os.environ.get("HELIO_AUTOFIX_MAX_OPEN", "3")):
@@ -156,6 +179,7 @@ def execute(args: argparse.Namespace) -> str:
             "authority": VERIFICATION["digest"](json.dumps(authority, sort_keys=True)), "authority_proof": authority, "scope": scope,
             "job": f"issue-{args.issue}", "generation": VERIFICATION["phase"](store, args.issue),
         }, verified)
+        VISUALS["hold"](branch, head)  # before the push exposes this head: readiness waits for its visual comment
         remote = run(["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}"], tree)
         if remote and remote.split()[0] != head:
             if not existing:
@@ -170,11 +194,18 @@ def execute(args: argparse.Namespace) -> str:
                 run(["gh", "label", "create", name, "--repo", repo], project)
         body = POSTS["pr_body"](args.issue, None, author, (), verified["counts"]["run"],
                                extra_checks=(("Regression before fix", f"Tests: {before['run']}; failures: {before['failures']}; errors: {before['errors']}"),
-                                             ("Regression after fix", f"Tests: {after['run']}; all passed")))
+                                             ("Regression after fix", f"Tests: {after['run']}; all passed"), *visual_rows))
         url = PUBLICATION["publish"](store, args.issue, branch, head, body, f"Fix #{args.issue}", authority,
                                      scope, existing, args.adopt_body, ("helio-autofix",),
                                      verification=verification)
-        return f"AUTOFIX_PR {url}" + (f" verification={verification}" if VERIFICATION["phase"](store, args.issue) is not None else "")
+        gate = "visuals"
+        # No main check: an automatic fix accepts main advancing during its run (its receipt names the base used).
+        posted = VISUALS["post"](url, visuals or VISUALS["Review"](), head, None,
+                                 authorize=lambda: AUTHORITY["require_unheld"](repo, args.issue))
+        if visuals:
+            shutil.rmtree(visuals.directory, ignore_errors=True)
+        return (f"AUTOFIX_PR {url}" + (f" verification={verification}" if VERIFICATION["phase"](store, args.issue) is not None else "")
+                + (f"\n{posted}" if posted else ""))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         raise Refused(gate, str(error).replace("\n", " ")) from error
 

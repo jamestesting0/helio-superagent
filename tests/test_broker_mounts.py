@@ -65,3 +65,29 @@ class BrokerMountTests(unittest.TestCase):
                         if process.poll() is None:
                             process.kill()
                         process.communicate(timeout=5)
+
+
+class SystemCommandTests(unittest.TestCase):
+    def test_every_usr_bin_command_routed_through_etc_resolves_in_the_sandbox(self):
+        """Issue 68 (2026-12-07): /etc/alternatives was not bound, so /usr/bin/awk dangled, EloBot's awk tests
+        skipped and the full-suite gate refused every lane. Uses the launcher's own constant /usr and /etc binds."""
+        tree = ast.parse((ROOT / "scripts/helio_isolated_launcher.py").read_text())
+        command = next(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == "cmd" for target in node.targets))
+        values = [element.value if isinstance(element, ast.Constant) else None for element in command.elts]
+        arity = {"--ro-bind": 2, "--symlink": 2, "--dir": 1}
+        binds = []
+        for index, value in enumerate(values):
+            arguments = values[index + 1:index + 1 + arity.get(value, 0)]
+            if value in arity and None not in arguments and arguments[-1].startswith(("/usr", "/bin", "/lib", "/etc")):
+                binds += [value, *arguments]
+        routed = [path for path in Path("/usr/bin").iterdir() if path.is_symlink() and str(path.readlink()).startswith("/etc/")]
+        if not routed:
+            self.skipTest("this host routes no /usr/bin command through /etc")
+        probe = "import os, sys; print('\\n'.join(p for p in sys.argv[1:] if not os.path.exists(p)))"
+        result = subprocess.run(["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent", *binds,
+                                 "--proc", "/proc", "--dev", "/dev", "--", "/usr/bin/python3", "-c", probe,
+                                 *map(str, routed)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), [])
+

@@ -75,7 +75,7 @@ Direct result rows name the confirmed requirement:
 ```json
 {
   "scope": [
-    {"requirement": "Readable prediction state", "status": "met", "evidence": "test_name or evidence path"}
+    {"requirement": "Readable prediction state", "status": "met", "evidence": "test_name or the named check"}
   ],
   "done_when": []
 }
@@ -91,6 +91,17 @@ Do not copy the issue body, status banner or machine metadata into the report.
 new authoring should use structured reports. Normal legacy autofix URL reuse
 retains its existing behavior; supply a report when reviewing/updating that PR.
 No new approval is needed for this mechanical input conversion.
+
+### Visual review
+
+When a change touches bot code, assets or screen fixtures, submit captures every
+screen in EloBot's `tests/_visual_*.py` on main and on the task head and renders
+the ones that differ offline, from test fixtures, in Discord's dark theme. It
+posts them before and after in one Helio-owned "Visual review" comment on the PR
+and minimizes the previous set; the Verification table gets one "Visual review"
+row. Screens hold fixture names only, never real users. Do not add another
+visual entry to `verification`, and do not paste local image paths: reviewers
+cannot open Helio's workspace.
 
 ## Routine updates and bot-owned recovery
 
