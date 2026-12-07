@@ -181,6 +181,17 @@ def combined_pr(message: dict, repo: str, bot_id: str) -> set[int] | None:
     return numbers
 
 
+# Paths production Elo Bot never loads: CI, tests, docs, root notes and development requirements.
+NOT_DEPLOYED = re.compile(r"(?:\.github|tests|docs)/.+|[^/]+\.md|requirements-dev\.txt")
+
+
+def deploys_nothing(files: list[dict]) -> bool:
+    """A commit whose every changed path (old and new name) is one Elo Bot never loads: restarting onto it changes
+    nothing that runs, so it needs no one's approval. GitHub lists at most 300 files, so a full list proves nothing."""
+    return 0 < len(files) < 300 and all(
+        NOT_DEPLOYED.fullmatch(name) for item in files for name in (item.get("filename") or "", item.get("previous_filename") or item.get("filename") or ""))
+
+
 def require_only(numbers: set[int], revision: str, repo: str, running_revision: str | None,
                  pinned: dict[int, str] | None = None, named: list[str] | None = None) -> None:
     """main is exactly these PRs' merges: the tip is one of their merge commits, each merged head matches what was
@@ -217,7 +228,8 @@ def require_only(numbers: set[int], revision: str, repo: str, running_revision: 
         if comparison.get("status") not in ("ahead", "identical") or comparison.get("merge_base_commit", {}).get("sha") != running_revision:
             raise Refused("running revision is not an ancestor of main; " + detail)
         commits = comparison["commits"]
-        extra = [commit["sha"] for commit in commits if commit["sha"] not in allowed]
+        extra = [commit["sha"] for commit in commits if commit["sha"] not in allowed
+                 and not deploys_nothing(github_json(repo, f"/commits/{commit['sha']}").get("files") or [])]
         if extra:
             raise Refused("other commits would ship: " + ", ".join(extra) + "; " + detail)
         seen += len(commits)

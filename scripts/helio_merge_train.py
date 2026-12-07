@@ -384,8 +384,17 @@ def shipped(world: World, train: dict) -> list[int]:
     running = world.running_revision()
     if not running:
         return []
-    messages = gh_json(world, "api", f"repos/{world.repo}/compare/{running}...{train['base']}", "--jq", "[.commits[].commit.message]")
-    numbers = {int(a or b) for text in messages for a, b in re.findall(r"^Merge pull request #(\d+)|\(#(\d+)\)\s*$", text.split("\n")[0])}
+    commits = gh_json(world, "api", f"repos/{world.repo}/compare/{running}...{train['base']}",
+                      "--jq", "[.commits[] | {sha, message: .commit.message}]")
+    # The release broker's own rule, so a restart the train does not ask about is one the broker accepts. Loaded here:
+    # the administration-only root bundle ships this module without the approval module.
+    deploys_nothing = runpy.run_path(str(HERE / "helio_approval.py"))["deploys_nothing"]
+    numbers = set()
+    for commit in commits:
+        found = {int(a or b) for a, b in re.findall(r"^Merge pull request #(\d+)|\(#(\d+)\)\s*$", commit["message"].split("\n")[0])}
+        if found and not deploys_nothing(gh_json(world, "api", f"repos/{world.repo}/commits/{commit['sha']}",
+                                                 "--jq", "[.files[]? | {filename, previous_filename}]")):
+            numbers |= found
     return sorted(numbers - {m["pr"] for m in train["members"]})
 
 
@@ -460,8 +469,11 @@ def approve(world: World, train: dict, message: str | None) -> list[str] | None:
         if replied is not None:  # a reply to the scoped prompt approves what that prompt names
             named |= set(replied) | approval["train_ships"](str((live.get("referenced_message") or {}).get("content", "")), world.repo)
         if train["restart"] and not set(train.get("ships") or []) <= named:
-            raise TrainError(f"this deploy also ships already-merged {joined(train['ships'])}, which the message does not name; "
-                             f"ask once with helio merge ask --train {train['id']}")
+            # Not a refusal: the sender asked to deploy, so one prompt names what else would ship and lets them proceed.
+            if train["status"] == "asked":
+                return [line("MERGE_TRAIN_ASKED", {"id": train["id"], "also_ships": train["ships"],
+                                                   "wait": "INBOUND_CONFIRM for this id, then helio merge run --train " + train["id"]})]
+            return ask(world, train["id"])
         try:
             # Already-merged PRs the deploy ships may be named beside the members; they are never merged again.
             approval["check_intent"]("merge", live, loaded["bot_id"], world.repo,

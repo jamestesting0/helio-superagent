@@ -52,6 +52,7 @@ class GitHub:
 
     def open_pr(self, number: int, path: str, text: str) -> str:
         git("checkout", "-q", "-B", f"pr{number}", "origin/main", cwd=self.work)
+        (self.work / path).parent.mkdir(parents=True, exist_ok=True)
         (self.work / path).write_text(text)
         git("add", ".", cwd=self.work)
         git("commit", "-qm", f"pr {number}", cwd=self.work)
@@ -194,7 +195,11 @@ class Case(unittest.TestCase):
                 return self.gh.sha("main")
             if "/compare/" in path:
                 base, head = path.split("/compare/")[1].split("...")
-                return json.dumps(git("log", "--format=%B%x00", f"{base}..{head}", cwd=self.gh.origin).strip("\x00\n").split("\x00\n"))
+                return json.dumps([{"sha": sha, "message": git("log", "-1", "--format=%B", sha, cwd=self.gh.origin)}
+                                   for sha in git("rev-list", f"{base}..{head}", cwd=self.gh.origin).split()])
+            if "[.files[]? | {filename, previous_filename}]" in args:
+                changed = git("diff-tree", "--no-commit-id", "-r", "--name-only", "-m", "--first-parent", path.rsplit("/", 1)[1], cwd=self.gh.origin)
+                return json.dumps([{"filename": name} for name in changed.split()])
             if "-X" in args:
                 return ""
             commit = path.rsplit("/", 1)[1]
@@ -533,6 +538,8 @@ class MergeTrainTests(Case):
         running = self.gh.sha("main")
         self.gh.open_pr(18, "a.py", "x = 1\n")
         self.gh.merge(18, self.gh.sha("refs/pull/18/head"))
+        self.gh.open_pr(19, "tests/test_a.py", "x = 2\n")  # CI and tests only: deploying it changes nothing that runs
+        self.gh.merge(19, self.gh.sha("refs/pull/19/head"))
         self.gh.open_pr(20, "b.py", "y = 1\n")
         self.world.running_revision = lambda: running
         ready = self.plan(20)
@@ -637,6 +644,16 @@ class MergeTrainTests(Case):
                 self.binds.clear(); self.lock = None
                 self.assertIsNone(TRAIN["approve"](self.world, fresh, "777"))
         self.assertEqual([pr for action, pr in intents if action == "merge"], [{27, 18}, {27}])
+        # A deploy request that leaves out #18 is a question, not a refusal: one prompt names #18 and offers to proceed.
+        live = {"content": "merge #27 and deploy", "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        fresh = {**TRAIN["load"](self.world, ready["id"]), "status": "ready"}
+        fresh.pop("approval", None)
+        TRAIN["save"](self.world, fresh)
+        self.binds.clear(); self.lock = None
+        asked = TRAIN["approve"](self.world, fresh, "779")
+        self.assertTrue(asked[-1].startswith("MERGE_TRAIN_ASKED"), asked)
+        self.assertIn("Also deploys already-merged #18.", TRAIN["load"](self.world, ready["id"])["prompt"])
+        self.assertEqual(self.binds, {})
         # A further condition after the readiness clause is never an approval, through the whole approval path.
         for content in ("if ready, please get Bob's approval, then merge #27 and #18 and deploy",
                         "merge #27 and #18 and deploy only with Bob's approval if ready",

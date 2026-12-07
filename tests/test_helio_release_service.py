@@ -52,7 +52,9 @@ class ButtonReleaseTests(unittest.TestCase):
   self.result['content']=f'✅ <@{TRUSTED}> approved merging #18 and #20 and restarting Elo Bot'
   pulls={18:{'merged':True,'merge_commit_sha':m18,'head':{'sha':h18}},20:{'merged':True,'merge_commit_sha':REV,'head':{'sha':h20}}}
   shipped=[{'sha':h18},{'sha':m18},{'sha':h20},{'sha':REV}]
+  files={'d'*40:[{'filename':'elo_bot/x.py'}]}
   def github(repo,path):
+   if path.startswith('/commits/'):return {'files':files[path.split('/')[2]]}
    if path.startswith('/pulls/') and path.endswith('/commits?per_page=100&page=1'):return [{'sha':h18 if '/18/' in path else h20}]
    if path.startswith('/pulls/'):return pulls[int(path.split('/')[2])]
    if path=='/branches/main':return {'commit':{'sha':REV}}
@@ -63,6 +65,13 @@ class ButtonReleaseTests(unittest.TestCase):
    shipped.append({'sha':'d'*40})
    with self.assertRaisesRegex(M['Refused'],'other commits would ship'):
     M['verify_confirmation'](CHANNEL,self.result_id,REV,self.config,self.fetch,running_revision=OLD)
+   # An unnamed commit that changes only what the bot never loads (CI, tests, docs) ships nothing and needs no approval.
+   files['d'*40]=[{'filename':'.github/workflows/python-tests.yml'},{'filename':'tests/integration/conftest.py'},{'filename':'README.md'}]
+   self.assertEqual(M['verify_confirmation'](CHANNEL,self.result_id,REV,self.config,self.fetch,running_revision=OLD),(TRUSTED,self.prompt_id))
+   for unsafe in ([{'filename':'assets/embeds/information.md'}],[{'filename':'tests/x.py','previous_filename':'elo_bot/x.py'}],[]):
+    files['d'*40]=unsafe
+    with self.assertRaisesRegex(M['Refused'],'other commits would ship'):
+     M['verify_confirmation'](CHANNEL,self.result_id,REV,self.config,self.fetch,running_revision=OLD)
    shipped.pop();pulls[20]['head']['sha']='4'*40
    with self.assertRaisesRegex(M['Refused'],'different head than the approved'):
     M['verify_confirmation'](CHANNEL,self.result_id,REV,self.config,self.fetch,running_revision=OLD)
@@ -128,6 +137,7 @@ class ReleaseTests(unittest.TestCase):
    '/branches/main':{'commit':{'sha':REV}},
    '/pulls/42':{'merged':True,'merge_commit_sha':REV},
    '/pulls/42/commits?per_page=100&page=1':[{'sha':'c'*40}],
+   '/commits/'+'d'*40:{'files':[{'filename':'main.py'}]},
    f'/compare/{OLD}...{REV}?per_page=100&page=1':{
     'status':'ahead','merge_base_commit':{'sha':OLD},'total_commits':2,'commits':[{'sha':'c'*40},{'sha':REV}]},
   }
