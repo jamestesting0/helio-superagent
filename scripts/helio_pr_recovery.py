@@ -284,7 +284,14 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
         return finished, ("stalled", "the merged PR's lane has not closed")  # A crash before close stays reconcilable.
     if state != "OPEN":
         return S["save"](store, S["notice"](wait, "unknown", "Canonical PR state is unknown", now)), ("stalled", "PR state is unknown")
-    expected = (wait.data["intent"] or {}).get("expected_head")
+    intent = wait.data["intent"] or {}
+    expected = intent.get("expected_head")
+    if (pull["headRefOid"] not in (wait.data["head"], expected) and intent.get("kind") == "wake"
+            and wait.data.get("expected_head") == pull["headRefOid"]):
+        # This head's round is still open: an answer or a retry replaced its wake before the worker finished (issue 68).
+        # Bind the wake to the head again; only a round that ends without handing it off counts as spent.
+        wait = S["save"](store, replace(wait, data={**wait.data, "intent": {**intent, "expected_head": pull["headRefOid"]}}))
+        expected = pull["headRefOid"]
     if pull["headRefOid"] != wait.data["head"] and pull["headRefOid"] != expected:
         moved = pull["headRefOid"]
         if "head:" + moved in (wait.data.get("reworked") or []):

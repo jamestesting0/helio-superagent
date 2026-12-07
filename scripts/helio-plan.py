@@ -1038,7 +1038,7 @@ def decide(args: argparse.Namespace, gh: GitHub, discord: DiscordReader) -> list
             wait = wake(wait)
     elif option in ("Try once more", "Try again", "Unblock and continue"):
         data = dict(wait.data)
-        key = escalation.get("observation") or data.get("pending") or ""
+        key = exhausted_observation(data, escalation)
         if kind == "repair-exhausted":
             # Exactly one more round for the observation that ran out; every other budget is unchanged.
             data["reworked"] = [item for item in data.get("reworked") or [] if "scope:" + item != key and item != key]
@@ -1165,12 +1165,20 @@ def lead_unblock(args: argparse.Namespace) -> list[str]:
     return [f"WORK_UNBLOCKED issue={args.issue} by=lead changed=true generation={wait.generation} {after}"]
 
 
+def exhausted_observation(data: dict, escalation: dict) -> str:
+    """What ran out. The moved-branch and requirements rounds escalate without recording it (issue 68: an empty key
+    released nothing, so "Try once more" asked again at once); their budgets are keyed by the head or scope."""
+    return (escalation.get("observation") or data.get("pending")
+            or ("head:" + data["expected_head"] if data.get("expected_head") else "")
+            or ("scope:" + data["rescope"] if data.get("rescope") else ""))
+
+
 def lead_retry(store: object, wait: object, escalation: dict, diagnosis: str, args: argparse.Namespace) -> list[str]:
     """The lead takes the owner's "Try once more" itself, once per exhausted observation, after diagnosing it: an
     exhausted repair is usually mechanical (issue 68 waited on the owner for a controller slip), and the owner is
     asked only if the lead's round runs out too. The owner's question is closed so it cannot be applied twice."""
     S, E = PR_RECOVERY_CLI["S"], PR_RECOVERY_CLI["C"]["E"]
-    key = escalation.get("observation") or wait.data.get("pending") or ""
+    key = exhausted_observation(wait.data, escalation)
     if wait.data.get("lead_retried") == key:
         raise Refused("the lead already retried this observation once and it ran out again; the owner decides "
                       "(helio pr phase decide)")

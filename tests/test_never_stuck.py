@@ -294,6 +294,25 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         self.assertEqual(code, 1, line)
         self.assertIn("already retried", line)
 
+    def test_a_wake_that_lost_the_moved_head_keeps_the_round_instead_of_asking_the_owner(self):
+        """Issue 68 (2026-12-07), the live record: a wake written by an answer (or a retry) before the worker finished
+        the moved-branch round had no expected head and an empty pending, so every poll asked the owner again and
+        neither the lead's nor the owner's "Try once more" released anything."""
+        self.handed_off()
+        self.custody.auto.write("value.py", "def value():\n    return 2  # owner tweak\n")
+        self.custody.auto.commit()
+        self.custody.auto.git("push", "origin", "HEAD:helio/autofix-7")
+        moved = self.custody.head = self.custody.auto.git("rev-parse", "HEAD")
+        self.custody.poll(1)
+        wait = self.wait()
+        S["save"](self.custody.store, replace(wait, generation=wait.generation + 1, data={
+            **wait.data, "pending": None, "intent": {"kind": "wake", "observation": "blocker cleared: lead answer",
+                                                      "generation": wait.generation + 1}}))
+        self.custody.poll(2)
+        wait = self.wait()
+        self.assertIsNone(wait.data.get("escalation"))
+        self.assertEqual(wait.data["intent"].get("expected_head"), moved)
+
     # S5: worker startup failures
 
     def test_three_failed_starts_ask_the_owner_and_try_again_resets_them(self):
