@@ -783,8 +783,12 @@ def join_custody(store: object, wait: object, grant: object, at: datetime.dateti
                                             "decision", f"New request {source} joined this task", now))
     wait, after = custody_tick(store, wait, now)
     stop = (wait.data.get("stop") or {}).get("kind")
+    pr = wait.data.get("pr")
+    # A lead that read this as "relaunch pending" waited 40 minutes for a deploy (issue 68); name the real route.
+    revise = (f"; this launches nothing for a task in custody. To change {pr}, record the change with helio issue update "
+              f"--issue {wait.issue} (issue-plan-workflow.md, \"Revising an existing PR\")") if pr else ""
     return [f"WORK_IN_CUSTODY issue={wait.issue} generation={wait.generation} stop={stop or 'none'} "
-            f"pr={wait.data.get('pr') or 'none'} {after} next=\"helio pr phase show --issue {wait.issue}\""]
+            f"pr={pr or 'none'} {after} next=\"helio pr phase show --issue {wait.issue}\"{revise}"]
 
 
 def custody_store() -> object:
