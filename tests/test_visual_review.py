@@ -76,6 +76,15 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(sorted(self.rendered), ["extra--after", "label--after", "label--before"])
         self.assertEqual(len(result.digest), 64)
 
+    def test_a_new_screen_importing_new_code_leaves_its_modules_other_screens_unchanged(self):
+        # Head's demo module imports a name main lacks, so it cannot import on base; label and icon did not change.
+        self.write("bot.py", "LABEL = 'Pick'\ndef reminder(): return 'soon'\n")
+        self.write("tests/_visual_demo.py", SCREENS.replace("import bot\n", "import bot\nfrom bot import reminder\n")
+                   .replace('SCREENS = {', 'SCREENS = {"reminder": lambda: screen("Reminder", "/r", reminder()), '))
+        result = self.review(self.commit())
+        self.assertEqual([(screen.key, screen.before) for screen in result.screens], [("reminder", None)])
+        self.assertEqual(self.rendered, ["reminder--after"])
+
     def test_an_image_only_change_under_local_assets_counts_as_changed(self):
         # ASSETS_URL serves main, so the payload's URL is identical; only the file in each tree differs.
         self.write("assets/icon.png", "new icon")

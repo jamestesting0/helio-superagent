@@ -164,6 +164,9 @@ def review(project: Path, base: str, head: str, python: Path, out: Path,
                 tree = root / name
                 run(["git", "worktree", "add", "--detach", str(tree), revision], project)
                 trees.append(tree)
+            # Base's own catalog first: a head screen module that imports code new on head fails to import on base,
+            # and its existing screens would otherwise all look new.
+            own = capture(python, trees[0], root / "captures/base")
             # Head's new or edited screens run against base's code, as the regression proof runs head's tests.
             for path in PROOF["changed_tests"](trees[1], base, head):
                 destination = trees[0] / path
@@ -180,16 +183,18 @@ def review(project: Path, base: str, head: str, python: Path, out: Path,
                           + "; ".join(f"{key}: {error}" for key, error in sorted(failed.items()))[:900])
         pending = root / "pending"
         pending.mkdir()
+        source = {key: "before" if "digest" in before.get(key, {}) else "base" for key in after}
+        before = {key: before.get(key, {}) if source[key] == "before" else own.get(key, {}) for key in after}
         shown: list[tuple[str, dict, bool]] = []
         for key, screen in after.items():
-            old = before.get(key, {})
+            old = before[key]
             if old.get("digest") == screen["digest"]:
                 continue
             had_before = "digest" in old
             shown.append((key, screen, had_before))
             shutil.copytree(root / "captures/after" / key, pending / f"{key}--after")
             if had_before:
-                shutil.copytree(root / "captures/before" / key, pending / f"{key}--before")
+                shutil.copytree(root / "captures" / source[key] / key, pending / f"{key}--before")
         if shown:
             (render or render_captures)(pending, out)
     screens = tuple(Screen(key, screen["title"], screen["where"],
