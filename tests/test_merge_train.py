@@ -132,7 +132,8 @@ class Case(unittest.TestCase):
         return {"ISSUE_LINK": {"require_link": lambda *a: None}, "require_passing": passing,
                 "require_no_holds": no_holds, "prompt_row": prompt_row, "api": lambda path, token: {"id": "88", "content": ""},
                 "APPROVAL": {"check_click": lambda *a, **k: (OWNER, None), "Refused": Refused},
-                "ids": lambda path: self.trusted, "BASE": self.state, "location": lambda channel, token, allowed: (True, False)}
+                "ids": lambda path: self.trusted, "BASE": self.state, "location": lambda channel, token, allowed: (True, False),
+                "Refused": Refused}
 
     def exchange(self, request: dict) -> dict:
         self.restarts.append(request)
@@ -654,6 +655,14 @@ class MergeTrainTests(Case):
         self.assertTrue(asked[-1].startswith("MERGE_TRAIN_ASKED"), asked)
         self.assertIn("Also deploys already-merged #18.", TRAIN["load"](self.world, ready["id"])["prompt"])
         self.assertEqual(self.binds, {})
+        # An approval message that can no longer approve (already acknowledged, too old) also becomes the prompt.
+        TRAIN["save"](self.world, fresh)
+        def used(message):
+            raise self.world.check["Refused"]("confirmation is not an unacknowledged inbound delivery")
+        self.world.check["load"] = used
+        asked = TRAIN["approve"](self.world, fresh, "780")
+        self.assertEqual([entry.split(" ", 1)[0] for entry in asked[::2]], ["MERGE_TRAIN_APPROVAL_UNUSABLE", "MERGE_TRAIN_ASKED"])
+        self.assertEqual(TRAIN["load"](self.world, ready["id"])["status"], "asked")
         # A further condition after the readiness clause is never an approval, through the whole approval path.
         for content in ("if ready, please get Bob's approval, then merge #27 and #18 and deploy",
                         "merge #27 and #18 and deploy only with Bob's approval if ready",

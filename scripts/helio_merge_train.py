@@ -460,9 +460,15 @@ def approve(world: World, train: dict, message: str | None) -> list[str] | None:
     check, approval = world.check, world.check["APPROVAL"]
     numbers = {m["pr"] for m in train["members"]}
     if message:
-        loaded = check["load"](message)
-        live = loaded["live"]
-        approver = check["verify_source"](loaded["payload"], live, loaded["owner"], loaded["trusted"], loaded["channel_ok"])
+        try:
+            loaded = check["load"](message)
+            live = loaded["live"]
+            approver = check["verify_source"](loaded["payload"], live, loaded["owner"], loaded["trusted"], loaded["channel_ok"])
+        except check["Refused"] as error:
+            # The message cannot approve (already used, too old, not an approver's): the train prompt asks instead.
+            if train["status"] != "ready":
+                raise TrainError(str(error)) from None
+            return [line("MERGE_TRAIN_APPROVAL_UNUSABLE", {"id": train["id"], "reason": str(error)}), *ask(world, train["id"])]
         named = set(approval["pr_numbers"](str(live.get("content", "")), world.repo))
         spelled = set(named)  # what the message itself names, as opposed to what the replied-to prompt lists
         replied = approval["train_reference"](live, world.repo, loaded["bot_id"])
