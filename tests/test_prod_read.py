@@ -25,6 +25,7 @@ CONFIG = runpy.run_path(str(ROOT / 'scripts/helio_config.py'))
 CURRENT_CGROUP = Path('/proc/self/cgroup').read_text().strip().split(':', 2)[2]
 OWNER, TRUSTED, STAFF = '111111111111111111', '222222222222222222', '333333333333333333'
 CHAT, THREAD, NORMAL, MESSAGE = '500000000000000001', '500000000000000002', '500000000000000003', '600000000000000001'
+OWNER_DM, TRUSTED_DM = '500000000000000004', '500000000000000005'
 SETTINGS = {'token': 't', 'owner': OWNER, 'trusted': [TRUSTED], 'channels': [CHAT]}
 ANCHOR = {'channel': CHAT, 'message': MESSAGE}
 # MongoDB's built-in read role exactly as Atlas reported it for `read@elo_bot` on 2026-12-07.
@@ -95,7 +96,9 @@ class Discord:
     def __init__(self, found, channels=None):
         self.found, self.reads = found, 0
         self.channels = channels or {CHAT: {'id': CHAT, 'type': 0}, NORMAL: {'id': NORMAL, 'type': 0},
-                                     THREAD: {'id': THREAD, 'type': 11, 'parent_id': CHAT}}
+                                     THREAD: {'id': THREAD, 'type': 11, 'parent_id': CHAT},
+                                     OWNER_DM: {'id': OWNER_DM, 'type': 1, 'recipients': [{'id': OWNER}]},
+                                     TRUSTED_DM: {'id': TRUSTED_DM, 'type': 1, 'recipients': [{'id': TRUSTED}]}}
 
     def __call__(self, path, token):
         if '/messages/' in path:
@@ -143,12 +146,15 @@ class AnchorTests(unittest.TestCase):
         self.assertEqual(self.verify(message()), TRUSTED)
         self.assertEqual(self.verify(message(author=OWNER)), OWNER)
         self.assertEqual(self.verify(message(channel=THREAD)), TRUSTED)
+        self.assertEqual(self.verify(message(author=OWNER, channel=OWNER_DM)), OWNER)
 
     def test_every_other_conversation_is_refused_with_its_reason(self):
         cases = {
             'staff who is not a trusted user': (message(author=STAFF), 'not from the owner or a trusted user'),
             'a webhook posting as a trusted user': (message(webhook_id='1'), 'not from the owner'),
             'a normal chat': (message(channel=NORMAL), 'not in the trusted chat'),
+            "a trusted user's own DM": (message(channel=TRUSTED_DM), 'not in the trusted chat'),
+            "a trusted user's message in the owner's DM": (message(channel=OWNER_DM), 'not in the trusted chat'),
             'more than a day old': (message(hours_ago=25), 'more than a day old'),
         }
         for name, (found, reason) in cases.items():
@@ -157,9 +163,13 @@ class AnchorTests(unittest.TestCase):
         other_thread = {NORMAL: {'id': NORMAL, 'type': 11, 'parent_id': NORMAL}}
         # A channel's parent is its category: only a thread's parent is the trusted chat itself.
         channel_in_category = {NORMAL: {'id': NORMAL, 'type': 0, 'parent_id': CHAT}}
-        for channels in (other_thread, channel_in_category):
+        group_dm = {NORMAL: {'id': NORMAL, 'type': 3, 'recipients': [{'id': OWNER}, {'id': STAFF}]},
+                    OWNER_DM: {'id': OWNER_DM, 'type': 1, 'recipients': [{'id': OWNER}, {'id': STAFF}]}}
+        for channels in (other_thread, channel_in_category, group_dm):
             with self.subTest(channels), self.assertRaisesRegex(M['Refused'], 'not in the trusted chat'):
-                self.verify(message(channel=NORMAL), channels=channels)
+                self.verify(message(author=OWNER, channel=NORMAL), channels=channels)
+        with self.assertRaisesRegex(M['Refused'], 'not in the trusted chat'):
+            self.verify(message(author=OWNER, channel=OWNER_DM), channels=group_dm)
         with self.assertRaisesRegex(M['Refused'], 'not found'):
             self.verify(message(), anchor={'channel': NORMAL, 'message': MESSAGE})
 
@@ -399,6 +409,7 @@ class ClientTests(unittest.TestCase):
     def test_for_takes_a_message_link_or_channel_and_message(self):
         self.assertEqual(CLIENT['anchor'](f'https://discord.com/channels/1033924790513311756/{CHAT}/{MESSAGE}'), ANCHOR)
         self.assertEqual(CLIENT['anchor'](f'{CHAT}/{MESSAGE}'), ANCHOR)
+        self.assertEqual(CLIENT['anchor'](f'https://discord.com/channels/@me/{CHAT}/{MESSAGE}'), ANCHOR)
         with self.assertRaises(Exception):
             CLIENT['anchor'](MESSAGE)
 

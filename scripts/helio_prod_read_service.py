@@ -105,11 +105,14 @@ def check_anchor(anchor: dict, config: dict, fetch=get_json) -> tuple[str, datet
     if author.get('bot') or message.get('webhook_id') or str(author.get('id')) not in {config['owner'], *config['trusted']}:
         raise Refused('the conversation message is not from the owner or a trusted user')
     channel = fetch(f"/channels/{anchor['channel']}", token)
-    # A listed text, announcement or thread channel, or a thread whose parent is listed; never a DM or category.
+    # A listed text, announcement or thread channel, or a thread whose parent is listed; never a category.
     listed = anchor['channel'] in config['channels'] and channel.get('type') in (0, 5, 10, 11, 12)
     threaded = channel.get('type') in (10, 11, 12) and str(channel.get('parent_id')) in config['channels']
-    if not (listed or threaded):
-        raise Refused('the conversation is not in the trusted chat')
+    # The owner's own DM with Helio, for the owner's messages only: a trusted user's DM does not qualify.
+    owner_dm = (channel.get('type') == 1 and str(author.get('id')) == config['owner']
+                and [str(user.get('id')) for user in channel.get('recipients') or []] == [config['owner']])
+    if not (listed or threaded or owner_dm):
+        raise Refused('the conversation is not in the trusted chat or the owner\'s DM')
     return str(author['id']), datetime.datetime.fromisoformat(str(message.get('timestamp')))
 
 

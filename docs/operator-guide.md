@@ -14,7 +14,7 @@ Helio installs in one of two profiles. Most of this guide applies to both; diffe
 | EloBot checkout | Your WSL clone and shared venv | An isolated copy of your WSL checkout, not synced automatically |
 | Oracle restart | Direct `ssh elo-bot` with verified non-interactive sudo for `systemctl restart elobot` | Only through the `helio release` broker; the agent has no Oracle SSH key |
 | Beta maintenance | Mutation path not enabled; no new beta process or beta data writes until the prerequisites are verified | Protected `helio beta` service enabled for single-record edits |
-| Production data | Not available | `helio prod`, read-only, for conversations the owner or a trusted user holds in the trusted chat (optional; setup.md 8g) |
+| Production data | Not available | `helio prod`, read-only, for conversations the owner or a trusted user holds in the trusted chat, or the owner in their DM (optional; setup.md 8g) |
 | Starting beta | `"$HELIO_PROJECT/.venv/bin/python" -u beta.py` | `helio beta run --check`, then `helio beta run` |
 
 ## Who can do what

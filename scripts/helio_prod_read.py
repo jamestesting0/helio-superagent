@@ -33,7 +33,7 @@ class ReadError(Exception):
 
 
 def anchor(text: str) -> dict:
-    found = re.fullmatch(r'(?:https://(?:\w+\.)?discord(?:app)?\.com/channels/\d+/)?(\d{5,30})/(\d{5,30})/?', text.strip())
+    found = re.fullmatch(r'(?:https://(?:\w+\.)?discord(?:app)?\.com/channels/(?:\d+|@me)/)?(\d{5,30})/(\d{5,30})/?', text.strip())
     if not found:
         raise argparse.ArgumentTypeError('expected a Discord message link or CHANNEL/MESSAGE')
     return {'channel': found.group(1), 'message': found.group(2)}

@@ -340,7 +340,7 @@ Day-to-day operation and updates: [workflow.md](workflow.md).
 ### 8g. Production read access (optional)
 
 Lets Helio and its lanes read live `elo_bot` data, never write it, for conversations the owner or a trusted
-user holds in the trusted chat or its threads ([prod-read.md](../agent/runbooks/prod-read.md)).
+user holds in the trusted chat or its threads, or the owner in their DM ([prod-read.md](../agent/runbooks/prod-read.md)).
 
 1. In MongoDB Atlas, open the project that holds Elo Bot's production cluster. In the sidebar under **Security**,
    click **Database & Network Access**, then **Database Users** → **Add New Database User**.
