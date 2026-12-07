@@ -1,5 +1,6 @@
 import hermetic  # noqa: F401  # must precede anything that reads HOME or PATH
 import datetime
+import io
 import json
 import multiprocessing
 import os
@@ -8,8 +9,10 @@ import runpy
 import socket
 import struct
 import tempfile
+import threading
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,9 +22,10 @@ CLIENT = runpy.run_path(str(ROOT / 'scripts/helio_prod_read.py'))
 POLICY = runpy.run_path(str(ROOT / 'scripts/helio_owner_policy.py'))
 CONFIG = runpy.run_path(str(ROOT / 'scripts/helio_config.py'))
 CURRENT_CGROUP = Path('/proc/self/cgroup').read_text().strip().split(':', 2)[2]
-OWNER, TRUSTED, STAFF, BOT = '111111111111111111', '222222222222222222', '333333333333333333', '444444444444444444'
+OWNER, TRUSTED, STAFF = '111111111111111111', '222222222222222222', '333333333333333333'
 CHAT, THREAD, NORMAL, MESSAGE = '500000000000000001', '500000000000000002', '500000000000000003', '600000000000000001'
 SETTINGS = {'token': 't', 'owner': OWNER, 'trusted': [TRUSTED], 'channels': [CHAT]}
+ANCHOR = {'channel': CHAT, 'message': MESSAGE}
 # MongoDB's built-in read role as Atlas reports it for `read@elo_bot`.
 READ = [{'resource': {'db': 'elo_bot', 'collection': ''}, 'actions': ['changeStream', 'collStats', 'dbHash', 'dbStats', 'find',
                                                                        'killCursors', 'listCollections', 'listIndexes', 'listSearchIndexes']},
@@ -33,8 +37,8 @@ def auth(privileges):
 
 
 class Collection:
-    def __init__(self, documents):
-        self.documents, self.calls = documents, []
+    def __init__(self, documents, delay=0.0):
+        self.documents, self.delay, self.calls = documents, delay, []
 
     def find(self, query, projection=None, **options):
         self.calls.append(('find', query, projection, options))
@@ -42,6 +46,9 @@ class Collection:
 
     def aggregate(self, pipeline, **options):
         self.calls.append(('aggregate', pipeline, options))
+        time.sleep(self.delay)
+        if '$sample' in pipeline[0]:
+            return iter(self.documents[:pipeline[0]['$sample']['size']])
         return iter(self.documents[:pipeline[-1]['$limit']])
 
     def count_documents(self, query, **options):
@@ -51,14 +58,18 @@ class Collection:
     def estimated_document_count(self):
         return len(self.documents)
 
+    def list_indexes(self):
+        return iter([{'key': {'_id': 1}}, {'key': {'time': -1}}])
+
 
 class Database:
-    def __init__(self, privileges=READ, documents=None):
-        self.privileges = privileges
-        self.collections = {'matches': Collection(documents or [{'_id': i, 'time': i} for i in range(3)]),
+    def __init__(self, privileges=READ, documents=None, delay=0.0):
+        self.privileges, self.commands = privileges, 0
+        self.collections = {'matches': Collection(documents or [{'_id': i, 'time': i} for i in range(3)], delay),
                             'override_codes': Collection([{'code': 'secret'}])}
 
     def command(self, _):
+        self.commands += 1
         return {'authInfo': auth(self.privileges)}
 
     def list_collection_names(self):
@@ -73,10 +84,19 @@ def message(author=TRUSTED, channel=CHAT, hours_ago=1, **extra):
     return {'id': MESSAGE, 'channel_id': channel, 'author': {'id': author}, 'timestamp': sent.isoformat(), **extra}
 
 
-def discord(found, channels=None):
-    channels = channels or {CHAT: {'id': CHAT, 'type': 0}, NORMAL: {'id': NORMAL, 'type': 0},
-                            THREAD: {'id': THREAD, 'type': 11, 'parent_id': CHAT}}
-    return lambda path, token: found if '/messages/' in path else channels[path.rsplit('/', 1)[1]]
+class Discord:
+    """Discord's message and channel endpoints, counting message reads."""
+
+    def __init__(self, found, channels=None):
+        self.found, self.reads = found, 0
+        self.channels = channels or {CHAT: {'id': CHAT, 'type': 0}, NORMAL: {'id': NORMAL, 'type': 0},
+                                     THREAD: {'id': THREAD, 'type': 11, 'parent_id': CHAT}}
+
+    def __call__(self, path, token):
+        if '/messages/' in path:
+            self.reads += 1
+            return self.found
+        return self.channels[path.rsplit('/', 1)[1]]
 
 
 class PrivilegeTests(unittest.TestCase):
@@ -94,16 +114,30 @@ class PrivilegeTests(unittest.TestCase):
                 self.assertFalse(M['read_only'](auth(privileges)))
         self.assertFalse(M['read_only']({'authenticatedUserPrivileges': READ}))  # no authenticated identity
 
+    def test_a_credential_that_gained_write_access_stops_reads_within_the_recheck_window(self):
+        now = [0.0]
+        database = Database()
+        reader = M['Reader'](database, Discord(message()), clock=lambda: now[0])
+        request = {'for': ANCHOR, 'action': 'count', 'collection': 'matches'}
+        reader.handle(request, SETTINGS)
+        reader.handle(request, SETTINGS)
+        self.assertEqual(database.commands, 1)  # checked once, not on every read
+        database.privileges = [{'resource': {'db': 'elo_bot', 'collection': ''}, 'actions': ['find', 'insert']}]
+        now[0] = M['PRIVILEGE_RECHECK_S'] + 1
+        with self.assertRaisesRegex(M['Refused'], 'not read-only'):
+            reader.handle(request, SETTINGS)
+        self.assertEqual(len(database['matches'].calls), 2)
+
 
 class AnchorTests(unittest.TestCase):
-    def check(self, found, anchor=None, **kwargs):
-        return M['check_anchor'](anchor or {'channel': found.get('channel_id', CHAT), 'message': MESSAGE}, SETTINGS,
-                                 discord(found, **kwargs))
+    def verify(self, found, anchor=None, **kwargs):
+        reader = M['Reader'](Database(), Discord(found, **kwargs))
+        return reader.verify(anchor or {'channel': found['channel_id'], 'message': MESSAGE}, SETTINGS)
 
     def test_the_owner_or_a_trusted_user_in_the_trusted_chat_or_its_thread_qualifies(self):
-        self.assertEqual(self.check(message()), TRUSTED)
-        self.assertEqual(self.check(message(author=OWNER)), OWNER)
-        self.assertEqual(self.check(message(channel=THREAD)), TRUSTED)
+        self.assertEqual(self.verify(message()), TRUSTED)
+        self.assertEqual(self.verify(message(author=OWNER)), OWNER)
+        self.assertEqual(self.verify(message(channel=THREAD)), TRUSTED)
 
     def test_every_other_conversation_is_refused_with_its_reason(self):
         cases = {
@@ -114,14 +148,36 @@ class AnchorTests(unittest.TestCase):
         }
         for name, (found, reason) in cases.items():
             with self.subTest(name), self.assertRaisesRegex(M['Refused'], reason):
-                self.check(found)
-        # A DM's or another channel's thread does not inherit the trusted chat.
+                self.verify(found)
         other_thread = {NORMAL: {'id': NORMAL, 'type': 11, 'parent_id': NORMAL}}
         with self.assertRaisesRegex(M['Refused'], 'not in the trusted chat'):
-            self.check(message(channel=NORMAL), channels=other_thread)
-        # The message must be the one named, in the channel named.
+            self.verify(message(channel=NORMAL), channels=other_thread)
         with self.assertRaisesRegex(M['Refused'], 'not found'):
-            self.check(message(), anchor={'channel': NORMAL, 'message': MESSAGE})
+            self.verify(message(), anchor={'channel': NORMAL, 'message': MESSAGE})
+
+    def test_a_verified_message_is_not_refetched_for_every_read_but_trust_changes_apply_at_once(self):
+        now = [0.0]
+        discord = Discord(message())
+        reader = M['Reader'](Database(), discord, clock=lambda: now[0])
+        for _ in range(50):
+            reader.verify(ANCHOR, SETTINGS)
+        self.assertEqual(discord.reads, 1)
+        now[0] = M['ANCHOR_RECHECK_S'] + 1
+        reader.verify(ANCHOR, SETTINGS)
+        self.assertEqual(discord.reads, 2)
+        with self.assertRaisesRegex(M['Refused'], 'not from the owner or a trusted user'):
+            reader.verify(ANCHOR, {**SETTINGS, 'trusted': []})
+
+    def test_a_message_allows_six_hundred_reads_an_hour(self):
+        now = [0.0]
+        reader = M['Reader'](Database(), Discord(message()), clock=lambda: now[0])
+        for _ in range(M['PER_ANCHOR_HOUR']):
+            reader.take('a')
+        reader.take('b')
+        with self.assertRaises(M['Refused']):
+            reader.take('a')
+        now[0] = 3601
+        reader.take('a')
 
 
 class QueryTests(unittest.TestCase):
@@ -131,12 +187,25 @@ class QueryTests(unittest.TestCase):
                                           'sort': {'time': -1}, 'limit': 2})
         self.assertEqual(found, {'documents': [{'_id': 0}, {'_id': 1}], 'truncated': True})
         call = database['matches'].calls[-1]
-        self.assertEqual((call[3]['sort'], call[3]['max_time_ms']), ([('time', -1)], M['QUERY_MS']))
-        aggregated = M['run_query'](database, {'action': 'aggregate', 'collection': 'matches', 'pipeline': [{'$match': {}}]})
+        self.assertEqual((call[3]['sort'], call[3]['max_time_ms']), ([('time', -1)], 30000))
+        aggregated = M['run_query'](database, {'action': 'aggregate', 'collection': 'matches',
+                                               'pipeline': [{'$match': {}}], 'timeout': 120})
         self.assertEqual((len(aggregated['documents']), aggregated['truncated']), (M['MAX_DOCUMENTS'], True))
+        self.assertEqual(database['matches'].calls[-1][2]['maxTimeMS'], 120000)
         self.assertEqual(M['run_query'](database, {'action': 'count', 'collection': 'matches'}), {'count': 250})
-        listed = M['run_query'](database, {'action': 'collections'})['collections']
-        self.assertEqual(listed, {'matches': 250})
+        self.assertEqual(M['run_query'](database, {'action': 'collections'})['collections'], {'matches': 250})
+
+    def test_describe_shows_indexes_and_the_stored_field_shapes(self):
+        documents = [{'_id': 1, 'time': 1796000000, 'players': {'a': {'stars': 3}}, 'tags': ['x']},
+                     {'_id': 2, 'time': 1796000001.5, 'players': {}, 'note': None}]
+        described = M['run_query'](Database(documents=documents), {'action': 'describe', 'collection': 'matches'})
+        self.assertEqual((described['count'], described['sampled']), (2, 2))
+        self.assertEqual(described['indexes'], [{'_id': 1}, {'time': -1}])
+        fields = described['fields']
+        self.assertEqual(fields['time'], {'types': {'int': 1, 'double': 1}, 'present': 1.0})
+        self.assertEqual(fields['players.a.stars'], {'types': {'int': 1}, 'present': 0.5})
+        self.assertEqual((fields['tags']['types'], fields['tags[]']['types']), ({'array': 1}, {'string': 1}))
+        self.assertEqual(fields['note']['types'], {'null': 1})
 
     def test_dates_and_object_ids_round_trip(self):
         from bson import ObjectId
@@ -150,83 +219,102 @@ class QueryTests(unittest.TestCase):
         database = Database()
         refused = [
             {'action': 'find', 'collection': 'override_codes'},
+            {'action': 'describe', 'collection': 'override_codes'},
+            {'action': 'export', 'collection': 'override_codes'},
             {'action': 'aggregate', 'collection': 'matches', 'pipeline': [{'$lookup': {'from': 'override_codes', 'as': 'x',
                                                                                      'localField': 'a', 'foreignField': 'b'}}]},
             {'action': 'aggregate', 'collection': 'matches', 'pipeline': [{'$unionWith': 'override_codes'}]},
             {'action': 'aggregate', 'collection': 'matches', 'pipeline': [{'$match': {}}, {'$out': 'copy'}]},
-            {'action': 'aggregate', 'collection': 'matches', 'pipeline': [{'$merge': {'into': 'matches'}}]},
+            {'action': 'export', 'collection': 'matches', 'pipeline': [{'$merge': {'into': 'matches'}}]},
             {'action': 'find', 'collection': 'matches', 'filter': {'$where': 'this.a == 1'}},
             {'action': 'count', 'collection': 'matches', 'filter': {'$expr': {'$function': {'body': 'x', 'args': [], 'lang': 'js'}}}},
             {'action': 'find', 'collection': 'system.users'},
             {'action': 'find', 'collection': 'matches', 'limit': 201},
+            {'action': 'find', 'collection': 'matches', 'timeout': 121},
+            {'action': 'export', 'collection': 'matches', 'limit': 100_001},
             {'action': 'drop', 'collection': 'matches'},
         ]
         for request in refused:
             with self.subTest(request), self.assertRaises(M['Refused']):
-                M['run_query'](database, request)
+                result = M['run_query'](database, request)
+                next(result, None)  # an export only touches MongoDB once consumed
         self.assertEqual(sum(len(c.calls) for c in database.collections.values()), 0)
 
-    def test_a_credential_that_gained_write_access_stops_reads(self):
-        writer = Database(privileges=[{'resource': {'db': 'elo_bot', 'collection': ''}, 'actions': ['find', 'insert']}])
-        request = {'for': {'channel': CHAT, 'message': MESSAGE}, 'action': 'count', 'collection': 'matches'}
-        with self.assertRaisesRegex(M['Refused'], 'not read-only'):
-            M['handle'](request, writer, SETTINGS, M['Limiter'](), discord(message()))
-        self.assertEqual(writer['matches'].calls, [])
 
-    def test_a_conversation_message_allows_sixty_reads_an_hour(self):
-        now = [0.0]
-        limiter = M['Limiter'](clock=lambda: now[0])
-        for _ in range(M['PER_ANCHOR_HOUR']):
-            limiter.take('a')
-        limiter.take('b')
-        with self.assertRaises(M['Refused']):
-            limiter.take('a')
-        now[0] = 3601
-        limiter.take('a')
+def serve(test, database, discord):
+    temp = tempfile.TemporaryDirectory()
+    test.addCleanup(temp.cleanup)
+    root = Path(temp.name)
+    sock, log = root / 'read.sock', root / 'reads.jsonl'
+    with patch.dict(M['serve'].__globals__, {'load_config': lambda path: SETTINGS}):
+        process = multiprocessing.get_context('fork').Process(
+            target=M['serve'], args=(sock, os.getuid(), os.getgid(), root / 'auth.json', database, log, CURRENT_CGROUP, discord))
+        process.start()
+
+    def stop():
+        process.terminate()
+        process.join(3)
+    test.addCleanup(stop)
+    for _ in range(300):
+        if sock.exists():
+            break
+        time.sleep(.01)
+    return root, sock, log
 
 
-def send(path, payload):
-    raw = json.dumps(payload).encode()
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(5)
-        client.connect(str(path))
-        client.sendall(struct.pack('!I', len(raw)) + raw)
-        size = struct.unpack('!I', client.recv(4))[0]
-        data = b''
-        while len(data) < size:
-            data += client.recv(size - len(data))
-        return json.loads(data)
+def ask(sock, request):
+    return list(CLIENT['frames'](request, str(sock)))
 
 
 class SocketTests(unittest.TestCase):
     def test_reads_and_refusals_are_answered_and_logged_for_the_owner(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            sock, log = root / 'read.sock', root / 'reads.jsonl'
-            scope = M['serve'].__globals__
-            with patch.dict(scope, {'load_config': lambda path: SETTINGS}):
-                process = multiprocessing.get_context('fork').Process(
-                    target=M['serve'], args=(sock, os.getuid(), os.getgid(), root / 'auth.json', Database(), log,
-                                             CURRENT_CGROUP, discord(message())))
-                process.start()
-            try:
-                for _ in range(200):
-                    if sock.exists():
-                        break
-                    time.sleep(.01)
-                self.assertEqual(send(sock, {'action': 'health'}), {'ok': True, 'result': {'status': 'ready', 'database': 'elo_bot'}})
-                anchor = {'channel': CHAT, 'message': MESSAGE}
-                ok = send(sock, {'for': anchor, 'action': 'count', 'collection': 'matches'})
-                self.assertEqual(ok, {'ok': True, 'result': {'count': 3}})
-                refused = send(sock, {'for': anchor, 'action': 'find', 'collection': 'override_codes'})
-                self.assertFalse(refused['ok'])
-                self.assertIn('override codes', refused['error'])
-            finally:
-                process.terminate()
-                process.join(3)
-            entries = [json.loads(line) for line in log.read_text().splitlines()]
-            self.assertEqual([(e['request']['collection'], e.get('author'), 'refused' in e) for e in entries],
-                             [('matches', TRUSTED, False), ('override_codes', None, True)])
+        _, sock, log = serve(self, Database(), Discord(message()))
+        self.assertEqual(ask(sock, {'action': 'health'}), [{'ok': True, 'result': {'status': 'ready', 'database': 'elo_bot'}}])
+        self.assertEqual(ask(sock, {'for': ANCHOR, 'action': 'count', 'collection': 'matches'}),
+                         [{'ok': True, 'result': {'count': 3}}])
+        refused = ask(sock, {'for': ANCHOR, 'action': 'find', 'collection': 'override_codes'})[-1]
+        self.assertIn('override codes', refused['error'])
+        time.sleep(.1)
+        entries = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([(e['request']['collection'], e.get('author'), 'refused' in e) for e in entries],
+                         [('matches', TRUSTED, False), ('override_codes', None, True)])
+
+    def test_a_long_analysis_does_not_hold_up_a_quick_lookup(self):
+        _, sock, _ = serve(self, Database(delay=1.5), Discord(message()))
+        slow = threading.Thread(target=ask, args=(sock, {'for': ANCHOR, 'action': 'aggregate', 'collection': 'matches',
+                                                         'pipeline': [{'$match': {}}]}))
+        slow.start()
+        time.sleep(.2)
+        started = time.monotonic()
+        self.assertEqual(ask(sock, {'for': ANCHOR, 'action': 'count', 'collection': 'matches'})[-1]['result'], {'count': 3})
+        self.assertLess(time.monotonic() - started, 1.0)
+        slow.join(5)
+
+    def test_an_export_streams_to_a_private_file_and_says_when_it_stopped_at_the_limit(self):
+        root, sock, log = serve(self, Database(documents=[{'_id': i, 'v': 'x' * 20} for i in range(1200)]), Discord(message()))
+        scope = CLIENT['export'].__globals__
+        with patch.dict(scope, {'SOCKET': str(sock), 'DATA': root / 'data'}), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(CLIENT['main'](['export', '--for', f'{CHAT}/{MESSAGE}', '--collection', 'matches', '--limit', '1100']), 0)
+        path = Path(out.getvalue().split(' to ', 1)[1].split(' (')[0].strip())
+        lines = path.read_text().splitlines()
+        self.assertEqual((len(lines), json.loads(lines[-1])), (1100, {'_id': 1099, 'v': 'x' * 20}))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertIn('stopped at the limit', out.getvalue())
+
+    def test_an_export_that_fails_midway_leaves_no_file_that_looks_complete(self):
+        from pymongo.errors import OperationFailure
+
+        def failing(*args, **kwargs):
+            yield from ({'_id': i} for i in range(600))
+            raise OperationFailure('operation exceeded time limit', 50, {'errmsg': 'operation exceeded time limit'})
+        database = Database()
+        database['matches'].find = failing
+        root, sock, _ = serve(self, database, Discord(message()))
+        with patch.dict(CLIENT['export'].__globals__, {'SOCKET': str(sock), 'DATA': root / 'data'}), \
+                redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO) as error:
+            self.assertEqual(CLIENT['main'](['export', '--for', f'{CHAT}/{MESSAGE}', '--collection', 'matches']), 1)
+        self.assertIn('exceeded time limit', error.getvalue())
+        self.assertEqual(list((root / 'data').iterdir()), [])
 
     def test_another_account_or_a_process_outside_the_isolated_runtime_is_refused(self):
         self.assertFalse(M['peer_allowed'](os.getpid(), os.getuid(), os.getuid() + 1, CURRENT_CGROUP))
@@ -236,11 +324,22 @@ class SocketTests(unittest.TestCase):
 
 class ClientTests(unittest.TestCase):
     def test_for_takes_a_message_link_or_channel_and_message(self):
-        expected = {'channel': CHAT, 'message': MESSAGE}
-        self.assertEqual(CLIENT['anchor'](f'https://discord.com/channels/1033924790513311756/{CHAT}/{MESSAGE}'), expected)
-        self.assertEqual(CLIENT['anchor'](f'{CHAT}/{MESSAGE}'), expected)
+        self.assertEqual(CLIENT['anchor'](f'https://discord.com/channels/1033924790513311756/{CHAT}/{MESSAGE}'), ANCHOR)
+        self.assertEqual(CLIENT['anchor'](f'{CHAT}/{MESSAGE}'), ANCHOR)
         with self.assertRaises(Exception):
             CLIENT['anchor'](MESSAGE)
+
+    def test_a_long_result_is_saved_to_a_file_and_only_its_start_printed(self):
+        documents = [{'_id': i, 'note': 'y' * 300} for i in range(200)]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(CLIENT['show'].__globals__, {'DATA': Path(temp)}):
+            with redirect_stdout(io.StringIO()) as out:
+                CLIENT['show']({'documents': documents, 'truncated': True}, 'matches')
+            printed = out.getvalue().splitlines()
+            saved = next(Path(temp).iterdir())
+            self.assertEqual(len(saved.read_text().splitlines()), 200)
+        self.assertEqual(len(printed), CLIENT['PREVIEW'] + 2)
+        self.assertTrue(printed[-2].startswith('PROD_READ_SAVED 200 documents'))
+        self.assertTrue(printed[-1].startswith('PROD_READ_TRUNCATED'))
 
 
 class InstallTests(unittest.TestCase):
