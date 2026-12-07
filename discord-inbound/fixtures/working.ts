@@ -42,7 +42,7 @@ export function fakeRest(messages: Record<string, string | null>, failOnce: Read
   const rest: Rest = (async (path: string, init?: { method?: string }) => {
     const method = init?.method ?? "GET";
     calls.push(`${method} ${path}`);
-    const after = /^\/channels\/\d+\/messages\?after=(\d+)&limit=50$/.exec(path)?.[1];
+    const after = /^\/channels\/\d+\/messages\?after=(\d+)&limit=100$/.exec(path)?.[1];
     if (after && method === "GET") return JSON.parse(JSON.stringify(channel.filter((message) => BigInt(message.id) > BigInt(after))));
     const read = /^\/channels\/\d+\/messages\/(\d+)$/.exec(path)?.[1];
     if (read && method === "GET") {

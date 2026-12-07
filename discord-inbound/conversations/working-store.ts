@@ -16,6 +16,8 @@ export interface Working {
   readonly warned: number;
   readonly guards: number;
   readonly first_guard_at: number | null;
+  /** The newest channel message ID shown to Helio after this message, when it was claimed. */
+  readonly reviewed_through: string | null;
 }
 
 /** Claim and intake-window persistence shared by the conversation database's writers. */
@@ -43,6 +45,7 @@ export class WorkingStore {
     const row: Working = {
       message_id: messageId, channel_id: channel, user_id: user, started_at: snowflakeTime(messageId),
       closed_at: null, claimed_at: null, intake_at: null, reacted: 0, warned: 0, guards: 0, first_guard_at: null,
+      reviewed_through: null,
     };
     this.db.query("INSERT OR IGNORE INTO working (message_id,channel_id,user_id,started_at) VALUES (?,?,?,?)")
       .run(messageId, channel, user, row.started_at);
@@ -71,6 +74,15 @@ export class WorkingStore {
         AND ?4 <= min(coalesce(closed_at,?4),coalesce(intake_at,claimed_at)+?5)
       ORDER BY coalesce(intake_at,claimed_at) DESC LIMIT 1`)
       .get(channel, user, messageId, sent, WORKING_WINDOW_MS)?.message_id;
+  }
+
+  /** Only moves forward: a later, shorter read never hides messages an earlier one already showed. */
+  markReviewed(channel: string, user: string, messageId: string, through: string): void {
+    this.db.transaction(() => {
+      const row = this.ensureWorking(channel, user, messageId);
+      if (row.reviewed_through !== null && BigInt(row.reviewed_through) >= BigInt(through)) return;
+      this.db.query("UPDATE working SET reviewed_through=? WHERE message_id=?").run(through, messageId);
+    }).immediate();
   }
 
   setReacted(messageId: string, reacted: boolean): void {

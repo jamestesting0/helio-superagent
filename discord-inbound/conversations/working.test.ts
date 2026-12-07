@@ -7,7 +7,7 @@ import { Conversations } from "./conversations.ts";
 import { Delivery } from "../delivery/delivery.ts";
 import { describeMessage } from "../messages/reply-context.ts";
 import { guardedReply } from "./reply-guard.ts";
-import type { Rest } from "../discord/rest.ts";
+import { DiscordRestError, type Rest } from "../discord/rest.ts";
 import { normal, T0, MIN, idAt, eyesPath, withStores, stage, fakeRest, reply, said } from "../fixtures/working.ts";
 
 test("a deleted original with no follow-up table keeps the plain skip", async () => {
@@ -105,6 +105,57 @@ test("what others said in the channel since the request holds the reply until it
 
     const sent = reply(delivery, store, rest, request, T0 + MIN + 10_000, { covers: [addition], seen: [objection, pointer] });
     expect(await sent.result).toEqual({ code: 0, lines: ["SENT 900", `REPLY_COVERED ${addition}`] });
+  });
+});
+
+test("after the claim showed the channel, only what was said later holds the reply", async () => {
+  await withStores(async (delivery, store) => {
+    const request = idAt(T0), shown = idAt(T0 + 5000), later = idAt(T0 + 40_000);
+    stage(delivery, request);
+    store.claimWorking(normal, "66", request, T0 + 10_000);
+    store.markReviewed(normal, "66", request, shown);
+    const channel = [said(shown, "67", "Don't do it Helio"), said(later, "66", "nvm, found it in the hosting thread")];
+    const { rest } = fakeRest({ [request]: "help" }, new Set(), channel);
+
+    const held = await reply(delivery, store, rest, request, T0 + MIN).result;
+    expect(held.code).toBe(3);
+    expect(JSON.parse(held.lines[0]!.slice("REPLY_HELD ".length)).said_since.map((m: { message_id: string }) => m.message_id))
+      .toEqual([later]);
+    expect((await reply(delivery, store, rest, request, T0 + MIN + 5000, { seen: [later] }).result).lines).toEqual(["SENT 900"]);
+  });
+});
+
+test("a follow-up still preparing its files holds the reply and is never covered before it is ready", async () => {
+  await withStores(async (delivery, store) => {
+    const request = idAt(T0), screenshot = idAt(T0 + 5000);
+    stage(delivery, request);
+    stage(delivery, screenshot, { content: "here is the error", addition_to: request, preparation_complete: false });
+    store.claimWorking(normal, "66", request, T0);
+    const { rest } = fakeRest({ [request]: "help" });
+    const attempt = (at: number) => reply(delivery, store, rest, request, at, { covers: [screenshot] }).result;
+
+    const held = await attempt(T0 + 10_000);
+    expect(JSON.parse(held.lines[0]!.slice("REPLY_HELD ".length)).newer.map((m: { preparing?: true }) => m.preparing)).toEqual([true]);
+    expect((await attempt(T0 + 20_000)).code).toBe(3);
+    expect((await attempt(T0 + 30_000)).lines).toContain(`REPLY_NOTE still preparing, left as their own turns: ${screenshot}`);
+    expect(delivery.status("inbound", screenshot).disposition).toBe("pending");
+  });
+});
+
+test("a failed channel read withholds a reply Helio has not checked the channel for, and is only noted after a claim's read", async () => {
+  await withStores(async (delivery, store) => {
+    const request = idAt(T0);
+    stage(delivery, request);
+    store.claimWorking(normal, "66", request, T0);
+    const { rest: base } = fakeRest({ [request]: "help" });
+    const rest: Rest = async (path, init) => {
+      if (path.includes("?after=")) throw new DiscordRestError(503, "GET", path, "unavailable");
+      return base(path, init);
+    };
+    expect((await reply(delivery, store, rest, request, T0 + MIN).result).lines[0]).toStartWith("REPLY_WITHHELD");
+    store.markReviewed(normal, "66", request, idAt(T0 + 1000));
+    const sent = await reply(delivery, store, rest, request, T0 + MIN).result;
+    expect([sent.code, sent.lines.some(line => line.startsWith("REPLY_NOTE the channel could not be rechecked"))]).toEqual([0, true]);
   });
 });
 

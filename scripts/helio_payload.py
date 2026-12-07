@@ -98,6 +98,7 @@ INBOUND_FILES = (
     "delivery/recovery-schema.sql", "delivery/recovery-store.ts", "delivery/moderation.ts", "delivery/moderation.test.ts",
     "delivery/moderation-effects.ts", "delivery/owner-proof.ts", "delivery/owner-proof.test.ts",
     # messages
+    "messages/channel-since.test.ts", "messages/channel-since.ts",
     "messages/embed-images.test.ts", "messages/forwarded.test.ts", "messages/forwarded.ts",
     "messages/image-worker.test.ts", "messages/image-worker.ts", "messages/images.test.ts", "messages/images.ts",
     "messages/linked-files.test.ts", "messages/linked-files.ts", "messages/links.test.ts",

@@ -2,8 +2,17 @@ import { object } from "./monitor-summary.ts";
 import { messageUrl, referenceLink } from "../messages/references.ts";
 import { contextExcerpt } from "./context-excerpt.ts";
 
-export const SECTION_NAMES = ["turn", "conversation", "channel_since_last_claim", "reply_chain", "preceding"] as const;
+export const SECTION_NAMES = ["turn", "said_since", "conversation", "channel_since_last_claim", "reply_chain", "preceding"] as const;
 export type SectionName = typeof SECTION_NAMES[number];
+
+/** A live read of what people said in the channel after the turn's first message, made when the turn is shown. */
+export interface ChannelReview {
+  readonly status: "complete" | "unavailable";
+  readonly messages: readonly Record<string, unknown>[];
+  readonly through?: string;
+  readonly more?: boolean;
+  readonly reason?: string;
+}
 
 function boundedEntry(entry: Record<string, unknown>, budget: number) {
   const result: Record<string, unknown> = { ...entry, truncated: entry.truncated === true || entry.content_truncated === true };
@@ -114,7 +123,7 @@ export function contextSections(messages: readonly Record<string, unknown>[]) {
   };
 }
 
-export function renderTurn(messages: readonly Record<string, unknown>[]): string {
+export function renderTurn(messages: readonly Record<string, unknown>[], saidSince?: ChannelReview): string {
   const sections = contextSections(messages);
   const last = messages.at(-1);
   if (!last) throw new RangeError("No authorized messages to render");
@@ -144,6 +153,10 @@ export function renderTurn(messages: readonly Record<string, unknown>[]): string
     channel_id: last.channel_id, message_ids: messages.map((message) => message.message_id),
     reply_to: last.message_id,
     turn: section(sections.turn, { budget: 8000, limit: 10, read: read("turn") }),
+    ...(saidSince ? { said_since: saidSince.status === "complete" ?
+      { ...section(saidSince.messages, { budget: 3000, limit: 10, each: 500, compact: true, read: read("said_since") }),
+        ...(saidSince.more ? { more: true } : {}) } :
+      { status: "unavailable", reason: saidSince.reason } } : {}),
     conversation: conversationData,
     channel_since_last_claim: section(sections.channel_since_last_claim, { budget: 2000, limit: 10, each: 700, compact: true, read: read("channel_since_last_claim") }),
     reply_chain: reply,

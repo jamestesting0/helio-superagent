@@ -104,24 +104,47 @@ test.each([false, true])("an addition is admitted for review and names its ping 
   });
 });
 
-test("a reply to Helio opens the asker's window on arrival, so a follow-up sent before any claim is an addition", async () => {
-  await withStores(async (_delivery, store) => {
-    const cfg = filterConfig({ DORI_DISCORD_OWNER_ID: "99", DORI_DISCORD_ALLOWED: normal, DORI_DISCORD_TRUSTED_CHANNELS: normal },
-      { workingAnchor: (channel, user, id) => store.workingAnchor(channel, user, id) });
-    cfg.botId = "88";
-    const sent = (at: number, content: string, extra: Partial<IncomingMessage> = {}): IncomingMessage => ({
+/** Intake as inbound.ts runs it: classify, then open a window when the message calls for one. */
+function intake(store: Parameters<Parameters<typeof withStores>[0]>[1], arrivedAt: number) {
+  const cfg = filterConfig({ DORI_DISCORD_OWNER_ID: "99", DORI_DISCORD_ALLOWED: normal, DORI_DISCORD_TRUSTED_CHANNELS: normal },
+    { workingAnchor: (channel, user, id) => store.workingAnchor(channel, user, id) });
+  cfg.botId = "88";
+  return async (at: number, content: string, extra: Partial<IncomingMessage> = {}) => {
+    const admitted = await classify({
       id: idAt(at), type: 0, channel_id: normal, guild_id: "300", author: { id: "66", username: "staff" },
       content, timestamp: new Date(at).toISOString(), mentions: [], ...extra,
-    });
-    const request = await classify(sent(T0, "can you make a help command to find other commands", {
-      type: 19, message_reference: { message_id: "5" }, referenced_message: { author: { id: "88" } },
-    }), cfg, async () => undefined);
-    if (!request) throw new Error("A reply to Helio must be admitted");
-    expect(request.pinged).toBeUndefined();
-    if (opensIntakeWindow(request)) store.openWorking(normal, "66", request.message_id, T0);
-    const followUp = await classify(sent(T0 + 8000, "there are a lot of commands, we need one that finds the exact one"),
-      cfg, async () => undefined);
-    expect(followUp?.addition_to).toBe(request.message_id);
+    }, cfg, async () => undefined);
+    if (admitted && opensIntakeWindow(admitted)) store.openWorking(normal, "66", admitted.message_id, arrivedAt);
+    return admitted;
+  };
+}
+const replyToHelio = { type: 19, message_reference: { message_id: "5" }, referenced_message: { author: { id: "88" } } };
+
+test("a reply to Helio opens the asker's window on arrival, so a follow-up sent before any claim is an addition", async () => {
+  await withStores(async (_delivery, store) => {
+    const arrive = intake(store, T0);
+    const request = await arrive(T0, "can you make a help command to find other commands", replyToHelio);
+    expect(request?.pinged).toBeUndefined();
+    const followUp = await arrive(T0 + 8000, "there are a lot of commands, we need one that finds the exact one");
+    expect(followUp?.addition_to).toBe(request?.message_id);
+  });
+});
+
+test("an addition opens no window of its own, so replayed chatter cannot stretch one past thirty minutes", async () => {
+  await withStores(async (_delivery, store) => {
+    const arrive = intake(store, T0 + 60 * MIN);
+    const request = await arrive(T0, "can you make a help command?", replyToHelio);
+    expect((await arrive(T0 + 25 * MIN, "there are a lot of commands now"))?.addition_to).toBe(request?.message_id);
+    expect(await arrive(T0 + 50 * MIN, "anyway, who is up for a match?")).toBeNull();
+  });
+});
+
+test("a message for the owner that names Helio opens no window, so the sender's next message stays theirs", async () => {
+  await withStores(async (_delivery, store) => {
+    const arrive = intake(store, T0);
+    const forOwner = await arrive(T0, "<@99> Helio keeps saying the queue is empty");
+    expect([forOwner?.for_owner, forOwner?.addressee]).toEqual([true, "helio"]);
+    expect(await arrive(T0 + MIN, "it started this morning")).toBeNull();
   });
 });
 

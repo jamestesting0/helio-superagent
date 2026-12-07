@@ -71,6 +71,28 @@ test("prepared but unclaimed normal input preserves the outstanding question acr
   } finally { store.dispose(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("claiming a turn shows what people said after it and remembers how far Helio read", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dori-said-since-"));
+  const store = new Conversations(join(dir, "discord-conversations.sqlite"));
+  try {
+    const intake = await run(dir);
+    expect({ exitCode: intake.exitCode, stderr: intake.stderr }).toEqual({ exitCode: 0, stderr: "" });
+    const queue = new Delivery(join(dir, "discord-delivery.sqlite"));
+    try {
+      const pending = queue.pending("inbound").find(item => item.id === "10");
+      if (!pending) throw new Error("Fixture request was not staged");
+      queue.recovery.review(pending.id, pending.payload, { outcome: "resume", reason: "Fixture request still needs an answer", evidence: "{}" });
+    } finally { queue.close(); }
+
+    const claimed = await run(dir, { script: "ack.ts", args: ["working", "inbound", "10"] });
+
+    expect(claimed.exitCode).toBe(0);
+    const turn = JSON.parse(claimed.stdout.split("\n").find(line => line.startsWith("ACK_TURN "))?.slice(9) ?? "{}");
+    expect(turn.said_since.messages.map((message: { message_id: string }) => message.message_id)).toEqual(["11", "21", "90"]);
+    expect(store.working("10")?.reviewed_through).toBe("90");
+  } finally { store.dispose(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test.each([false, true])("history and live non-pings never stage or prepare attachments/forwards (trusted %s)", async trusted => {
   const dir = await mkdtemp(join(tmpdir(), "dori-normal-gate-"));
   try {

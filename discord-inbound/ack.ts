@@ -11,7 +11,8 @@ import { Conversations } from "./conversations/conversations.ts";
 import { audienceOf, conversationEntry, conversationSnapshot } from "./conversations/conversation-context.ts";
 import { finishWorking, showWorking } from "./conversations/working.ts";
 import { contextSummary, inboundSummary, object } from "./delivery/monitor-summary.ts";
-import { contextSections, detailPage, renderTurn, SECTION_NAMES } from "./delivery/context-render.ts";
+import { contextSections, detailPage, renderTurn, SECTION_NAMES, type ChannelReview } from "./delivery/context-render.ts";
+import { channelSince } from "./messages/channel-since.ts";
 import { TurnAssembler } from "./intake/turns.ts";
 import { settleBlock, strikeLinks } from "./delivery/moderation-effects.ts";
 
@@ -109,6 +110,22 @@ try {
       return cfg;
     })();
     return policy;
+  }
+  // What people said after the turn began, so Helio drafts with it instead of meeting it at send time. Optional
+  // evidence: a failed read is shown as unavailable, and the reply check then reads from the original itself.
+  async function channelReview(messages: readonly Record<string, unknown>[]): Promise<ChannelReview> {
+    const turn = new Set(messages.map((message) => String(message.message_id)));
+    const first = [...turn].reduce((a, b) => BigInt(a) < BigInt(b) ? a : b);
+    try {
+      if (!rest) throw new TypeError("Requires DORI_DISCORD_TOKEN");
+      const read = await channelSince(rest, String(messages.at(-1)?.channel_id), first);
+      requireCurrentPolicy();
+      return { status: "complete", through: read.through, more: read.more,
+        messages: read.messages.filter((message) => !turn.has(message.message_id) && !queue.moderation.isBlocked(message.author_id)) };
+    } catch (error) {
+      if (!(error instanceof Error) || error instanceof RangeError) throw error;
+      return { status: "unavailable", reason: error.message.slice(0, 200), messages: [] };
+    }
   }
   async function quietIgnored(item: { readonly id: string; readonly payload: string }): Promise<boolean> {
     requireCurrentPolicy();
@@ -211,9 +228,11 @@ try {
       }
       if (stream === "context") console.log(`ACK_CONTEXT ${detailPage(messages[0], `ack show context ${id}`, offset)}`);
       else {
+        const saidSince = !sectionName || sectionName === "said_since" ? await channelReview(messages) : undefined;
         console.log(sectionName ?
-          `ACK_SECTION ${detailPage(contextSections(messages)[sectionName], `ack show inbound ${id} --section ${sectionName}`, offset)}` :
-          renderTurn(messages));
+          `ACK_SECTION ${detailPage(sectionName === "said_since" ? saidSince : contextSections(messages)[sectionName],
+            `ack show inbound ${id} --section ${sectionName}`, offset)}` :
+          renderTurn(messages, saidSince));
         if (action === "working") {
           for (const message of messages) {
             if (typeof message.message_id === "string") {
@@ -238,6 +257,8 @@ try {
               role: message.role, scope: message.scope,
               sleeping_reaction: message.sleeping_reaction === true,
             });
+            // The reply check later looks only at what was said after this read.
+            if (saidSince?.through) store.markReviewed(message.channel_id, message.author_id, message.message_id, saidSince.through);
             console.log(`ACK_WORKING stream=inbound message_id=${message.message_id} reaction=${reaction}`);
           }
         }

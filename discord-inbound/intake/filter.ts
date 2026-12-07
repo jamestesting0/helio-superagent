@@ -120,9 +120,13 @@ export interface Inbound {
   readonly for_owner?: true;
 }
 
-/** A message for Helio, pinged or not, opens its sender's intake window on arrival so that person's follow-ups are additions. */
-export const opensIntakeWindow = (message: Pick<Inbound, "pinged" | "addressee">): boolean =>
-  message.pinged === true || message.addressee === "helio";
+/**
+ * A message for Helio in its own right, pinged or not, opens its sender's intake window on arrival so that person's
+ * follow-ups are additions. An addition belongs to its anchor's window and never starts another, or replayed chatter
+ * could chain past thirty minutes; a message for the owner keeps its restrictions and opens nothing.
+ */
+export const opensIntakeWindow = (message: Pick<Inbound, "pinged" | "addressee" | "addition_to" | "for_owner">): boolean =>
+  message.pinged === true || (message.addressee === "helio" && message.addition_to === undefined && message.for_owner !== true);
 
 export function requestMessage(message: Pick<MessageBody, "type">, botReport = false): boolean {
   if (message.type === undefined) throw new TypeError("Discord message type is unavailable");

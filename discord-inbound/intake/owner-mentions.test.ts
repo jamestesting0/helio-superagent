@@ -102,11 +102,14 @@ async function guard(laterAuthors: string[], forOwner: boolean) {
       channel_id: NORMAL, author_id: STAFF, role: "STAFF_QUESTION", content: "help", attachments: [],
       ...(forOwner ? { for_owner: true } : {}),
     }));
+    // Helio has read the later messages (--seen), so only the owner rule decides.
+    const later = laterAuthors.map((id, n) => String(BigInt(target) + BigInt(n + 1)));
     const rest = (async (path: string) => path.includes("?after=") ?
-      laterAuthors.map((id, n) => ({ id: `14${n}`, author: { id } })) : { content: "help" }) as Rest;
+      laterAuthors.map((id, n) => ({ id: later[n], type: 0, channel_id: NORMAL,
+        author: { id, username: `user${id}` }, content: "later", timestamp: new Date(AT).toISOString() })) : { content: "help" }) as Rest;
     const sent: string[] = [];
     const result = await guardedReply({
-      delivery, store, rest, channel: NORMAL, target, covers: [], seen: [], owner: OWNER,
+      delivery, store, rest, channel: NORMAL, target, covers: [], seen: later, owner: OWNER,
       send: async () => { sent.push("sent"); return "900"; }, cleanup: async () => {}, now: () => AT, warn: () => {},
     });
     return { code: result.code, lines: result.lines, sent };

@@ -6,58 +6,9 @@ import { Conversations } from "../conversations/conversations.ts";
 import { cachedReads, discordRest, DiscordRestError, IgnoredChannelError, type Rest } from "../discord/rest.ts";
 import { filterConfig, reauthorize, validateChannelPolicy } from "./authorization.ts";
 import { runtimePolicy } from "./runtime-policy.ts";
-import { omitLinks } from "../messages/images.ts";
+import { evidence, id, type EvidenceMessage } from "../messages/channel-since.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-
-interface EvidenceMessage {
-  readonly message_id: string;
-  readonly author_id: string;
-  readonly author: string;
-  readonly sent_at: string;
-  readonly reply_to?: string;
-  readonly content: string;
-  readonly bot: boolean;
-}
-
-const id = (value: unknown): value is string => typeof value === "string" && /^\d{1,30}$/.test(value);
-
-function componentEvidence(value: unknown, depth = 0): string[] {
-  if (!Array.isArray(value) || depth >= 4) return [];
-  return value.slice(0, 25).flatMap(value => {
-    const item = object(value);
-    return [
-      ...[item.content, item.label, item.placeholder].filter((text): text is string => typeof text === "string"),
-      ...componentEvidence(item.components, depth + 1),
-      ...componentEvidence(item.accessory ? [item.accessory] : [], depth + 1),
-    ];
-  });
-}
-
-function evidence(value: unknown, channel: string): EvidenceMessage {
-  const item = object(value), author = object(item.author);
-  const reference = item.message_reference == null ? {} : object(item.message_reference);
-  if (!id(item.id) || item.channel_id !== channel || !id(author.id) ||
-      typeof item.content !== "string" || typeof item.timestamp !== "string" ||
-      !Number.isFinite(Date.parse(item.timestamp))) throw new TypeError("Context message identity is invalid");
-  const member = item.member == null ? {} : object(item.member);
-  const name = member.nick ?? author.global_name ?? author.username;
-  const embeds = Array.isArray(item.embeds) ? item.embeds : [];
-  const details = embeds.flatMap(value => {
-    const embed = object(value);
-    if (embed.type !== undefined && embed.type !== "rich") return [];
-    const fields = Array.isArray(embed.fields) ? embed.fields.flatMap(value => {
-      const field = object(value); return [field.name, field.value];
-    }) : [];
-    return [embed.title, embed.description, ...fields].filter((text): text is string => typeof text === "string");
-  });
-  return {
-    message_id: item.id, author_id: author.id, author: typeof name === "string" ? name.slice(0, 80) : author.id,
-    sent_at: item.timestamp, bot: author.bot === true,
-    ...(reference.type !== 1 && id(reference.message_id) ? { reply_to: reference.message_id } : {}),
-    content: omitLinks([item.content, ...details, ...componentEvidence(item.components)].join("\n")),
-  };
-}
 
 /** A separate CLI read keeps optional history and its deadline out of intake preparation. */
 export async function contextCommand(args: readonly string[]): Promise<number> {
