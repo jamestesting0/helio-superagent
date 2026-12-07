@@ -8,6 +8,7 @@ import pwd
 import runpy
 import socket
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -63,8 +64,8 @@ class Collection:
 
 
 class Database:
-    def __init__(self, privileges=READ, documents=None, delay=0.0):
-        self.privileges, self.commands = privileges, 0
+    def __init__(self, privileges=READ, documents=None, delay=0.0, views=None):
+        self.privileges, self.commands, self.views = privileges, 0, views or {}
         self.collections = {'matches': Collection(documents or [{'_id': i, 'time': i} for i in range(3)], delay),
                             'override_codes': Collection([{'code': 'secret'}])}
 
@@ -73,7 +74,10 @@ class Database:
         return {'authInfo': auth(self.privileges)}
 
     def list_collection_names(self):
-        return [*self.collections, 'system.views']
+        return [*self.collections, *self.views, 'system.views']
+
+    def list_collections(self, filter):
+        return iter([{'name': name, 'type': 'view', 'options': options} for name, options in self.views.items()])
 
     def __getitem__(self, name):
         return self.collections.setdefault(name, Collection([]))
@@ -150,8 +154,11 @@ class AnchorTests(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(M['Refused'], reason):
                 self.verify(found)
         other_thread = {NORMAL: {'id': NORMAL, 'type': 11, 'parent_id': NORMAL}}
-        with self.assertRaisesRegex(M['Refused'], 'not in the trusted chat'):
-            self.verify(message(channel=NORMAL), channels=other_thread)
+        # A channel's parent is its category: only a thread's parent is the trusted chat itself.
+        channel_in_category = {NORMAL: {'id': NORMAL, 'type': 0, 'parent_id': CHAT}}
+        for channels in (other_thread, channel_in_category):
+            with self.subTest(channels), self.assertRaisesRegex(M['Refused'], 'not in the trusted chat'):
+                self.verify(message(channel=NORMAL), channels=channels)
         with self.assertRaisesRegex(M['Refused'], 'not found'):
             self.verify(message(), anchor={'channel': NORMAL, 'message': MESSAGE})
 
@@ -241,6 +248,35 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(sum(len(c.calls) for c in database.collections.values()), 0)
 
 
+    def test_views_that_read_override_codes_are_hidden_like_the_collection(self):
+        views = {'codes_view': {'viewOn': 'override_codes', 'pipeline': []},
+                 'codes_summary': {'viewOn': 'codes_view', 'pipeline': [{'$project': {'code': 1}}]},
+                 'joined': {'viewOn': 'matches', 'pipeline': [{'$lookup': {'from': 'codes_summary', 'as': 'c'}}]},
+                 'recent': {'viewOn': 'matches', 'pipeline': [{'$sort': {'time': -1}}]}}
+        database = Database(views=views)
+        self.assertEqual(sorted(M['run_query'](database, {'action': 'collections'})['collections']), ['matches', 'recent'])
+        for request in ({'action': 'find', 'collection': 'joined'},
+                        {'action': 'aggregate', 'collection': 'matches', 'pipeline': [{'$unionWith': 'codes_summary'}]}):
+            with self.subTest(request), self.assertRaisesRegex(M['Refused'], 'override codes'):
+                M['run_query'](database, request)
+
+    def test_export_batches_stay_small_whatever_the_document_size(self):
+        documents = ({'_id': i, 'blob': 'z' * 100_000} for i in range(120))
+        with patch.dict(M['stream'].__globals__, {'EXPORT_BATCH_BYTES': 1_000_000}):
+            batches = list(M['stream'](documents, 1000))
+        self.assertEqual(sum(map(len, batches)), 120)
+        self.assertLessEqual(max(len(json.dumps(batch)) for batch in batches), 1_200_000)
+
+    def test_an_audit_line_stays_valid_json_however_long_the_request(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / 'reads.jsonl'
+            request = {'action': 'aggregate', 'pipeline': [{'$match': {'note': 'n' * 10_000}}]}
+            M['audit'](log, threading.Lock(), {'request': request, 'refused': 'x'})
+            entry = json.loads(log.read_text())
+        self.assertTrue(entry['request'].startswith('{"action":"aggregate"'))
+        self.assertEqual(entry['refused'], 'x')
+
+
 def serve(test, database, discord):
     temp = tempfile.TemporaryDirectory()
     test.addCleanup(temp.cleanup)
@@ -276,7 +312,7 @@ class SocketTests(unittest.TestCase):
         self.assertIn('override codes', refused['error'])
         time.sleep(.1)
         entries = [json.loads(line) for line in log.read_text().splitlines()]
-        self.assertEqual([(e['request']['collection'], e.get('author'), 'refused' in e) for e in entries],
+        self.assertEqual([(json.loads(e['request'])['collection'], e.get('author'), 'refused' in e) for e in entries],
                          [('matches', TRUSTED, False), ('override_codes', None, True)])
 
     def test_a_long_analysis_does_not_hold_up_a_quick_lookup(self):
@@ -289,6 +325,19 @@ class SocketTests(unittest.TestCase):
         self.assertEqual(ask(sock, {'for': ANCHOR, 'action': 'count', 'collection': 'matches'})[-1]['result'], {'count': 3})
         self.assertLess(time.monotonic() - started, 1.0)
         slow.join(5)
+
+    def test_running_exports_leave_room_for_quick_lookups(self):
+        _, sock, _ = serve(self, Database(delay=1.5), Discord(message()))
+        exports = [threading.Thread(target=ask, args=(sock, {'for': ANCHOR, 'action': 'export', 'collection': 'matches',
+                                                              'pipeline': [{'$match': {}}]})) for _ in range(4)]
+        for thread in exports:
+            thread.start()
+        time.sleep(.3)
+        started = time.monotonic()
+        self.assertEqual(ask(sock, {'for': ANCHOR, 'action': 'count', 'collection': 'matches'})[-1]['result'], {'count': 3})
+        self.assertLess(time.monotonic() - started, 1.0)
+        for thread in exports:
+            thread.join(10)
 
     def test_an_export_streams_to_a_private_file_and_says_when_it_stopped_at_the_limit(self):
         root, sock, log = serve(self, Database(documents=[{'_id': i, 'v': 'x' * 20} for i in range(1200)]), Discord(message()))
@@ -310,11 +359,17 @@ class SocketTests(unittest.TestCase):
         database = Database()
         database['matches'].find = failing
         root, sock, _ = serve(self, database, Discord(message()))
-        with patch.dict(CLIENT['export'].__globals__, {'SOCKET': str(sock), 'DATA': root / 'data'}), \
-                redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO) as error:
-            self.assertEqual(CLIENT['main'](['export', '--for', f'{CHAT}/{MESSAGE}', '--collection', 'matches']), 1)
-        self.assertIn('exceeded time limit', error.getvalue())
+        earlier = root / 'earlier.jsonl'
+        earlier.write_text('{"_id":"kept"}\n')
+        for out in ([], ['--out', str(earlier)]):
+            with self.subTest(out), patch.dict(CLIENT['export'].__globals__, {'SOCKET': str(sock), 'DATA': root / 'data'}), \
+                    redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO) as error:
+                self.assertEqual(CLIENT['main'](['export', '--for', f'{CHAT}/{MESSAGE}', '--collection', 'matches', *out]), 1)
+            self.assertIn('exceeded time limit', error.getvalue())
         self.assertEqual(list((root / 'data').iterdir()), [])
+        self.assertEqual(sorted(path.name for path in root.iterdir() if path.suffix != '.sock'),
+                         ['data', 'earlier.jsonl', 'reads.jsonl'])
+        self.assertEqual(earlier.read_text(), '{"_id":"kept"}\n')
 
     def test_another_account_or_a_process_outside_the_isolated_runtime_is_refused(self):
         self.assertFalse(M['peer_allowed'](os.getpid(), os.getuid(), os.getuid() + 1, CURRENT_CGROUP))
@@ -323,6 +378,23 @@ class SocketTests(unittest.TestCase):
 
 
 class ClientTests(unittest.TestCase):
+    def test_a_broken_or_oversized_reply_is_an_error_not_a_crash_or_a_huge_read(self):
+        for reply in (struct.pack('!I', 5) + b'{"ok"', struct.pack('!I', 4) + b'[1] ', struct.pack('!I', 2**31)):
+            with self.subTest(reply), tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / 'read.sock'
+                with socket.socket(socket.AF_UNIX) as server:
+                    server.bind(str(path))
+                    server.listen()
+
+                    def answer():
+                        conn, _ = server.accept()
+                        with conn:
+                            conn.recv(4096)
+                            conn.sendall(reply)
+                    threading.Thread(target=answer, daemon=True).start()
+                    with self.assertRaisesRegex(CLIENT['ReadError'], 'broken reply'):
+                        ask(path, {'action': 'health'})
+
     def test_for_takes_a_message_link_or_channel_and_message(self):
         self.assertEqual(CLIENT['anchor'](f'https://discord.com/channels/1033924790513311756/{CHAT}/{MESSAGE}'), ANCHOR)
         self.assertEqual(CLIENT['anchor'](f'{CHAT}/{MESSAGE}'), ANCHOR)
@@ -351,13 +423,17 @@ class InstallTests(unittest.TestCase):
         self.base, self.etc = Path(temp.name) / 'owner', Path(temp.name) / 'etc'
         self.base.mkdir()
         self.me = pwd.getpwuid(os.getuid())
-        self.calls = []
+        self.calls, self.failing = [], set()
+
+    def systemctl(self, action):
+        self.calls.append(action)
+        return subprocess.CompletedProcess([], 1 if action in self.failing else 0, b'', b'unit failed')
 
     def install(self, url):
         source = self.base / 'prod-read.env'
         source.write_text(f'MONGO_DB_URL={url}\n')
         source.chmod(0o600)
-        POLICY['install_prod_read'](self.base, os.getuid(), SETTINGS, self.me, self.etc, lambda action: self.calls.append(action))
+        POLICY['install_prod_read'](self.base, os.getuid(), SETTINGS, self.me, self.etc, self.systemctl)
 
     def test_a_new_credential_is_installed_privately_and_restarts_the_service(self):
         self.install('mongodb+srv://helio-read:pw@cluster/')
@@ -371,15 +447,29 @@ class InstallTests(unittest.TestCase):
     def test_an_empty_setting_removes_the_credential_and_stops_the_service(self):
         self.install('mongodb+srv://helio-read:pw@cluster/')
         self.install('')
-        self.assertFalse((self.etc / 'credential.env').exists())
-        self.assertEqual(self.calls, ['restart', 'stop'])
+        self.assertEqual(list(self.etc.iterdir()), [])
+        self.install('')  # a service left running by an earlier failed stop is still stopped
+        self.assertEqual(self.calls, ['restart', 'stop', 'stop'])
+
+    def test_a_failed_stop_keeps_the_credential_and_fails_loudly(self):
+        self.install('mongodb+srv://helio-read:pw@cluster/')
+        self.failing.add('stop')
+        with self.assertRaisesRegex(RuntimeError, 'Could not stop'):
+            self.install('')
+        self.assertTrue((self.etc / 'credential.env').exists())
+
+    def test_a_service_that_will_not_start_is_reported_without_blocking_helio(self):
+        self.failing.add('restart')
+        with patch('sys.stderr', new_callable=io.StringIO) as error:
+            self.install('mongodb+srv://helio-read:pw@cluster/')
+        self.assertIn('did not start: unit failed', error.getvalue())
 
     def test_a_credential_file_others_can_read_is_refused(self):
         source = self.base / 'prod-read.env'
         source.write_text('MONGO_DB_URL=mongodb://x/\n')
         source.chmod(0o644)
         with self.assertRaises(RuntimeError):
-            POLICY['install_prod_read'](self.base, os.getuid(), SETTINGS, self.me, self.etc, lambda action: None)
+            POLICY['install_prod_read'](self.base, os.getuid(), SETTINGS, self.me, self.etc, self.systemctl)
 
     def test_the_url_is_rendered_only_into_the_owner_only_file(self):
         values = {**CONFIG['defaults'](), 'HELIO_PROD_READ_MONGO_URL': 'mongodb+srv://helio-read:pw@cluster/'}

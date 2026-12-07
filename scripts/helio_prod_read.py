@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import socket
 import struct
 import sys
@@ -18,6 +19,7 @@ import time
 from pathlib import Path
 
 SOCKET = '/run/helio-prod-read/read.sock'
+MAX_FRAME = 64 * 1024 * 1024  # an export batch is about 4 MB, plus at most one large document
 # Under state/ so it survives a lane's worktree cleanup; files older than KEEP_DAYS are removed on the next save.
 DATA = Path.home() / '.dori/elobot/state/prod-data'
 KEEP_DAYS = 3
@@ -59,8 +61,14 @@ def frames(request: dict, path: str | None = None):
                 header = stream.read(4)
                 if len(header) < 4:
                     raise ReadError('the production read service closed the connection')
-                body = stream.read(struct.unpack('!I', header)[0])
-                message = json.loads(body)
+                length = struct.unpack('!I', header)[0]
+                body = stream.read(length) if length <= MAX_FRAME else b''
+                try:
+                    message = json.loads(body) if len(body) == length else None
+                except ValueError:
+                    message = None
+                if not isinstance(message, dict):
+                    raise ReadError('the production read service sent a broken reply')
                 yield message
                 if 'ok' in message:
                     return
@@ -80,7 +88,8 @@ def save_path(label: str) -> Path:
     for old in DATA.iterdir():
         if old.is_file() and old.stat().st_mtime < cutoff:
             old.unlink()
-    return DATA / f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^A-Za-z0-9_.-]', '_', label)}.jsonl"
+    # The random part keeps two lanes reading the same collection in the same second apart.
+    return DATA / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{re.sub(r'[^A-Za-z0-9_.-]', '_', label)}.jsonl"
 
 
 def write_lines(path: Path, documents) -> None:
@@ -112,18 +121,21 @@ def show(result: dict, label: str) -> None:
 
 def export(request: dict, out: Path | None) -> int:
     path = out or save_path(request['collection'])
+    # Written beside the destination and renamed only once the service confirms, so a failed export never leaves
+    # a partial file that reads as complete, nor destroys an existing --out file.
+    partial = path.with_name(f'.{path.name}.{secrets.token_hex(4)}.partial')
     stream = frames(request)
     try:
-        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as handle:
+        with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as handle:
             for message in stream:
                 if 'ok' in message:
                     summary = finish(message)
                     break
                 for item in message['batch']:
                     handle.write(json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n')
-    except ReadError:
-        path.unlink(missing_ok=True)  # a partial export would read as complete
-        raise
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
     print(f"PROD_READ_EXPORTED {summary['exported']} documents to {path}"
           + (' (stopped at the limit: more matched)' if summary['truncated'] else ''))
     return 0

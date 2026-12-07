@@ -13,6 +13,8 @@ Group=helio-reader
 SupplementaryGroups=helio-agent
 RuntimeDirectory=helio-prod-read
 RuntimeDirectoryMode=0750
+# The sandbox binds this directory once at launch; it must survive service restarts.
+RuntimeDirectoryPreserve=yes
 ExecStartPre=+/usr/bin/chgrp helio-agent /run/helio-prod-read
 StateDirectory=helio-prod-read
 StateDirectoryMode=0700

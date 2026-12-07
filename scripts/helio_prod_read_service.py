@@ -48,6 +48,9 @@ MAX_BYTES = 1024 * 1024
 EXPORT_DOCUMENTS = 100_000
 EXPORT_BYTES = 200 * 1024 * 1024
 EXPORT_BATCH = 500
+EXPORT_BATCH_BYTES = 4 * 1024 * 1024
+EXPORT_SLOTS = 2  # of CONCURRENT: two reads always stay free for quick lookups
+MAX_CONNECTIONS = 16
 TIMEOUT_S = {'default': 30, 'max': 120, 'export_default': 300, 'export_max': 600}
 SAMPLE = 300
 MAX_FIELDS = 200
@@ -100,21 +103,33 @@ def check_anchor(anchor: dict, config: dict, fetch=get_json) -> tuple[str, datet
         raise Refused('the conversation message was not found')
     if author.get('bot') or message.get('webhook_id') or str(author.get('id')) not in {config['owner'], *config['trusted']}:
         raise Refused('the conversation message is not from the owner or a trusted user')
-    if anchor['channel'] not in config['channels']:
-        # Only a thread has a text channel as its parent, and threads never nest.
-        parent = str(fetch(f"/channels/{anchor['channel']}", token).get('parent_id'))
-        if parent not in config['channels']:
-            raise Refused('the conversation is not in the trusted chat')
+    channel = fetch(f"/channels/{anchor['channel']}", token)
+    # A listed text, announcement or thread channel, or a thread whose parent is listed; never a DM or category.
+    listed = anchor['channel'] in config['channels'] and channel.get('type') in (0, 5, 10, 11, 12)
+    threaded = channel.get('type') in (10, 11, 12) and str(channel.get('parent_id')) in config['channels']
+    if not (listed or threaded):
+        raise Refused('the conversation is not in the trusted chat')
     return str(author['id']), datetime.datetime.fromisoformat(str(message.get('timestamp')))
 
 
-def mentions(value: object, names: set[str]) -> bool:
+def mentions(value: object, names: set[str], hidden: set[str] = HIDDEN) -> bool:
     """Whether a query uses one of these operator names as a key or names a hidden collection anywhere."""
     if isinstance(value, dict):
-        return any(key in names or mentions(item, names) for key, item in value.items())
+        return any(key in names or mentions(item, names, hidden) for key, item in value.items())
     if isinstance(value, list):
-        return any(mentions(item, names) for item in value)
-    return isinstance(value, str) and value in HIDDEN
+        return any(mentions(item, names, hidden) for item in value)
+    return isinstance(value, str) and value in hidden
+
+
+def hidden_names(database) -> set[str]:
+    """The hidden collections plus every view that reads one of them, directly or through other views."""
+    views = {info['name']: info.get('options', {}) for info in database.list_collections(filter={'type': 'view'})}
+    hidden = set(HIDDEN)
+    while True:
+        more = {name for name, options in views.items() if name not in hidden and mentions(options, set(), hidden)}
+        if not more:
+            return hidden
+        hidden |= more
 
 
 def encode(document) -> dict:
@@ -122,7 +137,7 @@ def encode(document) -> dict:
     return json.loads(json_util.dumps(document, json_options=json_util.RELAXED_JSON_OPTIONS))
 
 
-def shape(documents: list) -> dict:
+def shape(documents) -> tuple[dict, int]:
     """Field paths (nested objects joined with '.', array items as '[]') with their types and how often they occur."""
     seen: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
 
@@ -138,27 +153,29 @@ def shape(documents: list) -> dict:
         elif isinstance(value, list) and value:
             walk(value[0], path + '[]', depth + 1)
 
+    count = 0
     for document in documents:
+        count += 1
         for key, item in document.items():
             walk(item, key, 1)
-    fields = {path: {'types': dict(kinds), 'present': round(sum(kinds.values()) / len(documents), 2)}
+    fields = {path: {'types': dict(kinds), 'present': round(sum(kinds.values()) / count, 2)}
               for path, kinds in sorted(seen.items())}
-    return dict(list(fields.items())[:MAX_FIELDS])
+    return dict(list(fields.items())[:MAX_FIELDS]), count
 
 
-def query_of(request: dict, database):
+def query_of(request: dict, database, hidden: set[str]):
     """The collection and decoded query parts of a request, refusing hidden collections, writes and code."""
     from bson import json_util
 
     name = request.get('collection')
     if not isinstance(name, str) or not COLLECTION.fullmatch(name) or name.startswith('system.'):
         raise Refused('name a collection')
-    if name in HIDDEN:
-        raise Refused(f'{name} holds live override codes and is never read')
+    if name in hidden:
+        raise Refused(f'{name} holds or exposes live override codes and is never read')
     # Extended JSON in, so filters can say {"$oid": ...} or {"$date": ...}.
     query = json_util.loads(json.dumps({key: request[key] for key in ('filter', 'projection', 'sort', 'pipeline')
                                         if request.get(key) is not None}))
-    if mentions(query, FORBIDDEN):
+    if mentions(query, FORBIDDEN, hidden):
         raise Refused('the query writes, runs code or reads override codes')
     if 'pipeline' in query and (not isinstance(query['pipeline'], list) or
                                 not all(isinstance(stage, dict) for stage in query['pipeline'])):
@@ -183,24 +200,24 @@ def cursor(collection, query: dict, limit: int, timeout_ms: int, batch: int | No
                            **({'batch_size': batch} if batch else {}))
 
 
-def run_query(database, request: dict):
+def run_query(database, request: dict, hidden: set[str] | None = None):
     """A result, or for an export a generator of document batches that returns its summary."""
+    hidden = hidden_names(database) if hidden is None else hidden
     action = request.get('action')
     if action == 'collections':
         names = sorted(name for name in database.list_collection_names()
-                       if name not in HIDDEN and not name.startswith('system.'))
+                       if name not in hidden and not name.startswith('system.'))
         return {'collections': {name: database[name].estimated_document_count() for name in names}}
-    collection, query = query_of(request, database)
+    collection, query = query_of(request, database, hidden)
     export = action == 'export'
     timeout_ms = 1000 * bounded(request.get('timeout'), 1, TIMEOUT_S['export_max' if export else 'max'],
                                 TIMEOUT_S['export_default' if export else 'default'], 'timeout')
     if action == 'count':
         return {'count': collection.count_documents(query.get('filter') or {}, maxTimeMS=timeout_ms)}
     if action == 'describe':
-        sample = list(collection.aggregate([{'$sample': {'size': SAMPLE}}], maxTimeMS=timeout_ms))
-        return {'count': collection.estimated_document_count(), 'sampled': len(sample),
-                'indexes': [dict(index['key']) for index in collection.list_indexes()],
-                'fields': shape(sample) if sample else {}}
+        fields, sampled = shape(collection.aggregate([{'$sample': {'size': SAMPLE}}], maxTimeMS=timeout_ms))
+        return {'count': collection.estimated_document_count(), 'sampled': sampled,
+                'indexes': [dict(index['key']) for index in collection.list_indexes()], 'fields': fields}
     if action == 'export':
         limit = bounded(request.get('limit'), 1, EXPORT_DOCUMENTS, EXPORT_DOCUMENTS, 'limit')
         return stream(cursor(collection, query, limit + 1, timeout_ms, EXPORT_BATCH), limit)
@@ -219,17 +236,18 @@ def run_query(database, request: dict):
 
 
 def stream(documents, limit: int):
-    batch, count, size = [], 0, 0
+    batch, count, size, batch_size = [], 0, 0, 0
     for document in documents:
         encoded = encode(document)
-        size += len(json.dumps(encoded, separators=(',', ':')))
+        length = len(json.dumps(encoded, separators=(',', ':')))
+        size += length
         if count == limit or size > EXPORT_BYTES:
             break
         batch.append(encoded)
-        count += 1
-        if len(batch) == EXPORT_BATCH:
+        count, batch_size = count + 1, batch_size + length
+        if len(batch) == EXPORT_BATCH or batch_size >= EXPORT_BATCH_BYTES:
             yield batch
-            batch = []
+            batch, batch_size = [], 0
     else:
         if batch:
             yield batch
@@ -248,6 +266,7 @@ class Reader:
         self.reads: dict[str, collections.deque] = collections.defaultdict(collections.deque)
         self.anchors: dict[tuple, tuple[str, datetime.datetime, float]] = {}
         self.privileges_checked = None
+        self.hidden = set(HIDDEN)
 
     def verify(self, anchor: object, config: dict) -> str:
         if not isinstance(anchor, dict) or set(anchor) != {'channel', 'message'} or \
@@ -275,6 +294,7 @@ class Reader:
     def check_privileges(self) -> None:
         if self.privileges_checked is None or self.clock() - self.privileges_checked > PRIVILEGE_RECHECK_S:
             check_database(self.database)
+            self.hidden = hidden_names(self.database)
             self.privileges_checked = self.clock()
 
     def handle(self, request: object, config: dict):
@@ -288,12 +308,14 @@ class Reader:
         author = self.verify(request.get('for'), config)
         self.take(f"{request['for']['channel']}/{request['for']['message']}")
         self.check_privileges()
-        return run_query(self.database, request), author
+        return run_query(self.database, request, self.hidden), author
 
 
 def audit(path: Path, lock: threading.Lock, entry: dict) -> None:
+    if 'request' in entry:  # bounded as a string, so a long pipeline still leaves a valid JSON line
+        entry = {**entry, 'request': json.dumps(entry['request'], separators=(',', ':'), default=str)[:3000]}
     line = json.dumps({'at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), **entry},
-                      separators=(',', ':'), default=str)[:4000]
+                      separators=(',', ':'), default=str)
     with lock, open(path, 'a', encoding='utf-8') as stream:
         stream.write(line + '\n')
 
@@ -352,7 +374,8 @@ def connect(path: Path):
     return client
 
 
-def serve_one(conn, reader: Reader, allowed_uid: int, config_path: Path, audit_path: Path, audit_lock, slots, scope: str):
+def serve_one(conn, reader: Reader, allowed_uid: int, config_path: Path, audit_path: Path, audit_lock, slots, exports,
+              scope: str):
     from pymongo.errors import OperationFailure, PyMongoError
 
     entry: dict = {}
@@ -368,7 +391,12 @@ def serve_one(conn, reader: Reader, allowed_uid: int, config_path: Path, audit_p
             request = json.loads(receive(conn, count))
             entry['request'] = request
             conn.settimeout(TIMEOUT_S['export_max'] + 60)
+            exporting = isinstance(request, dict) and request.get('action') == 'export'
+            if exporting and not exports.acquire(timeout=120):
+                raise Refused(f'{EXPORT_SLOTS} exports are already running; try again shortly')
             if not slots.acquire(timeout=120):
+                if exporting:
+                    exports.release()
                 raise Refused(f'{CONCURRENT} reads are already running; try again shortly')
             try:
                 result, entry['author'] = reader.handle(request, load_config(config_path))
@@ -385,11 +413,13 @@ def serve_one(conn, reader: Reader, allowed_uid: int, config_path: Path, audit_p
                             break
             finally:
                 slots.release()
+                if exporting:
+                    exports.release()
         except Refused as error:
             response = {'ok': False, 'error': str(error)}
         except OperationFailure as error:
             # MongoDB's own message names the operator or limit at fault; it never contains the credential.
-            reason = str((error.details or {}).get('errmsg') or error.code_name)[:300]
+            reason = str((error.details or {}).get('errmsg') or error)[:300]
             response = {'ok': False, 'error': 'MongoDB refused the query: ' + reason}
         except PyMongoError:
             response = {'ok': False, 'error': 'the production database did not answer; try again shortly'}
@@ -422,7 +452,9 @@ def serve(socket_path: Path, allowed_uid: int, socket_gid: int, config_path: Pat
         raise Refused('unsafe socket directory')
     os.chown(socket_path.parent, -1, socket_gid)
     server, identity = socket.socket(socket.AF_UNIX), None
-    reader, audit_lock, slots = Reader(database, fetch), threading.Lock(), threading.BoundedSemaphore(CONCURRENT)
+    reader, audit_lock = Reader(database, fetch), threading.Lock()
+    slots, exports = threading.BoundedSemaphore(CONCURRENT), threading.BoundedSemaphore(EXPORT_SLOTS)
+    connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
     try:
         server.bind(str(socket_path))
         info = socket_path.lstat()
@@ -432,8 +464,16 @@ def serve(socket_path: Path, allowed_uid: int, socket_gid: int, config_path: Pat
         server.listen(16)
         while True:
             conn, _ = server.accept()
-            threading.Thread(target=serve_one, daemon=True,
-                             args=(conn, reader, allowed_uid, config_path, audit_path, audit_lock, slots, scope)).start()
+            if not connections.acquire(blocking=False):
+                conn.close()  # more callers than Helio's lead and lanes can produce: refuse rather than queue threads
+                continue
+
+            def run(conn=conn):
+                try:
+                    serve_one(conn, reader, allowed_uid, config_path, audit_path, audit_lock, slots, exports, scope)
+                finally:
+                    connections.release()
+            threading.Thread(target=run, daemon=True).start()
     finally:
         server.close()
         if identity is not None:

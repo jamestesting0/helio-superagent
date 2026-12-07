@@ -65,7 +65,8 @@ Example pipeline: are other bases of one district and quality also unattacked fo
 A query runs at most 30 seconds unless `--timeout` asks for up to 120 (an export defaults to 300, up to 600); a
 timeout means the query needs an index-friendly filter or a smaller scope, not a longer wait. Up to 200 documents or
 1 MB per `find`/`aggregate` (`PROD_READ_TRUNCATED`), 100,000 documents or 200 MB per export, 600 queries per
-conversation message an hour, and four reads at once across Helio. `override_codes` is never readable.
+conversation message an hour, and four reads at once across Helio, at most two of them exports. `override_codes`
+and views built on it are never readable.
 `PROD_READ_REFUSED` names the reason; fix the request rather than retrying it. "not read-only" or "unavailable" is
 the owner's to fix: tell the requester once that the data could not be read and why.
 

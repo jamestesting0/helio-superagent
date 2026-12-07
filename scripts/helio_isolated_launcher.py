@@ -30,6 +30,18 @@ if fw('iptables','-S',CHAIN,check=False).returncode==0:raise SystemExit('Existin
 if subprocess.run(['pgrep','-u',uid],stdout=subprocess.DEVNULL).returncode==0:raise SystemExit('The dedicated Helio account already has processes')
 if not Path(HOME).is_dir() or Path(HOME).stat().st_uid!=account.pw_uid:raise SystemExit('Isolated home is not provisioned')
 
+def prod_read_mount():
+    """Bind the production read service's socket directory. It is created here, before the service may run, so
+    the same directory (kept by RuntimeDirectoryPreserve) stays visible when the service starts or restarts later."""
+    try:
+        reader=pwd.getpwnam('helio-reader')
+    except KeyError:
+        return []  # production reads are not installed on this machine
+    directory=Path('/run/helio-prod-read')
+    if not directory.exists():
+        directory.mkdir(mode=0o750)
+    os.chown(directory,reader.pw_uid,account.pw_gid);os.chmod(directory,0o750)
+    return ['--ro-bind',str(directory),str(directory)]
 def refresh_owner_policy():
     """Copy owner-controlled authorization files into root-protected mounts."""
     return runpy.run_path(str(Path(__file__).resolve().parent/'helio_owner_policy.py'))['refresh'](HOME,account)
@@ -171,7 +183,7 @@ try:
              '--ro-bind','/mnt/wslg/runtime-dir/wayland-0','/run/user/'+uid+'/wayland-0',
              # Bind stable directories so broker socket replacements remain visible.
              '--ro-bind','/run/helio-beta-service','/run/helio-beta-service',
-             '--ro-bind','/run/helio-release-service','/run/helio-release-service',
+             '--ro-bind','/run/helio-release-service','/run/helio-release-service',*prod_read_mount(),
               '--ro-bind',str(policy),'/home/james/.dori/elobot/policy',
              '--tmpfs','/tmp','--proc','/proc','--dev','/dev','--bind',control,'/control','--chdir','/home/james/PythonProjects/elo-bot',
              '--','/bin/sh','-c','while [ ! -f /control/ready ]; do sleep 0.1; done; exec "$@"','helio',*command]

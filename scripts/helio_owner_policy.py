@@ -182,17 +182,21 @@ def install_prod_read(base, owner_uid, config, reader, directory=Path('/etc/heli
     credential = directory / 'credential.env'
     before = credential.read_bytes() if credential.exists() else None
     if not url:
-        if before is not None:
-            credential.unlink()
-            systemctl('stop')
+        # Stopped first, so no request is answered between removing the files and the service exiting.
+        if systemctl('stop').returncode != 0:
+            raise RuntimeError('Could not stop helio-prod-read.service after the production read credential was removed')
+        credential.unlink(missing_ok=True)
+        (directory / 'auth.json').unlink(missing_ok=True)
         return
     publish(directory, 'auth.json', (json.dumps(config) + '\n').encode(), os.geteuid(), reader.pw_gid, 0o640)
     content = f'MONGO_DB_URL={url}\n'.encode()
     if content != before:
         publish(directory, 'credential.env', content, reader.pw_uid, reader.pw_gid, 0o600)
-        systemctl('restart')
-    else:
-        systemctl('start')
+    result = systemctl('restart' if content != before else 'start')
+    if result.returncode != 0:
+        # Production reads are optional: Helio still starts, and `helio prod health` reports the service down.
+        print('warning: helio-prod-read.service did not start: '
+              + (result.stderr or b'').decode(errors='replace').strip()[:300], file=sys.stderr)
 
 
 def bind_policy_links(HOME):
