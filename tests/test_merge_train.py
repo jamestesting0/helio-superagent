@@ -395,6 +395,15 @@ class MergeTrainTests(Case):
         record = TRAIN["load"](self.world, ready["id"])["ci"]
         self.assertEqual((record["run"], record["attempt"], record["passed"]), (self.gh.runs[-1]["databaseId"], 1, True))
 
+    def test_sharded_or_renamed_test_jobs_count_and_every_shard_must_pass(self):
+        self.gh.open_pr(18, "a.py", "x = 1\n")
+        self.gh.jobs = ("unit", "Integration (shard 1)", "Integration (shard 2)")
+        self.assertTrue(TRAIN["load"](self.world, self.plan(18)["id"])["ci"]["passed"])
+        self.gh.open_pr(19, "b.py", "y = 1\n")
+        self.gh.jobs = ("Integration tests (2/2)", "Unit tests", "Integration tests (1/2)")
+        self.gh.ci_conclusions = ["failure"]
+        self.assertIn("Integration tests (2/2) failed", self.plan(19)["reason"])
+
     def test_only_an_infrastructure_failure_is_rerun(self):
         self.gh.open_pr(18, "a.py", "x = 1\n")
         self.gh.ci_conclusions = ["failure"]

@@ -28,6 +28,18 @@ CI_WAIT_S = 20 * 60
 APPROVAL_MAX_AGE_S = 12 * 3600
 ACTIVE = ("binding", "approved", "merging", "merged", "restarting")
 REQUIRED_JOBS = ("Unit tests", "Integration tests")
+
+
+def runs_required(job: dict, required: str) -> bool:
+    """A job runs a required kind of test ("unit", "integration") when its name or a step it actually ran names that
+    kind, so sharding ("Integration tests (1/2)") or renaming CI jobs never hides tests that ran, while a run that
+    skipped them still counts as missing."""
+    kind = re.compile(rf"\b{required.split()[0]}\b", re.IGNORECASE)
+    return bool(kind.search(job.get("name") or "")) or any(
+        kind.search(step.get("name") or "") and step.get("conclusion") not in ("skipped", None)
+        for step in job.get("steps") or [])
+
+
 # helio_release_client's errors that leave the outcome unknown, as opposed to a refusal relayed from the broker.
 TRANSPORT = re.compile(r"inspect before retrying|Invalid release response|outcome uncertain|unavailable")
 # Failures that are GitHub's or the runner's, not the code's: the only ones worth one rerun.
@@ -293,15 +305,17 @@ def ci(world: World, train: dict) -> tuple[bool, str]:
             world.sleep(20)
             continue
         train["ci"]["attempt"] = state.get("attempt")
-        jobs = {job["name"]: job for job in state.get("jobs") or []}
-        missing = [name for name in REQUIRED_JOBS if name not in jobs]
-        failed = [jobs[name] for name in REQUIRED_JOBS if name in jobs and jobs[name].get("conclusion") != "success"]
+        groups = {name: [job for job in state.get("jobs") or [] if runs_required(job, name)] for name in REQUIRED_JOBS}
+        missing = [name for name, group in groups.items() if not group]
+        failed = list({job["name"]: job for group in groups.values() for job in group
+                       if job.get("conclusion") != "success"}.values())
         if not missing and not failed:
             train["ci"]["passed"] = True
             save(world, train)
             return True, ""
         if missing:
-            return False, f"CI did not run {', '.join(missing)} ({link})"
+            ran = ", ".join(job.get("name") or "?" for job in state.get("jobs") or []) or "no jobs"
+            return False, f"CI did not run {', '.join(missing)}; its jobs were: {ran} ({link})"
         if not rerun and infrastructure(world, run_id, failed):
             rerun, expected = True, int(state.get("attempt") or 1) + 1
             world.run(["gh", "run", "rerun", str(run_id), "--repo", world.repo, "--failed"])
