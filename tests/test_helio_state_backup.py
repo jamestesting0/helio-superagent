@@ -40,3 +40,13 @@ class BackupTests(unittest.TestCase):
             (root / "private").write_text("unrelated")
             (source / "link").symlink_to(root / "private")
             self.assertEqual(M["snapshot"](source, root / "saved"), {})
+
+    def test_rebuildable_checkouts_and_environments_are_left_out(self):
+        # A deploy after the first CPU verification build took 11 minutes copying site-packages.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "state"
+            for name in ("worktrees/issue1/a.py", "verify-venvs/0123/lib/torch.so", "lanes/issue1.json"):
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_text("x")
+            self.assertEqual(set(M["snapshot"](source, root / "saved")), {"lanes/issue1.json"})

@@ -16,8 +16,10 @@ def snapshot(source: Path, destination: Path) -> dict[str, str]:
     hashes = {}
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
-        # Worktrees are Git checkouts recoverable from their branches; they made up most of every archive.
-        if path.is_symlink() or not path.is_file() or path.name.endswith(("-wal", "-shm", "-journal")) or relative.parts[0] == "worktrees":
+        # Worktrees are Git checkouts recoverable from their branches, and verify-venvs are package installs rebuilt
+        # from main's requirements; together they were gigabytes in every archive.
+        if (path.is_symlink() or not path.is_file() or path.name.endswith(("-wal", "-shm", "-journal"))
+                or relative.parts[0] in ("worktrees", "verify-venvs")):
             continue
         target = destination / relative
         target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
