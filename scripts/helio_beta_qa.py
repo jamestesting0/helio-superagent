@@ -11,7 +11,7 @@
     helio beta qa stop [--profile P | --all]
 
 Every call prints one JSON line. Exit 0: done (state done, failed or modal). Exit 2: refused before any input.
-Exit 3: input was sent but no answer was observed; never resend, follow up with `read`. Exit 4: a person holds the tab.
+Exit 3: input may have been sent without an observed answer; never resend, follow up with `read`. Exit 4: a person holds the tab.
 """
 import contextlib, io, json, os, re, runpy, secrets, subprocess, time, traceback
 from pathlib import Path
@@ -317,7 +317,7 @@ def finish(home, result, session=None, ctx=None, screenshot=None):
                 bsk('scroll-to', '--session', session, '--context', ctx, '--selector', f'[data-helio-qa="{token}"]')
             bsk('screenshot', '--session', session, '--context', ctx, '--out', screenshot)
             shot = {'screenshot': screenshot}
-        except Refused as error:
+        except (Refused, HumanHold) as error:
             shot = {'screenshot_error': f'{error}; take it with helio beta qa read --message <id> --screenshot <path>'}
     short = dict(result, embeds=[e[:1200] for e in result.get('embeds', [])], text=result.get('text', '')[:800],
                  full=str(full), **shot)
@@ -359,7 +359,7 @@ def answer(session, ctx, baseline, bot, target, timeout):
         return evaluate(session, ctx, wait_script(baseline['ids'], target, bot, timeout * 1000, baseline['before'],
                                                     baseline.get('dialog', False), secrets.token_hex(8)),
                         timeout=f'{timeout + 15}s')
-    except Refused as error:
+    except (Refused, HumanHold) as error:
         raise Uncertain(f'{error}; the input was sent, so never resend: follow up with helio beta qa read') from None
 
 
@@ -518,13 +518,13 @@ if(o)return o.innerText.trim();await new Promise(r=>setTimeout(r,150));}return '
             raise Refused(f"message box does not show {step['name']}={step['value']} ({readback!r}); nothing was sent")
     baseline = evaluate(session, ctx, baseline_script())
     bot = bot_identity(home)  # looked up before sending: a failure after it would invite a resend
-    bsk('press', 'Enter', '--session', session, '--context', ctx, '--selector', EDITOR)
-    left = evaluate(session, ctx, page("""const end=Date.now()+3000;while(Date.now()<end){if(!editorText())return '';await new Promise(r=>setTimeout(r,150));}
-return editorText();"""))
-    if left:
-        hint = evaluate(session, ctx, page("return ([...document.querySelectorAll('[class*=error],[role=alert]')].map(e=>e.innerText).join(' ')||'').slice(0,300);"))
-        raise Refused(f'QA_NOT_SENT Discord kept the command in the message box ({hint or left!r})')
     save_sessions(home, {**load_sessions(home), profile: entry})
+    try:
+        bsk('press', 'Enter', '--session', session, '--context', ctx, '--selector', EDITOR)
+    except Refused as error:
+        if error.unexecuted:
+            raise
+        raise Uncertain(f'{error}; the command may have been sent: follow up with helio beta qa read') from None
     result = answer(session, ctx, baseline, bot, None, timeout)
     note_answer(home, profile, result)
     remember(home, profile, result.get('message_id'))

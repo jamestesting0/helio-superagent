@@ -217,11 +217,13 @@ class StrictBrowser:
     """BrowserSkill's cooperation rules: scripts and navigation need an unused observation from the latest sync,
     input invalidates observations, and the first script after navigating meets Discord's still-loading media."""
 
-    def __init__(self, qa, account_path, detected=True, clicks_to_fill=1, cover=None, answer=None, dialog=('Page number',), page=None):
+    def __init__(self, qa, account_path, detected=True, clicks_to_fill=1, cover=None, answer=None, dialog=('Page number',), page=None,
+                 send_failure=None):
         self.page = {} if page is None else page  # the open dialog's mark, kept across calls like the real tab
         self.qa, self.path, self.issued, self.calls, self.syncs, self.media_loading = qa, account_path, set(), [], 0, False
         self.answer, self.dialog = answer or {'state': 'done', 'message_id': '9', 'author': 'Elo Beta', 'embeds': []}, list(dialog)
         self.filled = self.sent = False
+        self.send_failure = send_failure
         self.scripts, self.detected, self.clicks, self.clicks_to_fill, self.cover = [], detected, 0, clicks_to_fill, cover
 
     def __call__(self, *argv, timeout=60):
@@ -246,6 +248,8 @@ class StrictBrowser:
             self.filled = self.clicks >= self.clicks_to_fill
             self.sent = self.sent or (argv[0] == 'press' and argv[1] == 'Enter')
             self.media_loading = argv[0] == 'navigate'
+            if self.sent and self.send_failure == 'press transport':
+                raise self.qa['Refused']('Enter acknowledgement lost')
         if argv[:2] == ('session', 'list'):
             return []
         if argv[:2] == ('session', 'start'):
@@ -254,6 +258,8 @@ class StrictBrowser:
             return {}
         script = argv[-1]
         self.scripts.append(script)
+        if self.sent and self.send_failure == 'composer check' and 'if(!editorText())return' in script:
+            raise self.qa['Refused']('Composer observation refused')
         if 'const truth=' in script:
             truth = json.loads(script.split('const truth=', 1)[1].split(',bot=', 1)[0])
             rows = [{'id': i, 'expected': v, 'detected': v if self.detected else False, 'author': '', 'author_id': ''} for i, v in truth.items()]
@@ -291,7 +297,7 @@ class BrowserSkillContractTests(unittest.TestCase):
         qa = runpy.run_path(str(SCRIPT))
         browser = StrictBrowser(qa, '/channels/1033924790513311756/100', patches.pop('detected', True), patches.pop('clicks_to_fill', 1),
                                 patches.pop('cover', None), patches.pop('answer', None), patches.pop('dialog', ('Page number',)),
-                                patches.pop('page', None))
+                                patches.pop('page', None), patches.pop('send_failure', None))
         qa['main'].__globals__.update(_bsk_once=browser, bot_identity=lambda _home: {'id': '88', 'name': 'Elo Beta'}, subprocess=mock.Mock(
             run=mock.Mock(return_value=mock.Mock(returncode=0, stdout='ready', stderr=''))), **patches)
         out = io.StringIO()
@@ -344,6 +350,13 @@ class BrowserSkillContractTests(unittest.TestCase):
             self.assertEqual((code, out['state'], out['message_id']), (0, 'done', '9'), out)
             self.assertIn('may only work in the channel', out['warning'])
             self.assertEqual((browser.calls.count('click'), browser.calls.count('press')), (2, 2))
+            for failure, expected in (('composer check', (0, 'done')), ('press transport', (3, 'uncertain'))):
+                with self.subTest(failure=failure):
+                    code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']),
+                                               send_failure=failure, **leaderboard)
+                    self.assertTrue(browser.sent)
+                    self.assertEqual(browser.calls.count('press'), 2)  # one Tab, one Enter
+                    self.assertEqual((code, out['state']), expected, out)
             code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=9, **leaderboard)
             self.assertEqual((code, browser.calls.count('click'), browser.calls.count('press')), (2, 3, 0), out)
             self.assertIn('after 3 clicks', out['error'])
@@ -402,6 +415,12 @@ class BrowserSkillContractTests(unittest.TestCase):
                                     input=json.dumps(scripts), capture_output=True, text=True, timeout=60)
             self.assertEqual(parsed.returncode, 0, parsed.stderr)
             self.assertTrue(scripts)
+
+    def test_manual_mention_fallback_stays_in_browserskill_for_untracked_controls(self):
+        runbook = SCRIPT.parents[1] / 'agent/runbooks/discord-qa-workflow.md'
+        fallback = next(line for line in runbook.read_text().splitlines() if 'QA_MENTION_FAILED' in line)
+        self.assertIn('bsk evaluate', fallback)
+        self.assertNotRegex(fallback, r'`(?:helio beta qa )?(?:click|select|form)`')
 
 
 FAKE_PAGE = r"""

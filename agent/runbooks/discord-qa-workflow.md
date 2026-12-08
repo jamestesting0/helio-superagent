@@ -138,7 +138,7 @@ Compare existing failures with a fresh pre-change baseline by test identity. Nev
 
 ## 6. Exercise real commands and controls
 
-**Use `helio beta qa` for every command and control.** It does the browser mechanics in one call each and prints one JSON line; you decide what to test and judge the result.
+Start each interaction with `helio beta qa`. It handles the browser actions and returns the result as JSON. If the helper cannot start the interaction, use the manual procedure below.
 
 ```bash
 helio beta qa start --profile qa-a                    # opens the profile if needed, verifies account and Test thread
@@ -151,11 +151,11 @@ helio beta qa where <channel id>...                   # routing check over REST 
 helio beta qa stop --all                              # in your cleanup path
 ```
 
-- `run` posts Elo Beta's command mention, clicks it, fills options from Elo Beta's registered schema (IDs for user/channel/role options; choice and autocomplete values must match the top suggestion exactly), reads the message box back, sends once and returns Elo Beta's answer. `helio beta commands list` shows which commands are `bound`; pass `--channel <match thread>` for those.
+- `run` posts Elo Beta's command mention, clicks it, fills options from Elo Beta's registered schema, reads the draft, sends once and returns Elo Beta's answer. Use IDs for user, channel and role options. Choice and autocomplete values must match the top suggestion exactly. If Elo Beta requires a specific test channel or thread, pass its ID with `--channel`.
 - A second account is `--profile qa-b` (its own `start`); nothing logs out.
 - Results: `state` is `done`, `failed` (Discord: the application did not respond), `modal` (fill it with `form`) or `pending`. Printed text is trimmed; `full` is the path of the complete extraction for exact checks and evidence. `screenshot_error` means the action finished but its screenshot failed; take it with `read --screenshot`, never by repeating the action.
-- Exit 2: refused before any input (wrong account or channel, option mismatch, `QA_NOT_SENT`, out of scope, element not found); fix the cause and run again. Exit 3: input was sent but no answer was seen; never resend, follow up with `read`. Exit 4: a person is using the tab; wait. Run `helio beta qa doctor` first in a session. If it reports `drift`, or a step is refused with exit 2 because Discord's page changed, do that step by hand through BrowserSkill (section 3: fresh state, one action, check the result; commands still go in by paste, never key by key) and tell the owner once that the QA helper needs updating.
-- If `run` reports `QA_MENTION_FAILED`, the manual fallback is: focus the empty composer, paste `/<command>` once with `bsk evaluate … "$(helio beta commands paste '/<command>')"`, choose the **Elo Beta** entry in the picker, then continue with `select`/`click`/`form`. Never type it key by key.
+- Exit 2 means the command or control was refused before submission. Fix the cause and run again. Exit 3 means input may have been sent and needs inspection with `read`. Never resend after exit 3. Exit 4 means a person is using the tab. Wait for them to finish. Run `helio beta qa doctor` first in a session. If it reports `drift`, or a step is refused with exit 2 because Discord's page changed, handle the interaction through BrowserSkill using the manual procedure below and tell the owner once that the QA helper needs updating.
+- If `run` reports `QA_MENTION_FAILED`, focus the empty composer and paste `/<command>` once with `bsk evaluate … "$(helio beta commands paste '/<command>')"`. Choose the **Elo Beta** entry in the picker, fill its options, verify the draft and submit once. Carry the entire interaction through BrowserSkill, including private replies and modals. Use fresh state for each action and verify the reply belongs to Elo Beta or that the dialog opened directly after the verified command or control. Stop if you cannot confirm where a reply or dialog came from. The QA helper has no session record of replies or modals opened by hand.
 
 For anything the helper does not cover, use BrowserSkill directly and keep reads small: `bsk step --action … --until-visible <selector>` (act and wait in one call), `bsk wait-for-element --selector … --timeout 10s`, `bsk cooperate sync --max-tokens 2000`, `bsk view <saved.json> --find <text>` instead of re-syncing, and `bsk get-html --ref @eN`.
 
