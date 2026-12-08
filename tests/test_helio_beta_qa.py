@@ -391,6 +391,12 @@ class WaitScriptBehaviourTests(unittest.TestCase):
         out = self.wait(state, before='leaderboard')
         self.assertEqual((out['state'], out['message_id'], out['also']), ('done', '10', ['9']))
 
+    def test_another_app_whose_name_starts_with_elo_betas_is_not_its_answer(self):
+        """2026-12-08 review: a name prefix matched, and the message's controls were then trusted as Elo Beta's."""
+        state = {'texts': {'9': 'leaderboard'}, 'authors': {'9': '.Elo Beta\nAPP'}, 'dialog': False, 'after': 200,
+                 'later': {'texts': {'9': 'leaderboard', '10': 'Confirm?'}, 'authors': {'9': '.Elo Beta\nAPP', '10': '.Elo Beta Preview\nAPP'}}}
+        self.assertEqual(self.wait(state, before='leaderboard')['state'], 'pending')
+
     def test_an_edit_made_before_the_wait_started_is_still_the_answer(self):
         state = {'texts': {'9': 'page 5/18'}, 'authors': {'9': '.Elo Beta\nAPP'}, 'dialog': False, 'after': 0, 'later': {}}
         self.assertEqual(self.wait(state, before='page 1/18')['state'], 'done')

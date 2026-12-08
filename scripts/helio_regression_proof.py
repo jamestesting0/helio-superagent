@@ -19,9 +19,13 @@ root, output, *paths = sys.argv[1:]
 sys.path.insert(0, root)
 loader = unittest.TestLoader()
 if paths[:1] == ['--as-discovered']:
-    # Modules named as discovery names them, with tests/ first on the path, so their imports resolve the same way.
-    sys.path.insert(0, str(pathlib.Path(root, 'tests')))
-    suite = unittest.TestSuite(loader.loadTestsFromName(name) for name in paths[1:])
+    # Discovered exactly as the full run discovers them, so every module's imports and what they set up are the same;
+    # then only the tests of the named modules run.
+    wanted = set(paths[1:])
+    def flat(tests):
+        for test in tests:
+            yield from flat(test) if isinstance(test, unittest.TestSuite) else (test,)
+    suite = unittest.TestSuite(test for test in flat(loader.discover('tests')) if test.id().rsplit('.', 2)[0] in wanted)
 else:
     suite = unittest.TestSuite(loader.loadTestsFromName(p[:-3].replace('/', '.')) for p in paths) if paths else loader.discover('tests')
 result = unittest.TextTestRunner(verbosity=2, stream=sys.stderr).run(suite)

@@ -118,7 +118,8 @@ const fieldName=i=>{const own=i.getAttribute('aria-label');if(own)return own.tri
  const f=i.id&&document.querySelector('label[for="'+CSS.escape(i.id)+'"]');if(f)return f.innerText.trim();
  const d=i.closest('[role=dialog]');for(let x=i.parentElement;x&&x!==d;x=x.parentElement){const s=(x.innerText||'').split('\n').map(v=>v.trim()).filter(Boolean)[0];if(s)return s;}return '';};
 const fields=d=>[...d.querySelectorAll('input,textarea')].filter(i=>i.type!=='hidden');
-const isBot=(l,b)=>authorId(l)===b.id||(!!norm(b.name)&&norm(author(l)).startsWith(norm(b.name)));
+// The author's ID when the avatar shows it; otherwise the exact name, with Discord's APP tag, never a prefix.
+const isBot=(l,b)=>{const id=authorId(l);if(id)return id===b.id;const a=norm(author(l)),n=norm(b.name);return !!n&&(a===n||a===n+'app');};
 const view=l=>{const acc=l.querySelector('[id^="message-accessories-"]')||l;
  return {message_id:mid(l),author:author(l),ephemeral:/Only you can see this/.test(l.innerText),thinking:/is thinking/i.test(l.innerText),
   failed:/did not respond|interaction failed/i.test(l.innerText),text:(l.querySelector('[id^="message-content-"]')||{}).innerText||'',

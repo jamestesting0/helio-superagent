@@ -142,7 +142,9 @@ def with_main(home: Path, cwd: Path, fetch=True, clock=time.time, busy=in_use) -
             if old.is_dir() and clock()-old.stat().st_mtime>KEEP_MERGED_S and not busy(old):remove_worktree(cwd,old)
         target=root/f'{head[:12]}-{main[:12]}'
         # --no-ff below makes every checkout a merge whose second parent is main, even for a branch main contains.
-        if target.is_dir() and git(target,'rev-parse','HEAD^2',check=False).stdout.strip()==main:
+        # Reused only as made: an edit left in it would run under the same reported revision.
+        if target.is_dir() and git(target,'rev-parse','HEAD^2',check=False).stdout.strip()==main and \
+                not git(target,'status','--porcelain').stdout.strip():
             os.utime(target)
             return target
         if busy(target):raise RunError(f'a beta is still running in {target}; stop it before starting another')

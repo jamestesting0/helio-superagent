@@ -146,6 +146,28 @@ class VerificationTests(unittest.TestCase):
         # Case b is new; so is the second skip of the repeated case r, which main skips once.
         self.assertEqual(newly, ["test_sub.Sub.test_it (case='b')", "test_sub.Sub.test_it (case='r')"])
 
+    def test_main_imports_every_test_module_as_the_full_run_does_before_comparing_skips(self) -> None:
+        """2026-12-08 review: main's comparison imported only the skipped test's module, so a dependency another
+        module sets up at import was missing there, and the test skipped on main as it did on the branch."""
+        import subprocess, sys, tempfile
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            trees = {}
+            for name, ready in (("main", True), ("branch", False)):
+                tree = trees[name] = Path(directory) / name
+                (tree / "tests").mkdir(parents=True)
+                (tree / "tests/__init__.py").write_text("")
+                (tree / "tests/shared.py").write_text("READY = False\n")
+                (tree / "tests/test_a_setup.py").write_text(f"import shared\nshared.READY = {ready}\n")
+                (tree / "tests/test_b.py").write_text(
+                    "import unittest, shared\nclass B(unittest.TestCase):\n"
+                    "    def test_it(self):\n        if not shared.READY: self.skipTest('not set up')\n")
+            subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(trees["branch"]), str(Path(directory) / "head.json")],
+                           cwd=trees["branch"], capture_output=True, check=True)
+            skipped = json.loads((Path(directory) / "head.json").read_text())["skipped"]
+            newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
+        self.assertEqual(newly, ["test_b.B.test_it"])
+
     def test_main_is_loaded_as_discovery_loads_the_branch_so_a_sibling_helper_resolves_on_both(self) -> None:
         """2026-12-08 review: main's rerun imported modules by dotted name, where a sibling `import caps` fails and
         skips the test, so a skip the branch caused looked like main's own."""

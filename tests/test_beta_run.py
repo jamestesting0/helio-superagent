@@ -146,5 +146,10 @@ class MainCheckTests(unittest.TestCase):
   first=self.run_on()
   self.assertEqual((first/'a').read_text(),'2')
   self.assertEqual(self.run_on(),first)
+ def test_a_merged_checkout_edited_since_is_made_again_rather_than_reused(self):
+  """2026-12-08 review: a debugging edit left in the cached checkout ran under the same reported revision."""
+  first=self.run_on();(first/'a').write_text('debugging')
+  again=self.run_on()
+  self.assertEqual((again/'a').read_text(),'2')
 
 if __name__=='__main__':unittest.main()

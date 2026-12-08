@@ -33,15 +33,15 @@ export async function onQuestion(deps: Deps, click: Click, store: QuestionStore)
   if (!question || question.channel_id !== click.channelId || question.message_id !== click.messageId) {
     await notice(deps, click, NOTICE.inactive); return;
   }
+  // A conversation question lives in a user's channel, whose policy can change while it is open; answer only while
+  // intake would still accept a message there. Checked first: who may answer is then read after the wait.
+  if (question.audience === "conversation" && !await deps.channelAllowed(click.channelId)) {
+    await notice(deps, click, NOTICE.inactive); return;
+  }
   if (!mayAnswer(deps, question, click.userId)) {
     await notice(deps, click, NOTICE.forUser(referenceLink({ kind: "user",
       id: question.audience === "staff" || question.audience === "owner" ? deps.ownerId : question.recipient,
       label: question.audience === "staff" || question.audience === "owner" ? "Owner" : "Recipient" }))); return;
-  }
-  // A conversation question lives in a user's channel, whose policy can change while it is open; answer only while
-  // intake would still accept a message there.
-  if (question.audience === "conversation" && !await deps.channelAllowed(click.channelId)) {
-    await notice(deps, click, NOTICE.inactive); return;
   }
   if (question.status === "expired" || (question.status === "awaiting_answer" && question.updated + QUESTION_TTL_MS <= deps.now())) {
     await notice(deps, click, "This question expired without an answer."); return;

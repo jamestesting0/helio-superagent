@@ -97,6 +97,15 @@ test("conversation questions turn away strangers but take the requester or trust
   expect(questionRow(qid)).toMatchObject({ status: "answered", answer_author: TRUSTED });
 });
 
+test("trust is read after the channel check, so trust revoked while it ran turns the click away", async () => {
+  const qid = question(["Run it anyway", "Skip"], "conversation");
+  let revoked = false;
+  const waiting: Deps = { ...deps(), trusted: () => new Set(revoked ? [] : [TRUSTED]),
+    channelAllowed: async () => { revoked = true; return true; } };
+  await handleInteraction(event(`h1:q:${qid}:o0`, TRUSTED, { message: { id: QUESTION_MESSAGE } }), waiting);
+  expect(questionRow(qid).status).toBe("awaiting_answer");
+});
+
 test("an answer acknowledged before its public post keeps its text until the post succeeds", async () => {
   const qid = question();
   replies = [[/POST \/channels\/100\/messages$/, () => { throw new CallError(503, "unavailable"); }], [/messages\?after/, () => []]];
