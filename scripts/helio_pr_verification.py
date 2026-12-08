@@ -372,8 +372,10 @@ def check_suite(suite: Suite) -> None:
         if "touched_tests" in suite else counts["skips"]
     if counts["run"] <= 0 or skipped or any(counts[key] for key in ("failures", "errors", "unexpected")):
         shown = {key: value for key, value in counts.items() if key != "skipped"}
-        raise Refused(f"full unit suite must pass: {shown}" + (f"; skipped in changed test files: {skipped[:5]}"
-                                                               if isinstance(skipped, list) else ""))
+        detail = f"; skipped in changed test files: {PROOF['skip_labels'](skipped[:5])}" if isinstance(skipped, list) else ""
+        raise Refused(f"full unit suite must pass: {shown}{detail}")
+    if counts.get("successes", counts["run"]) <= 0:
+        raise Refused("full unit suite must pass: no test passed")
     if suite["finished_at"] < suite["started_at"] or not suite["inputs"]["runner_sha256"]:
         raise Refused("suite evidence has invalid timing or runner identity")
     for regression in suite["regressions"]:
@@ -410,7 +412,7 @@ def full_suite(project: Path, head: str) -> Suite:
             finally:
                 command(["git", "worktree", "remove", "--force", str(tree)], project)
         if newly:
-            raise Refused(f"tests that run on main are skipped on this branch: {newly[:5]}")
+            raise Refused(f"tests that run on main are skipped on this branch: {PROOF['skip_labels'](newly[:5])}")
     # touched_tests: the test files the change touched; check_suite fails a skip only in one of them.
     suite: Suite = {"counts": counts, "inputs": inputs, "started_at": started, "finished_at": time.time(),
                     "regressions": [], "touched_tests": touched}

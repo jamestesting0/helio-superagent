@@ -5,7 +5,7 @@ A changed test module must fail with assertion failures only on main and pass on
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
@@ -19,10 +19,20 @@ root, output, *paths = sys.argv[1:]
 sys.path.insert(0, root)
 loader = unittest.TestLoader()
 suite = unittest.TestSuite(loader.loadTestsFromName(p[:-3].replace('/', '.')) for p in paths) if paths else loader.discover('tests')
-result = unittest.TextTestRunner(verbosity=2, stream=sys.stderr).run(suite)
+class Outcome(unittest.TextTestResult):
+    successes = 0
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.successes += 1
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is None:
+            self.successes += 1
+
+result = unittest.TextTestRunner(verbosity=2, stream=sys.stderr, resultclass=Outcome).run(suite)
 pathlib.Path(output).write_text(json.dumps(dict(run=result.testsRun, failures=len(result.failures),
     errors=len(result.errors), skips=len(result.skipped), unexpected=len(result.unexpectedSuccesses),
-    skipped=[test.id() for test, _ in result.skipped])))
+    successes=result.successes, skipped=[test.id() for test, _ in result.skipped])))
 """
 
 
@@ -37,12 +47,13 @@ class Counts:
     errors: int
     skips: int
     unexpected: int
-    skipped: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = field(default=(), repr=False)
+    successes: int = 0
 
     def passed(self, touched: list[str] | None = None) -> bool:
         """Every skip fails the run, or with `touched` (the change's test files) only a skip in one of them."""
         skips_ok = not self.skips if touched is None else not touched_skips(self.skips, self.skipped, touched)
-        return self.run > 0 and not (self.failures or self.errors or self.unexpected) and skips_ok
+        return self.successes > 0 and not (self.failures or self.errors or self.unexpected) and skips_ok
 
 
 def touched_skips(count: int, ids: list[str] | tuple[str, ...], touched: list[str]) -> list[str]:
@@ -68,6 +79,12 @@ def _test_name(test: str) -> str:
     """A skipped-test id without the `tests.` package prefix. A fixture skip keeps its phase (`setUpClass (mod.Class)`)
     and a subtest its description (`mod.Class.test (case='b')`): each skips on its own."""
     return re.sub(r"^(\w+ \()tests\.", r"\1", test).removeprefix("tests.")
+
+
+def skip_labels(ids: list[str]) -> list[str]:
+    """Display test names without the values or messages that unittest puts in a subtest's ID."""
+    fixtures = ("setUpModule (", "tearDownModule (", "setUpClass (", "tearDownClass (")
+    return [test if test.startswith(fixtures) or test == "unnamed skips" else test.split(" ", 1)[0] for test in ids]
 
 
 def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> list[str]:
@@ -129,7 +146,7 @@ def proof(project: Path, head: str, tests: list[str], *, full: bool = True,
                 _run(["git", "clean", "-fdxq"], trees[0])
                 newly = new_skips(python, trees[0], elsewhere, root / "skips.json")
             if newly:
-                raise Failed(f"tests that run on main are skipped on the branch: {newly[:5]}")
+                raise Failed(f"tests that run on main are skipped on the branch: {skip_labels(newly[:5])}")
             return before, after, whole
         finally:
             for tree in reversed(trees):

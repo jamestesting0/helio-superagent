@@ -7,6 +7,9 @@ import runpy
 import unittest
 import argparse
 import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -98,6 +101,30 @@ class VerificationTests(unittest.TestCase):
         unnamed = {**suite["counts"], "skipped": []}
         with self.assertRaisesRegex(V["Refused"], "unnamed skips"):
             V["check_suite"]({**suite, "counts": unnamed, "touched_tests": []})
+
+    def test_a_suite_with_only_existing_skips_supplies_no_passing_evidence(self) -> None:
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "tests").mkdir()
+            (tree / "tests/test_tools.py").write_text(
+                "import unittest\nclass Tools(unittest.TestCase):\n"
+                "    @unittest.skip('tool unavailable')\n    def test_tool(self): self.fail()\n")
+            output = tree / "counts.json"
+            subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(tree), str(output)],
+                           cwd=tree, capture_output=True, check=True)
+            counts = json.loads(output.read_text())
+        with self.subTest(gate="submission"), self.assertRaisesRegex(V["Refused"], "no test passed"):
+            V["check_suite"]({**verified_suite(), "counts": counts, "touched_tests": []})
+        with self.subTest(gate="autofix"):
+            self.assertFalse(proof["Counts"](**counts).passed([]))
+
+    def test_skip_refusal_identifies_the_test_without_printing_subtest_parameters(self) -> None:
+        suite = verified_suite()
+        suite["counts"].update(skips=1, skipped=["test_tools.Tools.test_tool (uri='synthetic-private-value')"])
+        with self.assertRaisesRegex(V["Refused"], "test_tools.Tools.test_tool") as refused:
+            V["check_suite"]({**suite, "touched_tests": ["tests/test_tools.py"]})
+        self.assertNotIn("synthetic-private-value", str(refused.exception))
 
     def test_a_test_the_change_newly_skips_in_an_unchanged_file_is_caught_against_main(self) -> None:
         """2026-12-08 review: disabling a capability in app code turned an unchanged test into a skip that passed."""
