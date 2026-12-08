@@ -33,15 +33,15 @@ def unmatched(patterns: list[str], files: list[str]) -> list[str]:
 
 def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe=None, identify=None) -> tuple[str, dict[str, str | None]]:
     """Main's revision and each check's problem (None when it passes)."""
-    fetched = git(project, "fetch", "-q", "origin", "main")
+    beta = runpy.run_path(str(HERE / "helio_beta_run.py"))
     # A cached origin/main could be days old: report nothing rather than a stale verdict. git's message is left out,
     # since it can quote a remote URL with credentials in it.
-    if fetched.returncode:
-        raise RuntimeError(f"fetching origin/main failed (git exit {fetched.returncode})")
+    failed = beta["fetch_main"](project)
+    if failed:
+        raise RuntimeError(f"fetching origin/main failed (git exit {failed})")
     main = git(project, "rev-parse", "--verify", "origin/main").stdout.strip()
     files = git(project, "ls-tree", "-r", "--name-only", main).stdout.splitlines()
     results: dict[str, str | None] = {}
-    beta = runpy.run_path(str(HERE / "helio_beta_run.py"))
     problems = [] if entry in files else [f"the beta entry file {entry} (HELIO_BETA_ENTRY) is not on main"]
     try:
         beta["environment"](home, os.getuid(), probe or beta["database_probe"], identify or beta["discord_bot_id"])

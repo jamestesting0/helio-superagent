@@ -135,13 +135,16 @@ class VerificationTests(unittest.TestCase):
                 (tree / "tests/test_sub.py").write_text(
                     "import unittest, app\nclass Sub(unittest.TestCase):\n    def test_it(self):\n"
                     "        for case in 'abc':\n            with self.subTest(case=case):\n"
-                    "                if case in app.OFF: self.skipTest('off')\n")
+                    "                if case in app.OFF: self.skipTest('off')\n"
+                    "        for n in range(3):\n            with self.subTest(case='r'):\n"
+                    "                if n < len(app.OFF): self.skipTest('repeat')\n")
             subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(trees["branch"]), str(Path(directory) / "head.json")],
                            cwd=trees["branch"], capture_output=True, check=True)
             skipped = json.loads((Path(directory) / "head.json").read_text())["skipped"]
-            self.assertEqual(len(skipped), 2)
+            self.assertEqual(len(skipped), 4)
             newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
-        self.assertEqual(newly, ["test_sub.Sub.test_it (case='b')"])
+        # Case b is new; so is the second skip of the repeated case r, which main skips once.
+        self.assertEqual(newly, ["test_sub.Sub.test_it (case='b')", "test_sub.Sub.test_it (case='r')"])
 
     def test_main_is_loaded_as_discovery_loads_the_branch_so_a_sibling_helper_resolves_on_both(self) -> None:
         """2026-12-08 review: main's rerun imported modules by dotted name, where a sibling `import caps` fails and

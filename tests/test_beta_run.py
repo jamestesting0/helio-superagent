@@ -95,6 +95,16 @@ class MainCheckTests(unittest.TestCase):
   self.git('update-ref','refs/remotes/origin/main','main')
   self.git('checkout','-q','pr')
  def run_on(self,**kwargs):return M['with_main'](self.home,self.repo,fetch=False,**kwargs)
+ def test_main_is_fetched_even_when_the_remote_is_configured_for_other_branches(self):
+  """2026-12-08 review: with such a refspec `git fetch origin main` filled FETCH_HEAD only, so beta and the canary
+  used an old origin/main after a successful fetch."""
+  remote=self.home/'remote.git';subprocess.run(['git','init','-q','--bare',str(remote)],check=True)
+  self.git('push','-q',str(remote),'main:main')
+  self.git('remote','add','origin',str(remote));self.git('config','remote.origin.fetch','+refs/heads/other:refs/remotes/origin/other')
+  self.git('checkout','-q','main');(self.repo/'a').write_text('3');self.git('commit','-qam','newer guard');self.git('push','-q','origin','main')
+  newest=self.git('rev-parse','HEAD');self.git('checkout','-q','pr')
+  self.assertEqual(M['fetch_main'](self.repo),0)
+  self.assertEqual(self.git('rev-parse','origin/main'),newest)
  def test_beta_does_not_start_when_current_main_cannot_be_fetched(self):
   """2026-12-08 review: an older fetched main can lack a guard current main has."""
   self.git('remote','add','origin',str(self.home/'missing'))

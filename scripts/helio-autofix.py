@@ -194,7 +194,8 @@ def _execute(args: argparse.Namespace) -> str:
                 run(["gh", "label", "create", name, "--repo", repo], project)
         body = POSTS["pr_body"](args.issue, None, author, (), verified["counts"]["run"],
                                extra_checks=(("Regression before fix", f"Tests: {before['run']}; failures: {before['failures']}; errors: {before['errors']}"),
-                                             ("Regression after fix", f"Tests: {after['run']}; all passed"), *visual_rows))
+                                             ("Regression after fix", f"Tests: {after['run']}; all passed"), *visual_rows),
+                               skipped=verified["counts"]["skips"])
         url = PUBLICATION["publish"](store, args.issue, branch, head, body, f"Fix #{args.issue}", authority,
                                      scope, existing, args.adopt_body, ("helio-autofix",),
                                      verification=verification)

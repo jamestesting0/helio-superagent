@@ -173,7 +173,8 @@ class StrictBrowser:
     """BrowserSkill's cooperation rules: scripts and navigation need an unused observation from the latest sync,
     input invalidates observations, and the first script after navigating meets Discord's still-loading media."""
 
-    def __init__(self, qa, account_path, detected=True, clicks_to_fill=1, cover=None, answer=None, dialog=('Page number',)):
+    def __init__(self, qa, account_path, detected=True, clicks_to_fill=1, cover=None, answer=None, dialog=('Page number',), page=None):
+        self.page = {} if page is None else page  # the open dialog's mark, kept across calls like the real tab
         self.qa, self.path, self.issued, self.calls, self.syncs, self.media_loading = qa, account_path, set(), [], 0, False
         self.answer, self.dialog = answer or {'state': 'done', 'message_id': '9', 'author': 'Elo Beta', 'embeds': []}, list(dialog)
         self.filled = self.sent = False
@@ -218,13 +219,17 @@ class StrictBrowser:
         if 'const t="' in script:
             return {'ok': True, 'result': script.split('const t="', 1)[1].split('"', 1)[0]}
         if 'const base=new Set' in script:
-            return {'ok': True, 'result': json.dumps(self.answer)}
+            if self.answer['state'] != 'modal':
+                return {'ok': True, 'result': json.dumps(self.answer)}
+            self.page['tag'] = json.loads(script.split(',tag=', 1)[1].split(';', 1)[0])
+            return {'ok': True, 'result': json.dumps({**self.answer, 'tag': self.page['tag']})}
         if 'ids:lis()' in script:
             return {'ok': True, 'result': json.dumps({'ids': [], 'before': 'old'})}
         if 'elementFromPoint' in script:
             return {'ok': True, 'result': json.dumps({'covered_by': self.cover, 'inside': ''})}
         if 'map(fieldName)' in script:
-            return {'ok': True, 'result': json.dumps(self.dialog)}
+            marked = self.page.get('tag') and f'data-helio-qa-modal=\\"{self.page["tag"]}\\"' in script
+            return {'ok': True, 'result': json.dumps({'fields': self.dialog} if marked else {})}
         if 'DataTransfer' in script:
             return {'ok': True, 'result': 'PASTED'}
         if 'if(o)return o.innerText.trim()' in script:
@@ -241,7 +246,8 @@ class BrowserSkillContractTests(unittest.TestCase):
     def drive(self, home, namespace, **patches):
         qa = runpy.run_path(str(SCRIPT))
         browser = StrictBrowser(qa, '/channels/1033924790513311756/100', patches.pop('detected', True), patches.pop('clicks_to_fill', 1),
-                                patches.pop('cover', None), patches.pop('answer', None), patches.pop('dialog', ('Page number',)))
+                                patches.pop('cover', None), patches.pop('answer', None), patches.pop('dialog', ('Page number',)),
+                                patches.pop('page', None))
         qa['main'].__globals__.update(_bsk_once=browser, bot_identity=lambda _home: {'id': '88', 'name': 'Elo Beta'}, subprocess=mock.Mock(
             run=mock.Mock(return_value=mock.Mock(returncode=0, stdout='ready', stderr=''))), **patches)
         out = io.StringIO()
@@ -303,27 +309,30 @@ class BrowserSkillContractTests(unittest.TestCase):
                 code, out, browser = drive(args(action, message='8', **options), **api)
                 self.assertEqual((code, browser.calls), (2, []), out)
                 self.assertIn('not Elo Beta', out['error'])
-            # A form is filled only while the one Elo Beta's control opened is open: any other dialog could be another
-            # bot's. The click above answered with a message, so no form is recorded.
-            code, out, browser = drive(args('form', field=['Page=5']), **api)
+            # 2026-12-08 review: a form is filled only while the very dialog Elo Beta's control opened is open. Any
+            # other, even one with the same fields, could be another bot's. The click above answered with a message.
+            tab = {}
+            code, out, browser = drive(args('form', field=['Page=5']), page=tab, **api)
             self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
             self.assertIn('no form opened', out['error'])
             modal = {'state': 'modal', 'title': 'Jump', 'fields': ['Page number']}
-            code, out, _ = drive(args('click', message='9', button='Jump'), answer=modal, **api)
+            code, out, _ = drive(args('click', message='9', button='Jump'), answer=modal, page=tab, **api)
             self.assertEqual(out['state'], 'modal', out)
-            code, out, browser = drive(args('form', field=['Reason=x']), dialog=('Reason',), **api)
+            tab['tag'] = None  # it closed, and another dialog with the same field opened in its place
+            code, out, browser = drive(args('form', field=['Page=5']), page=tab, **api)
             self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
-            self.assertIn('not the', out['error'])
+            self.assertIn('no longer open', out['error'])
+            drive(args('click', message='9', button='Jump'), answer=modal, page=tab, **api)
             code, out, _ = drive(args('click', message='9', button='Next'), cover="DIV What's new", **api)
             self.assertEqual(code, 2, out)
             self.assertIn("What's new", out['error'])
-            code, out, browser = drive(args('form', field=['Page=5']), **api)
+            code, out, browser = drive(args('form', field=['Page=5']), page=tab, **api)
             self.assertEqual((code, out['state'], browser.calls.count('fill')), (0, 'done', 1), out)
             # The form edits the message whose button opened it, and that message's text was taken before submitting.
             self.assertIn('target="9"', [x for x in browser.scripts if 'const base=new Set' in x][-1])
             self.assertIn('const target="9"', [x for x in browser.scripts if 'ids:lis()' in x][-1])
-            drive(args('click', message='9', button='Jump'), answer=modal, **api)
-            code, out, browser = drive(args('form', field=['Season=13']), **api)
+            drive(args('click', message='9', button='Jump'), answer=modal, page=tab, **api)
+            code, out, browser = drive(args('form', field=['Season=13']), page=tab, **api)
             self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
             self.assertIn('Page number', out['error'])
             parsed = subprocess.run(['bun', '-e', 'const t=new Bun.Transpiler({loader:"js"});for(const s of JSON.parse(await Bun.stdin.text()))t.transformSync(s)'],

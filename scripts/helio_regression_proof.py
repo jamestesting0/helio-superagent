@@ -4,6 +4,7 @@ A changed test module must fail with assertion failures only on main and pass on
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -88,8 +89,16 @@ def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> li
         modules.add(found)
     # The branch's skips come from discovering tests/; main's must be loaded the same way to compare.
     _run([str(python), "-I", "-c", RUNNER, str(base_tree), str(output), "--as-discovered", *sorted(modules)], base_tree)
-    on_main = {_test_name(test) for test in json.loads(output.read_text())["skipped"]}
-    return [test for test in ids if _test_name(test) not in on_main]
+    # Counted, not a set: subtests can repeat an id, and one more skip of it on the branch is still a new one.
+    on_main = Counter(_test_name(test) for test in json.loads(output.read_text())["skipped"])
+    newly = []
+    for test in ids:
+        name = _test_name(test)
+        if on_main[name]:
+            on_main[name] -= 1
+        else:
+            newly.append(test)
+    return newly
 
 
 def changed_tests(tree: Path, base: str, head: str) -> list[str]:

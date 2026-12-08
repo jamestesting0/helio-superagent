@@ -272,13 +272,13 @@ def announcement(issue: int, data: dict, url: str) -> str:
 
 
 def pr_body(issue: int, data: dict, plan_url: str, result: dict, summary: str, tests_passed: int, structured: bool = False, history: str = "",
-            extra_checks: tuple[tuple[str, str], ...] = ()) -> str:
+            extra_checks: tuple[tuple[str, str], ...] = (), skipped: int = 0) -> str:
     coverage = tuple(POSTS["Coverage"](f"{scope['where']}: {scope['today']} \u2192 {scope['after']}", row["status"], row["evidence"])
                      for scope, row in zip(data["scope"]["changes"], result["scope"], strict=True))
     coverage += tuple(POSTS["Coverage"](condition, row["status"], row["evidence"])
                       for condition, row in zip(data["done_when"], result["done_when"], strict=True))
     return POSTS["pr_body"](issue, data["revision"], POSTS["report"](summary, structured), coverage, tests_passed, plan_url, history,
-                            extra_checks)
+                            extra_checks, skipped)
 
 
 # PR 69's coverage table cited `.omo/evidence/issue68/...log`; repository paths such as tests/test_x.py stay allowed.
@@ -1447,10 +1447,7 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
     visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
     verified = suite(project, head)
     VERIFICATION["check_suite"](verified)
-    # unittest counts a skipped test as run. Verification lets through only skips main shares (a tool missing here).
-    passed = verified["counts"]["run"] - verified["counts"]["skips"]
-    if verified["counts"]["skips"]:
-        visual_rows = (*visual_rows, ("Skipped tests", f"{verified['counts']['skips']}, also skipped on main"))
+    passed, skipped = verified["counts"]["run"], verified["counts"]["skips"]
     if authorization and authorization.kind == "bug-report":
         try:
             verified = VERIFICATION["regression"](project, head, PROOF["changed_tests"](tree, base, head), verified, base=base)
@@ -1489,10 +1486,10 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
                          for entry in result["scope"])
         text = POSTS["pr_body"](args.issue, None, author, coverage, passed,
                                history=f"https://github.com/{gh.repo}/issues/{previous}" if previous else "",
-                               extra_checks=visual_rows)
+                               extra_checks=visual_rows, skipped=skipped)
     else:
         text = pr_body(args.issue, data, plan_url, result, summary, passed, args.report_file is not None,
-                       f"https://github.com/{gh.repo}/issues/{previous}" if previous else "", visual_rows)
+                       f"https://github.com/{gh.repo}/issues/{previous}" if previous else "", visual_rows, skipped)
     url = PUBLICATION["publish"](store, args.issue, branch, head, text, data["title"], proof, scope,
         existing, args.adopt_body, plan_body=current_body if not authorization else "", authorize=verify_request,
         verification=verification)

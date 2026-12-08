@@ -113,12 +113,17 @@ def remove_worktree(cwd: Path, path: Path):
     shutil.rmtree(path,ignore_errors=True)
     git(cwd,'worktree','prune',check=False)
 
+def fetch_main(cwd: Path) -> int:
+    """git's exit code for updating origin/main from the remote. The refspec is explicit: one configured for other
+    branches would fetch into FETCH_HEAD alone and leave origin/main as old as it was."""
+    return git(cwd,'fetch','-q','origin','+refs/heads/main:refs/remotes/origin/main',check=False).returncode
+
 def with_main(home: Path, cwd: Path, fetch=True, clock=time.time, busy=in_use) -> Path:
     """The checkout beta runs: this one when it already contains origin/main, otherwise a local merge of it with
     main (never pushed). Main carries the guards that keep beta off production, such as the inactive-thread cleanup
     only the main bot runs, so a branch behind main is not run as it is."""
     # An older fetched main can lack a guard current main has, so beta does not start without the current one.
-    if fetch and git(cwd,'fetch','-q','origin','main',check=False).returncode:
+    if fetch and fetch_main(cwd):
         raise RunError('could not fetch origin/main; beta starts only with current main merged, try again shortly')
     if git(cwd,'rev-parse','-q','--verify','origin/main',check=False).returncode:
         raise RunError('this checkout has no origin/main to compare against, and fetching it failed')

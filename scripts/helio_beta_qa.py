@@ -133,14 +133,15 @@ def page(body):
     return '(async()=>{' + PAGE + body + '})()'
 
 
-def wait_script(baseline, target, bot, timeout_ms, before=None, dialog=False):
-    """Resolve with the answer to the last input: a new or edited Elo Beta message, a modal, or pending."""
-    return page(f"""const base=new Set({json.dumps(baseline)}),target={json.dumps(target)},bot={json.dumps(bot)};
+def wait_script(baseline, target, bot, timeout_ms, before=None, dialog=False, tag=''):
+    """Resolve with the answer to the last input: a new or edited Elo Beta message, a modal, or pending. A modal is
+    marked with `tag`, so `form` acts on this very dialog and no other."""
+    return page(f"""const base=new Set({json.dumps(baseline)}),target={json.dumps(target)},bot={json.dumps(bot)},tag={json.dumps(tag)};
 const before={json.dumps(before)}??(target&&li(target)?li(target).innerText:null);const end=Date.now()+{int(timeout_ms)};
 let gone={json.dumps(not dialog)};
 while(Date.now()<end){{const d=document.querySelector('[role=dialog]');if(!d)gone=true;
- if(gone&&d&&d.querySelector('input,textarea'))return JSON.stringify({{state:'modal',title:(d.querySelector('h1,h2,[id*=title]')||{{}}).innerText||'',
-  fields:fields(d).map(fieldName)}});
+ if(gone&&d&&d.querySelector('input,textarea')){{d.setAttribute('data-helio-qa-modal',tag);return JSON.stringify({{state:'modal',tag,title:(d.querySelector('h1,h2,[id*=title]')||{{}}).innerText||'',
+  fields:fields(d).map(fieldName)}});}}
  const fresh=lis().filter(l=>!base.has(l.id)&&isBot(l,bot)).map(view);
  const edited=target&&li(target)&&li(target).innerText!==before?[view(li(target))]:[];
  const done=[...fresh,...edited].filter(v=>!v.thinking);
@@ -344,17 +345,17 @@ def require_beta_message(home, channel, message):
 
 def answer(home, session, ctx, baseline, target, timeout):
     return evaluate(session, ctx, wait_script(baseline['ids'], target, bot_identity(home), timeout * 1000, baseline['before'],
-                                                baseline.get('dialog', False)),
+                                                baseline.get('dialog', False), secrets.token_hex(8)),
                     timeout=f'{timeout + 15}s')
 
 
 def note_modal(home, profile, result):
-    """The fields of the form an Elo Beta command or control just opened. `form` fills only that form: a dialog QA did
-    not open this way could be another bot's, such as production Elo Bot's."""
+    """The mark on the form an Elo Beta command or control just opened. `form` fills only that dialog: any other, even
+    one with the same fields, could be another bot's, such as production Elo Bot's."""
     sessions = load_sessions(home)
     if profile in sessions:
-        if result.get('state') == 'modal':
-            sessions[profile]['modal'] = result.get('fields') or []
+        if result.get('state') == 'modal' and result.get('tag'):
+            sessions[profile]['modal'] = result['tag']
         else:
             sessions[profile].pop('modal', None)
         save_sessions(home, sessions)
@@ -542,13 +543,15 @@ def form(home, profile, fields, submit, timeout, screenshot, message=None):
     entry = session_for(home, profile)
     session, target = entry['session'], message or entry.get('last_message')
     opened = entry.get('modal')
-    if opened is None:
+    if not isinstance(opened, str):
         raise Refused('no form opened by an Elo Beta command or control in this session; open it with run, click or select '
                       'first; nothing was typed')
+    selector = '[role=dialog][data-helio-qa-modal="' + opened + '"]'
+    dialog = f"document.querySelector({json.dumps(selector)})"
     ctx, _ = sync(session)
-    names = evaluate(session, ctx, page("const d=document.querySelector('[role=dialog]');return JSON.stringify(d?fields(d).map(fieldName):[]);"))
-    if names != opened:
-        raise Refused(f'the open form has fields {names}, not the {opened} Elo Beta opened; nothing was typed')
+    names = evaluate(session, ctx, page(f"const d={dialog};return JSON.stringify(d?{{fields:fields(d).map(fieldName)}}:{{}});")).get('fields')
+    if names is None:
+        raise Refused('the form Elo Beta opened is no longer open; open it again; nothing was typed')
     plan = []
     for label, value in fields:
         index = next((n for n, name in enumerate(names) if _norm(name) and _norm(name).startswith(_norm(label))), None)
@@ -558,10 +561,10 @@ def form(home, profile, fields, submit, timeout, screenshot, message=None):
             raise Refused(f'form field {label!r} not found; the open form has fields {names}; nothing was typed')
         plan.append((index, value))
     for index, value in plan:
-        tok = find(session, ctx, f"const d=document.querySelector('[role=dialog]');return mark(d&&fields(d)[{index}],t);", f'form field {names[index]!r}')
+        tok = find(session, ctx, f"const d={dialog};return mark(d&&fields(d)[{index}],t);", f'form field {names[index]!r}')
         act('fill', session, ctx, tok, '--value', value)
     baseline = evaluate(session, ctx, baseline_script(target))
-    tok = find(session, ctx, f"""const d=document.querySelector('[role=dialog]');return mark(d&&[...d.querySelectorAll('button')].find(b=>b.innerText.trim()==={json.dumps(submit)}),t);""",
+    tok = find(session, ctx, f"""const d={dialog};return mark(d&&[...d.querySelectorAll('button')].find(b=>b.innerText.trim()==={json.dumps(submit)}),t);""",
                f'form button {submit!r}')
     act('click', session, ctx, tok)
     result = answer(home, session, ctx, baseline, target, timeout)
