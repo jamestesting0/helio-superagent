@@ -25,8 +25,8 @@ CONFIG = runpy.run_path(str(ROOT / 'scripts/helio_config.py'))
 CURRENT_CGROUP = Path('/proc/self/cgroup').read_text().strip().split(':', 2)[2]
 OWNER, TRUSTED, STAFF = '111111111111111111', '222222222222222222', '333333333333333333'
 CHAT, THREAD, NORMAL, MESSAGE = '500000000000000001', '500000000000000002', '500000000000000003', '600000000000000001'
-OWNER_DM, TRUSTED_DM = '500000000000000004', '500000000000000005'
-SETTINGS = {'token': 't', 'owner': OWNER, 'trusted': [TRUSTED], 'channels': [CHAT]}
+OWNER_DM, OTHER_DM = '500000000000000004', '500000000000000005'
+SETTINGS = {'token': 't', 'owner': OWNER, 'channels': [CHAT]}
 ANCHOR = {'channel': CHAT, 'message': MESSAGE}
 # MongoDB's built-in read role exactly as Atlas reported it for `read@elo_bot` on 2026-12-07.
 ACTIONS = ['changeStream', 'collStats', 'dbHash', 'dbStats', 'find', 'killCursors', 'listCollections', 'listIndexes',
@@ -98,7 +98,7 @@ class Discord:
         self.channels = channels or {CHAT: {'id': CHAT, 'type': 0}, NORMAL: {'id': NORMAL, 'type': 0},
                                      THREAD: {'id': THREAD, 'type': 11, 'parent_id': CHAT},
                                      OWNER_DM: {'id': OWNER_DM, 'type': 1, 'recipients': [{'id': OWNER}]},
-                                     TRUSTED_DM: {'id': TRUSTED_DM, 'type': 1, 'recipients': [{'id': TRUSTED}]}}
+                                     OTHER_DM: {'id': OTHER_DM, 'type': 1, 'recipients': [{'id': STAFF}]}}
 
     def __call__(self, path, token):
         if '/messages/' in path:
@@ -142,19 +142,18 @@ class AnchorTests(unittest.TestCase):
         reader = M['Reader'](Database(), Discord(found, **kwargs))
         return reader.verify(anchor or {'channel': found['channel_id'], 'message': MESSAGE}, SETTINGS)
 
-    def test_the_owner_or_a_trusted_user_in_the_trusted_chat_or_its_thread_qualifies(self):
+    def test_anyone_in_the_trusted_chat_or_its_thread_or_the_owner_in_their_dm_qualifies(self):
         self.assertEqual(self.verify(message()), TRUSTED)
-        self.assertEqual(self.verify(message(author=OWNER)), OWNER)
-        self.assertEqual(self.verify(message(channel=THREAD)), TRUSTED)
+        self.assertEqual(self.verify(message(author=STAFF)), STAFF)
+        self.assertEqual(self.verify(message(author=STAFF, channel=THREAD)), STAFF)
         self.assertEqual(self.verify(message(author=OWNER, channel=OWNER_DM)), OWNER)
 
     def test_every_other_conversation_is_refused_with_its_reason(self):
         cases = {
-            'staff who is not a trusted user': (message(author=STAFF), 'not from the owner or a trusted user'),
-            'a webhook posting as a trusted user': (message(webhook_id='1'), 'not from the owner'),
+            "Helio's own or another bot's message": ({**message(), 'author': {'id': STAFF, 'bot': True}}, 'bot or webhook'),
+            'a webhook posting as a person': (message(webhook_id='1'), 'bot or webhook'),
             'a normal chat': (message(channel=NORMAL), 'not in the trusted chat'),
-            "a trusted user's own DM": (message(channel=TRUSTED_DM), 'not in the trusted chat'),
-            "a trusted user's message in the owner's DM": (message(channel=OWNER_DM), 'not in the trusted chat'),
+            "someone else's DM with Helio": (message(author=STAFF, channel=OTHER_DM), 'not in the trusted chat'),
             'more than a day old': (message(hours_ago=25), 'more than a day old'),
         }
         for name, (found, reason) in cases.items():
@@ -173,7 +172,7 @@ class AnchorTests(unittest.TestCase):
         with self.assertRaisesRegex(M['Refused'], 'not found'):
             self.verify(message(), anchor={'channel': NORMAL, 'message': MESSAGE})
 
-    def test_a_verified_message_is_not_refetched_for_every_read_but_trust_changes_apply_at_once(self):
+    def test_a_verified_message_is_not_refetched_for_every_read_but_channel_changes_apply_at_once(self):
         now = [0.0]
         discord = Discord(message())
         reader = M['Reader'](Database(), discord, clock=lambda: now[0])
@@ -183,8 +182,8 @@ class AnchorTests(unittest.TestCase):
         now[0] = M['ANCHOR_RECHECK_S'] + 1
         reader.verify(ANCHOR, SETTINGS)
         self.assertEqual(discord.reads, 2)
-        with self.assertRaisesRegex(M['Refused'], 'not from the owner or a trusted user'):
-            reader.verify(ANCHOR, {**SETTINGS, 'trusted': []})
+        with self.assertRaisesRegex(M['Refused'], 'not in the trusted chat'):
+            reader.verify(ANCHOR, {**SETTINGS, 'channels': []})
 
     def test_a_message_allows_six_hundred_reads_an_hour(self):
         now = [0.0]

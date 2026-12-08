@@ -7,16 +7,15 @@ they can trail the bot by a few seconds.
 
 ## When to read
 
-Read on your own, without asking anyone, when a conversation the owner or a trusted user holds in the trusted chat
-(or one of its threads), or the owner holds in their DM with you, needs facts only live data holds: checking a report against what actually happened, a
+Read on your own, without asking anyone, when a conversation in the trusted chat (or one of its threads), or in
+the owner's DM with you, needs facts only live data holds: checking a report against what actually happened, a
 suspected data bug, whether or when something happened, a record's current state, or an analysis they asked for.
-Don't read when the code or beta answers it, for another conversation, or in normal chats and other DMs (a trusted
-user's DM included); the service refuses those anyway.
+Anyone in the trusted chat may be the asker. Don't read when the code or beta answers it, for another conversation,
+or in normal chats and other DMs; the service refuses those anyway.
 
-`--for` is that person's latest message in the conversation, as a link or `CHANNEL/MESSAGE`. The service checks it
-on Discord and refuses when the sender is not the owner or a trusted user, the channel is not the trusted chat, its thread or
-the owner's DM (where only the owner's own messages count), or the message is more than a day old. Staff who are not trusted users don't qualify; their question
-needs a trusted user to take it up first.
+`--for` is the asker's latest message in the conversation, as a link or `CHANNEL/MESSAGE`. The service checks it
+on Discord and refuses when a bot or webhook sent it, the channel is not the trusted chat, its thread or the
+owner's DM, or the message is more than a day old.
 
 ## Lookup or analysis lane
 
@@ -75,4 +74,4 @@ the owner's to fix: tell the requester once that the data could not be read and 
 Answer the question in the conversation: counts, dates and the few records that matter, with how you selected them
 and anything that limits the answer (a sample, a truncated result, missing fields). Never paste whole documents or
 bulk lists. Production data stays in that conversation; don't carry it into normal chats, issues or PRs unless the
-trusted user asks for it there.
+owner or a trusted user asks for it there.

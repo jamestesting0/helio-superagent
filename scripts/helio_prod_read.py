@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Read production Elo Bot data (never writes) for a conversation the owner or a trusted user holds in the trusted chat.
+"""Read production Elo Bot data (never writes) for a conversation in the trusted chat or the owner's DM with Helio.
 
---for is that person's latest message in the conversation: a Discord message link or CHANNEL/MESSAGE. JSON arguments
+--for is the asker's latest message in the conversation: a Discord message link or CHANNEL/MESSAGE. JSON arguments
 take Extended JSON ({"$oid": ...}, {"$date": ...}) inline or as @FILE. Results print one document per line; a long
 result is saved to a file and only its start is printed.
 """

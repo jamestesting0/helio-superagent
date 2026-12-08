@@ -147,7 +147,7 @@ def refresh_locked(HOME, account):
     except KeyError:
         reader=None  # production reads are not installed on this machine
     if reader:
-        install_prod_read(base,owner.pw_uid,{'token':token,'owner':owner_id,'trusted':lists['trusted-users'],
+        install_prod_read(base,owner.pw_uid,{'token':token,'owner':owner_id,
                           'channels':[x.strip() for x in values.get('DORI_DISCORD_TRUSTED_CHANNELS','').split(',') if x.strip()]},
                           reader)
     return policy

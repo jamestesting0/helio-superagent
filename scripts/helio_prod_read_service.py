@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Read-only production Elo Bot data for conversations the owner or a trusted user holds in the trusted chat.
+"""Read-only production Elo Bot data for conversations in the trusted chat or the owner's DM with Helio.
 
 Runs as its own account with a credential the agent never sees. Every query names the Discord message it serves;
-the service checks that message on Discord and refuses unless the owner or a trusted user sent it within the last
-day in a trusted channel or one of its threads. MongoDB must report that the credential can only read elo_bot, and
+the service checks that message on Discord and refuses unless a person (not a bot) sent it within the last day in
+a trusted channel, one of its threads, or the owner's DM with Helio. MongoDB must report that the credential can only read elo_bot, and
 only find, count, aggregate, describe and export run, without stages that write or execute code. Reads go to a
 secondary when the cluster has one and run side by side, so a long analysis never stalls a quick lookup.
 """
@@ -102,15 +102,15 @@ def check_anchor(anchor: dict, config: dict, fetch=get_json) -> tuple[str, datet
     author = message.get('author') or {}
     if message.get('id') != anchor['message'] or message.get('channel_id') != anchor['channel']:
         raise Refused('the conversation message was not found')
-    if author.get('bot') or message.get('webhook_id') or str(author.get('id')) not in {config['owner'], *config['trusted']}:
-        raise Refused('the conversation message is not from the owner or a trusted user')
+    # Anyone in the trusted chat qualifies; Helio's own messages, other bots and webhooks never do.
+    if author.get('bot') or message.get('webhook_id') or not author.get('id'):
+        raise Refused('the conversation message is from a bot or webhook, not a person')
     channel = fetch(f"/channels/{anchor['channel']}", token)
     # A listed text, announcement or thread channel, or a thread whose parent is listed; never a category.
     listed = anchor['channel'] in config['channels'] and channel.get('type') in (0, 5, 10, 11, 12)
     threaded = channel.get('type') in (10, 11, 12) and str(channel.get('parent_id')) in config['channels']
-    # The owner's own DM with Helio, for the owner's messages only: a trusted user's DM does not qualify.
-    owner_dm = (channel.get('type') == 1 and str(author.get('id')) == config['owner']
-                and [str(user.get('id')) for user in channel.get('recipients') or []] == [config['owner']])
+    # The owner's DM with Helio, whose only other member is the owner: anyone else's DM does not qualify.
+    owner_dm = channel.get('type') == 1 and [str(user.get('id')) for user in channel.get('recipients') or []] == [config['owner']]
     if not (listed or threaded or owner_dm):
         raise Refused('the conversation is not in the trusted chat or the owner\'s DM')
     return str(author['id']), datetime.datetime.fromisoformat(str(message.get('timestamp')))
@@ -276,7 +276,7 @@ class Reader:
         if not isinstance(anchor, dict) or set(anchor) != {'channel', 'message'} or \
                 not all(isinstance(anchor[key], str) and ID.fullmatch(anchor[key]) for key in anchor):
             raise Refused('--for must name a Discord channel and message')
-        # The settings are part of the key, so removing a trusted user or channel takes effect at once.
+        # The settings are part of the key, so removing a trusted channel takes effect at once.
         key = (anchor['channel'], anchor['message'], json.dumps(config, sort_keys=True))
         cached = self.anchors.get(key)
         if cached is None or self.clock() - cached[2] > ANCHOR_RECHECK_S:
@@ -353,10 +353,10 @@ def load_config(path: Path) -> dict:
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o027:
         raise Refused('unsafe service configuration')
     config = json.loads(path.read_text())
-    if not isinstance(config, dict) or set(config) != {'token', 'owner', 'trusted', 'channels'} or not config['token'] or \
+    if not isinstance(config, dict) or set(config) != {'token', 'owner', 'channels'} or not config['token'] or \
             not isinstance(config['owner'], str) or not ID.fullmatch(config['owner']) or \
-            not all(isinstance(config[key], list) and all(isinstance(x, str) and ID.fullmatch(x) for x in config[key])
-                    for key in ('trusted', 'channels')):
+            not isinstance(config['channels'], list) or \
+            not all(isinstance(x, str) and ID.fullmatch(x) for x in config['channels']):
         raise Refused('invalid service configuration')
     return config
 

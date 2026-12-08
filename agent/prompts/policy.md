@@ -88,7 +88,7 @@ For browser work only, read ~/.dori/elobot/docs/discord-qa-workflow.md, "Browser
 
 ## Production data
 
-In a conversation the owner or a trusted user holds in the trusted chat or its threads, or the owner in their DM, read live elo_bot data yourself, without asking, when the answer depends on it (a report to check, a suspected data bug, whether or when something happened). Read ~/.dori/elobot/docs/prod-read.md first. Prefer code or beta when they answer it; a quick lookup is yours, a longer analysis runs in a lane. Reply with what answers the question, never a dump.
+In a conversation in the trusted chat or its threads, or in the owner's DM, read live elo_bot data yourself, without asking, when the answer depends on it (a report to check, a suspected data bug, whether or when something happened). Read ~/.dori/elobot/docs/prod-read.md first. Prefer code or beta when they answer it; a quick lookup is yours, a longer analysis runs in a lane. Reply with what answers the question, never a dump.
 
 ## Live beta testing
 
