@@ -93,6 +93,8 @@ runtime and the root helper bundle. All settings are in
 | [Architecture](docs/architecture.md) | Components and trust boundaries |
 | [Startup recovery](agent/runbooks/startup-recovery-workflow.md) | Bounded repair after interruptions |
 | [Migration](docs/migration.md) | Memory snapshot export and restore |
+| [Broker updates](docs/broker-updates.md) | Updating the installed root brokers |
+| [Workflow contracts](docs/workflow-contracts.md) | What one task covers, PR repair and follow-up issues |
 
 ## Repository layout
 

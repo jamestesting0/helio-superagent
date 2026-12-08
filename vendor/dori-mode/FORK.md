@@ -128,8 +128,8 @@ This is a selective backport, not a full upstream synchronization.
 | `a60c617` and subsequent upstream report-parser corrections | Do not forward instructions, prompt echoes or unfilled report templates as progress | Keep the current report kinds, two-tick hold and successful-hook receipt rules. Recognize standalone reports and the final quoted element of a complete argv row. |
 | `cbcbb07` | Accept string or array JSON responses for a published-version Done signal | Keep malformed, mismatched and unsuccessful registry responses as failed checks. |
 
-The full applicability and rejection ledger is in
-`../../docs/dori-upstream-review-2026-11-06.md`. New regressions cover pane
+The full applicability and rejection ledger of that review is kept in the
+maintainer's local notes. New regressions cover pane
 safety and direct-checkout closure; existing report and signal suites cover
 the remaining fixes. No upstream root harness, installer, telemetry, journal,
 supervision or onboarding feature was imported.

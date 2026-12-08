@@ -1,7 +1,6 @@
 # Helio administration
 
-The command catalog and UI contract live in
-`helio-admin-commands-plan.md`. The implementation supports guild-scoped and
+Helio's administration supports guild-scoped and
 globally registered bot-DM commands, ephemeral embeds, native selectors, record autocomplete, and conventional
 message action rows. It does not use the lead model to route administration.
 
@@ -241,9 +240,7 @@ Probe pages retain their
 timestamped observation; Check GitHub replaces it, while ordinary navigation and
 Refresh do not silently discard it or perform another probe.
 
-Lane registry status and actual session execution are separate facts. The
-investigated Stop/resume bug is documented in `lane-resume-investigation.md`.
-A goal acknowledgment without a running session is reported as uncertain rather
+Lane registry status and actual session execution are separate facts. A goal acknowledgment without a running session is reported as uncertain rather
 than a verified resume. Completion with a surviving terminal is reported as
 cleanup pending.
 Lane detail retains the Done contract and recorded close/cleanup receipt, and
@@ -251,9 +248,7 @@ reads current linked GitHub state, local worktree state, completion bindings, an
 pane execution separately. Read-only detail does not execute arbitrary Done
 commands or URL checks; explicit closure still runs the existing verification.
 
-The newly requested copy cleanup and automatic retirement/capacity policy are
-proposals in `workflow-followups-plan.md`. Automatic reclamation is not part of
-the activated command catalog yet.
+Automatic worker reclamation is not part of the command catalog.
 
 ## Verification
 
@@ -261,8 +256,7 @@ Before gate corrections, offline checks passed: 469 Python tests, 609 inbound te
 35 installed-helper tests in a disposable home. The installer and managed-update
 suites also passed after the fresh-install lane-settings correction. The final
 controller bundle built without installation, and both administration service
-units passed `systemd-analyze verify`. Corrected-tree integration receipts are
-recorded in `helio-admin-acceptance.md`.
+units passed `systemd-analyze verify`.
 
 A disposable socket running with the service's Python 3.12 accepted the owner UID,
 rejected the isolated UID even with filesystem access granted, and rejected an
@@ -279,10 +273,6 @@ approved host installation when live testing resumes. The owner deferred live
 testing on 2026-11-06 and confirmed that none of the supplied QA accounts is the
 Helio owner. The current gate reviews implementation and offline evidence;
 native-client behavior remains unverified.
-
-`helio-admin-acceptance.md` records the command and interaction matrix, completed
-offline checks, and observed external prerequisites. Its live rows remain pending
-until the actual Helio application supplies the required evidence.
 
 ## Start and stop from Discord
 
