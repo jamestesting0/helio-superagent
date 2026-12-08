@@ -29,7 +29,7 @@ import { prepareMessageBody } from "./messages/forwarded.ts";
 import { checkImageSandbox } from "./messages/image-worker.ts";
 import { awaitsPreview, Previews, type PreviewEmbed } from "./messages/linked-files.ts";
 import { describeMessage, prepareReplyMessage, replyContext, type ReplyMessage } from "./messages/reply-context.ts";
-import { recordAnswer } from "./conversations/question-answer.ts";
+import { busyDatabase, recordAnswer, retryAnswer, type Answer } from "./conversations/question-answer.ts";
 import { DiscordRestError, discordRest, hasSleepingReaction } from "./discord/rest.ts";
 import { TurnAssembler, type TurnMessage } from "./intake/turns.ts";
 import { Preceding } from "./intake/preceding.ts";
@@ -140,20 +140,16 @@ function withoutBlocked(message: ReplyMessage): ReplyMessage {
     message_reference: message.message_reference, author: message.author, content: "[message from a blocked user omitted]" };
 }
 // Typed answers wait at most 250 ms per attempt: a longer synchronous wait would stall button clicks too.
-const busyDatabase = (error: unknown) => error instanceof Error && "code" in error && String(error.code).startsWith("SQLITE_BUSY");
 const trustedNow = (id: string) => clickDeps.trusted().has(id);
-function answerFor(answer: Parameters<typeof recordAnswer>[2]): string | undefined {
-  try { handlePlanReply(answer, clickDeps); return recordAnswer(stateDir, cfg.ownerId, answer, trustedNow, 250); }
+const recordTyped = (answer: Answer) => { handlePlanReply(answer, clickDeps); return recordAnswer(stateDir, cfg.ownerId, answer, trustedNow, 250); };
+function answerFor(answer: Answer): string | undefined {
+  try { return recordTyped(answer); }
   catch (error) {
     if (!busyDatabase(error)) { warn(`question answer could not be recorded: ${String(error)}`); return undefined; }
-    void (async () => {
-      for (let attempt = 0; attempt < 40; attempt++) {
-        await Bun.sleep(250);
-        try { handlePlanReply(answer, clickDeps); recordAnswer(stateDir, cfg.ownerId, answer, trustedNow, 250); return; }
-        catch (retry) { if (!busyDatabase(retry)) { warn(`question answer could not be recorded: ${String(retry)}`); return; } }
-      }
-      warn("question database stayed locked; run helio question reconcile");
-    })();
+    void retryAnswer(answer, {
+      sleep: Bun.sleep, record: recordTyped, warn,
+      reauthorize: async (a) => { await refreshPolicy(); await requireReplyChannel(a.channel_id, cfg, rest); },
+    });
     return undefined;
   }
 }

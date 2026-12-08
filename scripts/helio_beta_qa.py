@@ -348,10 +348,14 @@ def require_beta_message(home, entry, message):
         raise Refused(f"message {message} was posted by {author or 'unknown'}, not {bot['name']}; nothing was done")
 
 
-def answer(home, session, ctx, baseline, target, timeout):
-    return evaluate(session, ctx, wait_script(baseline['ids'], target, bot_identity(home), timeout * 1000, baseline['before'],
-                                                baseline.get('dialog', False), secrets.token_hex(8)),
-                    timeout=f'{timeout + 15}s')
+def answer(session, ctx, baseline, bot, target, timeout):
+    """Waits for Elo Beta's answer to input already sent: a refusal here is no longer safe to retry."""
+    try:
+        return evaluate(session, ctx, wait_script(baseline['ids'], target, bot, timeout * 1000, baseline['before'],
+                                                    baseline.get('dialog', False), secrets.token_hex(8)),
+                        timeout=f'{timeout + 15}s')
+    except Refused as error:
+        raise Uncertain(f'{error}; the input was sent, so never resend: follow up with helio beta qa read') from None
 
 
 def note_answer(home, profile, result):
@@ -508,6 +512,7 @@ if(o)return o.innerText.trim();await new Promise(r=>setTimeout(r,150));}return '
         if step['name'] not in readback or (not step['value'].isdigit() and step['value'] not in readback):
             raise Refused(f"message box does not show {step['name']}={step['value']} ({readback!r}); nothing was sent")
     baseline = evaluate(session, ctx, baseline_script())
+    bot = bot_identity(home)  # looked up before sending: a failure after it would invite a resend
     bsk('press', 'Enter', '--session', session, '--context', ctx, '--selector', EDITOR)
     left = evaluate(session, ctx, page("""const end=Date.now()+3000;while(Date.now()<end){if(!editorText())return '';await new Promise(r=>setTimeout(r,150));}
 return editorText();"""))
@@ -515,7 +520,7 @@ return editorText();"""))
         hint = evaluate(session, ctx, page("return ([...document.querySelectorAll('[class*=error],[role=alert]')].map(e=>e.innerText).join(' ')||'').slice(0,300);"))
         raise Refused(f'QA_NOT_SENT Discord kept the command in the message box ({hint or left!r})')
     save_sessions(home, {**load_sessions(home), profile: entry})
-    result = answer(home, session, ctx, baseline, None, timeout)
+    result = answer(session, ctx, baseline, bot, None, timeout)
     note_answer(home, profile, result)
     remember(home, profile, result.get('message_id'))
     return finish(home, {**result, **({'warning': warning} if warning else {})}, session, ctx, screenshot)
@@ -527,6 +532,7 @@ def interact(home, profile, message, kind, label, option, timeout, screenshot):
     session = entry['session']
     ctx, _ = sync(session)
     baseline = evaluate(session, ctx, baseline_script(message))
+    bot = bot_identity(home)
     remember(home, profile, message)
     if kind == 'button':
         tok = find(session, ctx, f"""const l=li({json.dumps(message)});const acc=l&&(l.querySelector('[id^="message-accessories-"]')||l);
@@ -541,7 +547,7 @@ return mark(acc&&[...acc.querySelectorAll('[role=combobox],[aria-haspopup=listbo
         tok = find(session, ctx, f"""const end=Date.now()+4000;while(Date.now()<end){{const o=[...document.querySelectorAll('[role=option]')].find(o=>o.innerText.trim().split('\\n')[0]==={json.dumps(option)});
 if(o)return mark(o,t);await new Promise(r=>setTimeout(r,150));}}return null;""", f'option {option!r}')
         act('click', session, ctx, tok)
-    result = answer(home, session, ctx, baseline, message, timeout)
+    result = answer(session, ctx, baseline, bot, message, timeout)
     note_answer(home, profile, result)
     return finish(home, result, session, ctx, screenshot)
 
@@ -575,10 +581,11 @@ def form(home, profile, fields, submit, timeout, screenshot, message=None):
         tok = find(session, ctx, f"const d={dialog};return mark(d&&fields(d)[{index}],t);", f'form field {names[index]!r}')
         act('fill', session, ctx, tok, '--value', value)
     baseline = evaluate(session, ctx, baseline_script(target))
+    bot = bot_identity(home)
     tok = find(session, ctx, f"""const d={dialog};return mark(d&&[...d.querySelectorAll('button')].find(b=>b.innerText.trim()==={json.dumps(submit)}),t);""",
                f'form button {submit!r}')
     act('click', session, ctx, tok)
-    result = answer(home, session, ctx, baseline, target, timeout)
+    result = answer(session, ctx, baseline, bot, target, timeout)
     note_answer(home, profile, result)
     return finish(home, result, session, ctx, screenshot)
 

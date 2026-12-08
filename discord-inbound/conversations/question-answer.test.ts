@@ -3,7 +3,7 @@ import {Database} from "bun:sqlite";
 import {existsSync,mkdtempSync,rmSync,chmodSync,symlinkSync} from "node:fs";
 import {homedir,tmpdir} from "node:os";
 import {join} from "node:path";
-import {recordAnswer} from "./question-answer.ts";
+import {recordAnswer,retryAnswer} from "./question-answer.ts";
 import {authorizationMetadata} from "../intake/authorization.ts";
 import {Delivery} from "../delivery/delivery.ts";
 const maintainedHelper=join(import.meta.dir, "../../scripts/helio-questions.py");
@@ -123,4 +123,17 @@ test("staff questions accept the owner or a currently trusted user, never other 
   expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"TRUSTED_REQUEST"},trustedNow)).toBe("q1");
   expect((f.db.query("SELECT answer_author FROM questions").get() as any).answer_author).toBe("77");
  }finally{f.db.close();rmSync(f.dir,{recursive:true,force:true})}
+});
+
+test("a typed answer retried after a busy database is withheld once its channel leaves the policy",async()=>{
+ // 2026-12-08 review: the retry rechecked trust but not the channel, so an excluded channel still settled the question.
+ const busy=Object.assign(new Error("database is locked"),{code:"SQLITE_BUSY"});
+ const recorded:string[]=[],warnings:string[]=[];let allowed=true;
+ await retryAnswer(answer,{
+  sleep:async()=>{},warn:m=>warnings.push(m),
+  reauthorize:async()=>{if(!allowed)throw new RangeError("Reply channel is excluded by current policy; retained pending")},
+  record:a=>{recorded.push(a.message_id);allowed=false;throw busy},
+ });
+ expect(recorded).toEqual(["400"]);
+ expect(warnings).toEqual(["question answer withheld: Reply channel is excluded by current policy; retained pending"]);
 });

@@ -38,3 +38,27 @@ export function recordAnswer(stateDir: string, owner: string, inbound: Answer, t
   return tx.immediate();
  } finally {db.close();}
 }
+
+export const busyDatabase = (error: unknown) => error instanceof Error && "code" in error && String(error.code).startsWith("SQLITE_BUSY");
+
+export type AnswerRetry = {
+  sleep: (ms: number) => Promise<unknown>;
+  /** Throws a RangeError when the answer's channel is no longer allowed. */
+  reauthorize: (answer: Answer) => Promise<void>;
+  record: (answer: Answer) => string | undefined;
+  warn: (message: string) => void;
+};
+
+/** Retries a typed answer a busy question database refused. The channel and the sender's trust can both change while
+ * it waits, so each attempt reauthorizes the channel and `record` rechecks trust. */
+export async function retryAnswer(answer: Answer, o: AnswerRetry, attempts = 40): Promise<void> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    await o.sleep(250);
+    try { await o.reauthorize(answer); o.record(answer); return; }
+    catch (error) {
+      if (error instanceof RangeError) { o.warn(`question answer withheld: ${error.message}`); return; }
+      if (!busyDatabase(error)) { o.warn(`question answer could not be recorded: ${String(error)}`); return; }
+    }
+  }
+  o.warn("question database stayed locked; run helio question reconcile");
+}

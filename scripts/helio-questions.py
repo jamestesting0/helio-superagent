@@ -191,6 +191,43 @@ def channel_for(row):
  if not ID.fullmatch(channel):raise ValueError('invalid Discord channel')
  return channel
 
+def answer_policy(origin,author,bot,chain,mentions):
+ """(role, scope) for a reply posted in this channel chain, under the policy current now; None if it may not answer."""
+ settings=POLICY['values'](os.environ)
+ def ids(name,default=''):
+  return {x.strip() for x in settings.get(name,default).split(',') if x.strip()}
+ allowed,ignored=ids('DORI_DISCORD_ALLOWED',','.join(ALLOWED)),ids('DORI_DISCORD_IGNORED_CHANNELS')
+ trusted_ids,trusted_channels,normal_channels,report_channels=(ids(name) for name in
+  ('DORI_DISCORD_TRUSTED_IDS','DORI_DISCORD_TRUSTED_CHANNELS','DORI_DISCORD_NORMAL_CHANNELS','DORI_DISCORD_REPORT_CHANNELS'))
+ if not ID.fullmatch(OWNER) or not allowed or any(not ID.fullmatch(x) for group in (allowed,ignored,trusted_ids,trusted_channels,normal_channels,report_channels) for x in group):
+  return None
+ if trusted_channels & normal_channels:
+  return None
+ if origin['channel_id'] in ignored:  # a DM too: the ignore list is the one channel rule DMs share
+  return None
+ ancestors={channel_id for channel_id,_ in chain}
+ kind=chain[0][1].get('type')
+ if origin['guild_id'] is None:
+  if kind not in (1,3) or (author!=OWNER and author not in trusted_ids):
+   return None
+ else:
+  if kind not in (0,5,10,11,12,15):
+   return None
+  if any(channel_id in trusted_channels | normal_channels and channel.get('type') not in (0,5,10,11,12,15) for channel_id,channel in chain[1:]):
+   return None
+  if not ancestors & allowed or ancestors & ignored:
+   return None
+  category=settings.get('DORI_DISCORD_SCOPE_CATEGORY','').strip()
+  if category and category not in ancestors-{origin['channel_id']}:
+   return None
+  if ancestors & trusted_channels and ancestors & normal_channels:
+   return None
+  if not ancestors & trusted_channels and bot not in mentions:
+   return None
+ role='OWNER_REQUEST' if author==OWNER else 'TRUSTED_REQUEST' if author in trusted_ids else 'STAFF_QUESTION'
+ scope='may-request-work' if author==OWNER else 'trusted-pr-merge-restart' if author in trusted_ids else 'may-report-issue' if origin['guild_id'] is not None and ancestors & report_channels else 'answer-only'
+ return role,scope
+
 def reconcile_pending(db):
  delivery=STATE/'discord-delivery.sqlite'
  if not delivery.is_file() or delivery.is_symlink():return
@@ -235,63 +272,43 @@ def reconcile_pending(db):
    timestamp=datetime.fromisoformat(sent_at.replace('Z','+00:00')).timestamp()
    if delivery_id not in accepted and time.time()-timestamp>72*60*60:
     continue
-   settings=POLICY['values'](os.environ)
-   allowed={x.strip() for x in settings.get('DORI_DISCORD_ALLOWED',','.join(ALLOWED)).split(',') if x.strip()}
-   ignored={x.strip() for x in settings.get('DORI_DISCORD_IGNORED_CHANNELS','').split(',') if x.strip()}
-   trusted_ids,trusted_channels,normal_channels,report_channels=(
-    {x.strip() for x in settings.get(name,'').split(',') if x.strip()}
-    for name in ('DORI_DISCORD_TRUSTED_IDS','DORI_DISCORD_TRUSTED_CHANNELS','DORI_DISCORD_NORMAL_CHANNELS','DORI_DISCORD_REPORT_CHANNELS'))
-   if not ID.fullmatch(OWNER) or not allowed or any(not ID.fullmatch(x) for ids in (allowed,ignored,trusted_ids,trusted_channels,normal_channels,report_channels) for x in ids):
-    continue
-   if trusted_channels & normal_channels:
-    continue
+   # Discord facts first. Policy and trust can change during these lookups, so they are decided below, under the
+   # write lock, from the policy current then.
    bot=request('GET','/users/@me').get('id')
    if not isinstance(bot,str) or not ID.fullmatch(bot) or author==bot:
     continue
    channel=request('GET',f"/channels/{origin['channel_id']}")
    if channel.get('guild_id')!=origin['guild_id']:
     continue
-   ancestors={origin['channel_id']}
-   if origin['channel_id'] in ignored:  # a DM too: the ignore list is the one channel rule DMs share
-    continue
-   if origin['guild_id'] is None:
-    if channel.get('type') not in (1,3) or (author!=OWNER and author not in trusted_ids):
-     continue
-   else:
-    if channel.get('type') not in (0,5,10,11,12,15):
-     continue
+   chain=[(origin['channel_id'],channel)]
+   if origin['guild_id'] is not None:
     for _ in range(2):
      parent=channel.get('parent_id')
      if parent is None:
       break
-     if not isinstance(parent,str) or not ID.fullmatch(parent) or parent in ancestors:
+     if not isinstance(parent,str) or not ID.fullmatch(parent) or parent in dict(chain):
       raise ValueError('unverifiable channel ancestry')
      channel=request('GET',f'/channels/{parent}')
      if channel.get('guild_id')!=origin['guild_id']:
       raise ValueError('channel ancestry changed')
-     if parent in trusted_channels | normal_channels and channel.get('type') not in (0,5,10,11,12,15):
-      raise ValueError('invalid policy channel')
-     ancestors.add(parent)
-    if not ancestors & allowed or ancestors & ignored:
-     continue
-    category=settings.get('DORI_DISCORD_SCOPE_CATEGORY','').strip()
-    if category and category not in ancestors-{origin['channel_id']}:
-     continue
-    if ancestors & trusted_channels and ancestors & normal_channels:
-     continue
-    if not ancestors & trusted_channels and bot not in mentions:
-     continue
+     chain.append((parent,channel))
   except (DiscordError,OSError,TimeoutError):
    print('QUESTION_WARN '+json.dumps({'message_id':delivery_id,'reason':'authorization-unavailable','retained_pending':True}),file=sys.stderr)
    continue
   except ValueError:
    continue
-  if not may_answer(row,author):continue  # trust can be revoked during the lookups above
-  role='OWNER_REQUEST' if author==OWNER else 'TRUSTED_REQUEST' if author in trusted_ids else 'STAFF_QUESTION'
-  scope='may-request-work' if author==OWNER else 'trusted-pr-merge-restart' if author in trusted_ids else 'may-report-issue' if origin['guild_id'] is not None and ancestors & report_channels else 'answer-only'
-  now=int(time.time()*1000)
-  db.execute("UPDATE questions SET status='answered',answer_id=?,answer_author=?,answer_role=?,answer_scope=?,answer_text=?,answer_source='reply',updated=? WHERE id=? AND status='awaiting_answer' AND updated>?",(message['message_id'],author,role,scope,message['content'],now,row['id'],now-QUESTION_TTL_MS))
-  db.commit()
+  db.execute('BEGIN IMMEDIATE')
+  try:
+   decided=answer_policy(origin,author,bot,chain,mentions) if may_answer(row,author) else None
+   if decided:
+    now=int(time.time()*1000)
+    db.execute("UPDATE questions SET status='answered',answer_id=?,answer_author=?,answer_role=?,answer_scope=?,answer_text=?,answer_source='reply',updated=? WHERE id=? AND status='awaiting_answer' AND updated>?",(message['message_id'],author,*decided,message['content'],now,row['id'],now-QUESTION_TTL_MS))
+  except OSError:
+   print('QUESTION_WARN '+json.dumps({'message_id':delivery_id,'reason':'authorization-unavailable','retained_pending':True}),file=sys.stderr)
+  except ValueError:
+   pass
+  finally:
+   db.commit()
 
 TEXT=runpy.run_path(str(Path(__file__).with_name('helio_discord_text.py')))
 format_links,clip_links=TEXT['format_links'],TEXT['clip_links']

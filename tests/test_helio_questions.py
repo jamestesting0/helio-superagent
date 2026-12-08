@@ -146,6 +146,35 @@ class QuestionTests(unittest.TestCase):
      self.m['reconcile_pending'](self.db)
     self.assertEqual(self.db.execute("SELECT status FROM questions WHERE id='q1'").fetchone()['status'],status)
     self.db.execute("UPDATE questions SET status='awaiting_answer',answer_id=NULL");self.db.commit()
+ def test_reconciliation_decides_from_the_channel_policy_current_under_the_write_lock(self):
+  """2026-12-08 review: policy was read before the Discord lookups and the write lock, so a channel excluded or trust
+  revoked meanwhile still let the reply settle the question."""
+  self.db.execute("INSERT INTO questions(id,fingerprint,lane,audience,recipient,question,status,channel_id,message_id,updated) VALUES (?,?,?,?,?,?,?,?,?,?)",('q1','fp','lane-one','conversation','77','Question?','awaiting_answer','200','300',int(self.now*1000)))
+  self.db.commit()
+  message=self.pending_answer(author_id='77',role='TRUSTED_REQUEST',scope='trusted-pr-merge-restart')
+  message['discord_origin'].update(author_id='77',guild_id='900',mention_ids=['88'])
+  self.stage_answer(message)
+  values=self.g['POLICY']['values']
+  for change,status in ((None,'answered'),('DORI_DISCORD_IGNORED_CHANNELS','awaiting_answer')):
+   with self.subTest(excluded_during_lookup=change):
+    self.db.execute("UPDATE questions SET status='awaiting_answer',answer_id=NULL");self.db.commit()
+    locked,looked_up=[],[]
+    def request(method,path,body=None):
+     looked_up.append(path)
+     if path=='/users/@me':return {'id':'88'}
+     if path=='/channels/200':return {'id':'200','type':11,'guild_id':'900','parent_id':'100'}
+     if path=='/channels/100':
+      if change:os.environ[change]='200'
+      return {'id':'100','type':0,'guild_id':'900','parent_id':None}
+     raise AssertionError(path)
+    def policy(env):
+     if looked_up:locked.append(self.db.in_transaction)
+     return values(env)
+    with patch.dict('os.environ',{'DORI_DISCORD_TRUSTED_IDS':'77'},clear=True),patch.dict(self.g,{'request':request,'ALLOWED':{'100'}}),patch.dict(self.g['POLICY'],{'values':policy}):
+     self.m['reconcile_pending'](self.db)
+    self.assertEqual(self.db.execute("SELECT status FROM questions WHERE id='q1'").fetchone()['status'],status)
+    # Every policy read after the lookups holds the write lock, so no change lands between decision and record.
+    self.assertTrue(locked and all(locked),locked)
  def test_reconciliation_fails_closed_on_legacy_stale_or_unverifiable_records(self):
   self.db.execute("INSERT INTO questions(id,fingerprint,lane,audience,recipient,question,status,channel_id,message_id,updated) VALUES (?,?,?,?,?,?,?,?,?,?)",('q1','fp','lane-one','owner','99','Question?','awaiting_answer','200','300',int(self.now*1000)))
   self.db.commit()
