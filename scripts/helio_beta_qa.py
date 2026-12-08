@@ -222,7 +222,10 @@ def find(session, ctx, body, what):
 
 def rest(home):
     m = _commands()
-    token = m['beta_token'](home)
+    try:
+        token = m['beta_token'](home)
+    except m['CommandsError'] as error:  # before any input: a refusal, not an uncertain outcome
+        raise Refused(str(error)) from None
     return m, token
 
 

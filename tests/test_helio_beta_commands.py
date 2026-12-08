@@ -136,6 +136,26 @@ class ClassifyTests(unittest.TestCase):
         self.assertIn('may only work in the channel it belongs to (compares x)', json.loads(out.getvalue())['warning'])
 
 
+class TokenTests(unittest.TestCase):
+    def test_a_token_that_is_not_elo_betas_is_refused_before_any_command_is_posted(self):
+        """2026-12-08 review: QA read BOT_BETA_TOKEN without the launcher's identity check."""
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / '.dori/elobot').mkdir(parents=True)
+            (home / '.dori/elobot/beta.env').write_text('BOT_BETA_TOKEN=pasted\n')
+            for bot, refused in (('1245032861245898783', False), ('1212767017917218876', True)):
+                calls = []
+                fake = lambda token, method, path, *a, bot=bot, **k: calls.append(path) or {'id': bot}
+                with self.subTest(bot=bot), patch.dict(m['beta_token'].__globals__, {'call': fake}), \
+                        patch.dict('os.environ', {'HELIO_BETA_BOT_ID': '1245032861245898783'}):
+                    if refused:
+                        with self.assertRaisesRegex(m['CommandsError'], 'not Elo Beta'):
+                            m['beta_token'](home)
+                    else:
+                        self.assertEqual(m['beta_token'](home), 'pasted')
+                    self.assertEqual(calls, ['/users/@me'])
+
+
 class PasteTests(unittest.TestCase):
     def test_paste_text_is_encoded_as_a_javascript_string(self):
         expression = m['paste_expression']('a\'b"c\\n</script>')

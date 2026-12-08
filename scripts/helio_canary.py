@@ -31,18 +31,18 @@ def unmatched(patterns: list[str], files: list[str]) -> list[str]:
     return [pattern for pattern in anchored if not any(fnmatch.fnmatch(name, pattern) for name in files)]
 
 
-def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe, identify=None) -> tuple[str, dict[str, str | None]]:
+def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe=None, identify=None) -> tuple[str, dict[str, str | None]]:
     """Main's revision and each check's problem (None when it passes)."""
     fetched = git(project, "fetch", "-q", "origin", "main")
+    if fetched.returncode:  # a cached origin/main could be days old: report nothing rather than a stale verdict
+        raise RuntimeError("fetching origin/main failed: " + (fetched.stderr.strip() or "no output")[-200:])
     main = git(project, "rev-parse", "--verify", "origin/main").stdout.strip()
-    if not main:
-        raise RuntimeError("origin/main is unavailable: " + (fetched.stderr.strip() or "fetch failed")[-200:])
     files = git(project, "ls-tree", "-r", "--name-only", main).stdout.splitlines()
     results: dict[str, str | None] = {}
     beta = runpy.run_path(str(HERE / "helio_beta_run.py"))
     problems = [] if entry in files else [f"the beta entry file {entry} (HELIO_BETA_ENTRY) is not on main"]
     try:
-        beta["environment"](home, os.getuid(), probe, identify or beta["discord_bot_id"])
+        beta["environment"](home, os.getuid(), probe or beta["database_probe"], identify or beta["discord_bot_id"])
     except beta["RunError"] as error:
         problems.append(str(error))
     except OSError as error:
@@ -103,8 +103,7 @@ def due(home: Path, project: Path, state: Path, now: float | None = None) -> lis
     if not remote or remote[0] == load(state).get("checked_main"):
         return []
     entry, deny = settings()
-    probe = runpy.run_path(str(HERE / "helio-beta.py"))["privilege_probe"]
-    main, results = run_checks(home, project, entry, deny, probe)
+    main, results = run_checks(home, project, entry, deny)
     return record(state, main, results, time.time() if now is None else now)
 
 
@@ -113,8 +112,7 @@ def report(record_defects: bool = False) -> int:
     home = Path.home()
     project = Path(os.environ.get("HELIO_PROJECT", home / "PythonProjects/elo-bot"))
     entry, deny = settings()
-    probe = runpy.run_path(str(HERE / "helio-beta.py"))["privilege_probe"]
-    revision, results = run_checks(home, project, entry, deny, probe)
+    revision, results = run_checks(home, project, entry, deny)
     for check, problem in results.items():
         print(f"CANARY_{'FAIL' if problem else 'OK'} {check}" + (f": {problem}" if problem else "") + f" (main {revision[:12]})")
     if record_defects:

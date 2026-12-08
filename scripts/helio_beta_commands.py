@@ -21,10 +21,18 @@ class CommandsError(Exception): pass
 
 
 def beta_token(home: Path) -> str:
+    """BOT_BETA_TOKEN, once Discord confirms it is Elo Beta's: commands and QA posted through a production token
+    pasted there would drive the live bot."""
     for line in (home / '.dori/elobot/beta.env').read_text().splitlines():
         key, sep, value = line.strip().removeprefix('export ').partition('=')
         if sep and key == 'BOT_BETA_TOKEN':
-            return value.strip().strip('"\'')
+            token = value.strip().strip('"\'')
+            expected = os.environ.get('HELIO_BETA_BOT_ID', '')
+            actual = str(call(token, 'GET', '/users/@me').get('id', ''))
+            if not expected or actual != expected:
+                raise CommandsError(f"BOT_BETA_TOKEN belongs to bot {actual or 'unknown'}, not Elo Beta "
+                                    f"(HELIO_BETA_BOT_ID={expected or 'unset'})")
+            return token
     raise CommandsError('BOT_BETA_TOKEN is missing from beta.env')
 
 

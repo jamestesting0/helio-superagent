@@ -121,6 +121,34 @@ class VerificationTests(unittest.TestCase):
             newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
         self.assertEqual(newly, ["test_cap.Cap.test_cap"])
 
+    def test_a_skip_caused_by_the_branchs_changed_test_helper_is_compared_with_clean_main(self) -> None:
+        """2026-12-08 review: the skip comparison ran on main with the branch's test files copied in, so a skip
+        those files caused looked like main's own."""
+        import subprocess, sys, tempfile
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            (repo / "tests").mkdir(parents=True)
+            git = lambda *argv: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *argv],
+                                               cwd=repo, capture_output=True, check=True)
+            git("init", "-q", "-b", "main")
+            files = {"app.py": "def answer(): return 1\n", "tests/__init__.py": "", "tests/helper.py": "READY = True\n",
+                     "tests/test_other.py": "import unittest\nfrom tests import helper\nclass Other(unittest.TestCase):\n"
+                                            "    @unittest.skipUnless(helper.READY, 'not ready')\n    def test_it(self): pass\n",
+                     "tests/test_fix.py": "import unittest, app\nclass Fix(unittest.TestCase):\n"
+                                          "    def test_answer(self): self.assertEqual(app.answer(), 2)\n"}
+            for path, text in files.items():
+                (repo / path).write_text(text)
+            git("add", "-A"); git("commit", "-qm", "main")
+            (repo / "tests/test_fix.py").unlink(); git("add", "-A"); git("commit", "-qm", "main without the test")
+            git("checkout", "-qb", "branch")
+            for path, text in {**files, "app.py": "def answer(): return 2\n", "tests/helper.py": "READY = False\n"}.items():
+                (repo / path).write_text(text)
+            git("add", "-A"); git("commit", "-qm", "fix")
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+            with self.assertRaisesRegex(proof["Failed"], "skipped on the branch.*test_other"):
+                proof["proof"](repo, head, ["tests/helper.py", "tests/test_fix.py"], base="main", python=Path(sys.executable))
+
     def test_edited_receipt_cannot_be_read_as_published_verification(self) -> None:
         receipt = self.receipt()
         self.publish(receipt)

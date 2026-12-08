@@ -140,8 +140,16 @@ def write(db,id,status,when=None,**values):
   (*fields.values(),id,*([when] if when else []))).rowcount;db.commit()
  if when and not changed:raise ValueError('question changed while this command ran; inspect it again')
 
+def in_scope(channel,scope):
+ # Same boundary as intake (filter.ts insideCategory): a child of the scope category, or a thread in one.
+ meta=request('GET',f'/channels/{channel}');parent=meta.get('parent_id') or ''
+ if parent==scope:return True
+ return meta.get('type') in (10,11,12) and bool(ID.fullmatch(parent)) and request('GET',f'/channels/{parent}').get('parent_id')==scope
+
 def allowed_channel(channel):
  settings=POLICY['values'](os.environ)
+ scope=settings.get('DORI_DISCORD_SCOPE_CATEGORY','').strip()
+ if not ID.fullmatch(channel) or scope and not in_scope(channel,scope):return False
  allowed=set(filter(None,settings.get('DORI_DISCORD_ALLOWED',','.join(ALLOWED)).split(',')))
  ignored=set(filter(None,settings.get('DORI_DISCORD_IGNORED_CHANNELS','').split(',')))
  current=channel;seen=set();permitted=False

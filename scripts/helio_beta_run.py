@@ -3,7 +3,7 @@
 
 The boundary is what beta is given, not what its code says: the beta bot token without the production one, and a
 database login that MongoDB reports can reach elo_beta only. Elo Bot's source and layout are never inspected."""
-import fcntl,json,os,pwd,runpy,shutil,stat,subprocess,time,urllib.request
+import fcntl,json,os,pwd,runpy,shutil,stat,subprocess,sys,time,urllib.request
 from pathlib import Path
 from dotenv import dotenv_values
 
@@ -24,7 +24,33 @@ def discord_bot_id(token: str) -> str:
                                    headers={'Authorization':'Bot '+token,'User-Agent':'DiscordBot (https://discord.com, 1.0)'})
     with urllib.request.urlopen(request,timeout=15) as response:return str(json.load(response).get('id',''))
 
-def environment(home: Path, uid: int, probe, identify=discord_bot_id):
+# Runs in Elo Bot's interpreter, which has the MongoDB driver; the URI arrives on stdin. Only an exception's type is
+# reported: a driver message about a malformed URI can quote part of the password.
+PROBE=r'''
+import json, sys
+try:
+    import certifi
+    from pymongo import MongoClient
+    client = MongoClient(sys.stdin.read(), tls=True, tlsCAFile=certifi.where(), serverSelectionTimeoutMS=7000,
+                         connectTimeoutMS=7000)
+    try:
+        info = client["elo_beta"].command({"connectionStatus": 1, "showPrivileges": True})
+    finally:
+        client.close()
+    print(json.dumps({"auth": info.get("authInfo")}, default=str))
+except Exception as error:
+    print(json.dumps({"error": type(error).__name__}))
+'''
+
+def database_probe(python: str, uri: str):
+    """Whether this exact login is limited to elo_beta, as MongoDB itself reports its privileges."""
+    result=subprocess.run([python,'-I','-c',PROBE],input=uri,capture_output=True,text=True,timeout=60)
+    try:data=json.loads(result.stdout.strip().splitlines()[-1])
+    except (IndexError,ValueError):raise RunError(f'the beta database check could not run (exit {result.returncode})') from None
+    if 'error' in data:raise RunError(f"could not check the beta database login ({data['error']})")
+    return runpy.run_path(str(Path(__file__).with_name('helio-beta.py')))['evaluate_privileges'](data['auth'])
+
+def environment(home: Path, uid: int, probe=database_probe, identify=discord_bot_id):
     """The interpreter and beta-only environment, once the beta files, the bot token and the database login check out."""
     beta=home/'.dori/elobot/beta.env';mongo=home/'.dori/elobot/beta-mongo.env'
     for path in (beta,mongo):
@@ -39,12 +65,14 @@ def environment(home: Path, uid: int, probe, identify=discord_bot_id):
     except Exception as error:raise RunError(f'could not confirm the beta bot token with Discord ({type(error).__name__})') from None
     if not expected or actual!=expected:
         raise RunError(f"BOT_BETA_TOKEN belongs to bot {actual or 'unknown'}, not Elo Beta (HELIO_BETA_BOT_ID={expected or 'unset'})")
-    # The login decides what beta can touch: whatever the code does, it cannot reach production data.
-    try:safe,detail=probe(str(mongo))
-    except Exception as error:raise RunError(f'could not check the beta database login ({type(error).__name__}: {error})'[:300]) from None
-    if not safe:raise RunError('the beta database login is not limited to elo_beta: '+detail)
     python=(home/'PythonProjects/elo-bot').resolve()/'.venv/bin/python'
     if not python.is_file() or not os.access(python,os.X_OK):raise RunError('isolated beta Python is unavailable')
+    # The login decides what beta can touch: whatever the code does, it cannot reach production data. The probe gets
+    # the very URI beta will get, not the file again, which could have changed meanwhile.
+    try:safe,detail=probe(str(python),restricted)
+    except RunError:raise
+    except Exception as error:raise RunError(f'could not check the beta database login ({type(error).__name__})') from None
+    if not safe:raise RunError('the beta database login is not limited to elo_beta: '+detail)
     env=dict(os.environ)
     for name in ('BOT_MAIN_TOKEN','MONGO_DB_URL','DORI_DISCORD_TOKEN'):
         env.pop(name,None)
@@ -52,7 +80,7 @@ def environment(home: Path, uid: int, probe, identify=discord_bot_id):
     env['PYTHONUNBUFFERED']='1'
     return str(python),env
 
-def prepare(home: Path, cwd: Path, broker_ok: bool, uid: int, entry: str, probe, identify=discord_bot_id):
+def prepare(home: Path, cwd: Path, broker_ok: bool, uid: int, entry: str, probe=database_probe, identify=discord_bot_id):
     try:agent=pwd.getpwnam('helio-agent')
     except KeyError:raise RunError('isolated account unavailable') from None
     if uid!=agent.pw_uid or not broker_ok:raise RunError('beta launch requires the isolated runtime and protected service')
@@ -86,7 +114,8 @@ def with_main(home: Path, cwd: Path, fetch=True, clock=time.time, busy=in_use) -
     """The checkout beta runs: this one when it already contains origin/main, otherwise a local merge of it with
     main (never pushed). Main carries the guards that keep beta off production, such as the inactive-thread cleanup
     only the main bot runs, so a branch behind main is not run as it is."""
-    if fetch:git(cwd,'fetch','-q','origin','main',check=False)
+    if fetch and git(cwd,'fetch','-q','origin','main',check=False).returncode:
+        print('helio beta run: fetching origin/main failed; merging the last fetched main instead',file=sys.stderr)
     if git(cwd,'rev-parse','-q','--verify','origin/main',check=False).returncode:
         raise RunError('this checkout has no origin/main to compare against, and fetching it failed')
     if git(cwd,'merge-base','--is-ancestor','origin/main','HEAD',check=False).returncode==0:return cwd
@@ -102,10 +131,12 @@ def with_main(home: Path, cwd: Path, fetch=True, clock=time.time, busy=in_use) -
         if target.is_dir() and git(target,'rev-parse','HEAD^2',check=False).stdout.strip()==main:
             os.utime(target)
             return target
+        if busy(target):raise RunError(f'a beta is still running in {target}; stop it before starting another')
         remove_worktree(cwd,target)
         git(cwd,'worktree','add','-q','--detach',str(target),head)
+        # The SHA read above, not origin/main: another fetch may have moved it since, and the name must stay true.
         merged=git(target,'-c','user.name=Helio','-c','user.email=helio@localhost','merge','-q','--no-ff','--no-edit',
-                   'origin/main',check=False)
+                   main,check=False)
         if merged.returncode:
             conflicts=git(target,'diff','--name-only','--diff-filter=U',check=False).stdout.split()
             remove_worktree(cwd,target)
@@ -126,7 +157,7 @@ def start(home: Path,check=False):
     client=runpy.run_path(str(Path(__file__).with_name('helio_beta_client.py')))
     beta=runpy.run_path(str(Path(__file__).with_name('helio-beta.py')))
     checkout=with_main(home,in_scope(home,Path.cwd()))
-    python,script,env=prepare(home,checkout,client['healthy'](),os.getuid(),entry,beta['privilege_probe'])
+    python,script,env=prepare(home,checkout,client['healthy'](),os.getuid(),entry)
     if check:
         where='' if checkout==Path.cwd().resolve() else f' in {checkout} (this branch merged with current main, local only)'
         print(f'Beta launch configuration: isolated account, beta identity and a database login limited to elo_beta '

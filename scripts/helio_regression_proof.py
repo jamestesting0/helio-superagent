@@ -122,7 +122,12 @@ def proof(project: Path, head: str, tests: list[str], *, full: bool = True,
             if not after.passed() or (whole is not None and not whole.passed(tests)):
                 raise Failed(f"branch tests must pass: changed={after}; full={whole}")
             elsewhere = [test for test in (whole.skipped if whole else ()) if test not in touched_skips(len(whole.skipped), whole.skipped, tests)]
-            newly = new_skips(python, trees[0], elsewhere, root / "skips.json") if elsewhere else []
+            newly = []
+            if elsewhere:
+                # Main as it is: the branch's test files copied in above could themselves cause the skip.
+                _run(["git", "reset", "--hard", "-q"], trees[0])
+                _run(["git", "clean", "-fdxq"], trees[0])
+                newly = new_skips(python, trees[0], elsewhere, root / "skips.json")
             if newly:
                 raise Failed(f"tests that run on main are skipped on the branch: {newly[:5]}")
             return before, after, whole

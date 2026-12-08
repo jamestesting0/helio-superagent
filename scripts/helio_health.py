@@ -158,7 +158,7 @@ def problems(health: dict, now: float) -> list[str]:
         found.append("housekeeping awaits first-run approval")
     if last and last.get("backup_error"):
         found.append(f"backup failed: {last['backup_error'][:120]}")
-    found += [f"{item['kind']} owed since {datetime.datetime.fromtimestamp(item['since'], datetime.UTC):%Y-%m-%d %H:%M} UTC: "
+    found += [f"{item['kind']} owed since {datetime.datetime.fromtimestamp(item['since'], datetime.timezone.utc):%Y-%m-%d %H:%M} UTC: "
               f"{item['send']}" for item in health["obligations"]]
     found += health["trains"]
     for row in health["pr_custody"]:

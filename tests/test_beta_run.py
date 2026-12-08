@@ -15,7 +15,7 @@ ALSO_PRODUCTION=BETA_ONLY+[{'resource':{'db':'elo_bot','collection':''},'actions
 
 def probe_reporting(privileges):
     """helio-beta.py's own privilege judgement, over what a MongoDB login would report."""
-    return lambda path:BETA['evaluate_privileges']({'authenticatedUsers':[{'user':'beta'}],'authenticatedUserPrivileges':privileges})
+    return lambda python,uri:BETA['evaluate_privileges']({'authenticatedUsers':[{'user':'beta'}],'authenticatedUserPrivileges':privileges})
 
 
 class BetaRunTests(unittest.TestCase):
@@ -52,8 +52,21 @@ class BetaRunTests(unittest.TestCase):
    with self.subTest(kwargs=kwargs),self.assertRaises(M['RunError']):self.prepare(**kwargs)
  def test_a_login_that_reaches_production_or_cannot_be_checked_is_refused(self):
   with self.assertRaisesRegex(M['RunError'],'not limited to elo_beta'):self.prepare(probe=probe_reporting(ALSO_PRODUCTION))
-  def unreachable(path):raise TimeoutError('no route to the cluster')
+  def unreachable(python,uri):raise TimeoutError('no route to the cluster')
   with self.assertRaisesRegex(M['RunError'],'could not check the beta database login'):self.prepare(probe=unreachable)
+ def test_the_probe_checks_the_exact_login_beta_gets_and_never_quotes_it(self):
+  """2026-12-08 review: the probe reread the file (which could change mid-launch) and echoed driver text, where an
+  unescaped '/' in a password makes PyMongo quote the rest of it."""
+  seen=[]
+  def replaced_meanwhile(python,uri):
+   (self.home/'.dori/elobot/beta-mongo.env').write_text('MONGO_DB_URL=mongodb://other\n')
+   seen.append(uri);return True,'limited to elo_beta'
+  env=self.prepare(probe=replaced_meanwhile)[2]
+  self.assertEqual((seen,env['MONGO_DB_URL']),(['mongodb://beta'],'mongodb://beta'))
+  import sys
+  with self.assertRaises(M['RunError']) as raised:M['database_probe'](sys.executable,'mongodb://beta:abc/secretpart@host:27017/elo_beta')
+  self.assertIn('could not check the beta database login',str(raised.exception))
+  self.assertNotIn('secretpart',str(raised.exception))
  def test_a_production_token_or_a_different_database_is_refused(self):
   env=self.home/'.dori/elobot/beta.env'
   for content in ('BOT_BETA_TOKEN=test\nBOT_MAIN_TOKEN=secret\nMONGO_DB_URL=mongodb://beta\n',

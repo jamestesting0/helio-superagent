@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 M = runpy.run_path(str(ROOT / "scripts/helio_canary.py"))
-BETA_ONLY = lambda path: (True, "Effective data privileges appear limited to elo_beta.")
+BETA_ONLY = lambda python, uri: (True, "Effective data privileges appear limited to elo_beta.")
 ELO_BETA = "1245032861245898783"
 DENY = ["elo_bot/db/**", "elo_bot/features/tokens/**", "main.py", "**/migrations/**", "*.env*"]
 
@@ -73,7 +73,7 @@ class CheckTests(Repository):
         self.assertNotIn("env", results["autofix-paths"])
 
     def test_a_beta_login_that_reaches_production_is_caught(self):
-        results = self.checks(probe=lambda path: (False, "The identity has privileges outside elo_beta."))
+        results = self.checks(probe=lambda python, uri: (False, "The identity has privileges outside elo_beta."))
         self.assertIn("not limited to elo_beta", results["beta-launch"])
 
 

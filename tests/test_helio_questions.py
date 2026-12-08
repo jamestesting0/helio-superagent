@@ -574,26 +574,31 @@ class QuestionChoiceTests(unittest.TestCase):
    db.execute("INSERT INTO conversations VALUES ('301','996','open','44')")
    db.execute("INSERT INTO conversations VALUES ('302','996','open','45')")
    db.execute("INSERT INTO conversations VALUES ('303','996','open','46')")
+   db.execute("INSERT INTO conversations VALUES ('304','996','open','47')")
+   db.execute("INSERT INTO conversations VALUES ('305','996','open','48')")
    db.commit()
   # 302 is someone else's DM whose ID is allowlisted; 303 is the requester's own DM, but ignored.
+  # 304 is allowlisted but outside the scope category 8; 305 is a thread in channel 100, which is inside it.
   dms={'300':['996'],'301':['555'],'302':['555'],'303':['996']}
+  guild={'100':{'type':0,'parent_id':'8'},'304':{'type':0,'parent_id':'9'},'305':{'type':11,'parent_id':'100'}}
   request=self.g['request']
   def fake(method,path,body=None):
    channel=path.rsplit('/',1)[1]
    if method=='GET' and path.startswith('/channels/'):
-    return {'type':1,'recipients':[{'id':u} for u in dms[channel]]} if channel in dms else {'type':0}
+    return {'type':1,'recipients':[{'id':u} for u in dms[channel]]} if channel in dms else guild.get(channel,{'type':0})
    return request(method,path,body)
   def ask(topic):
    out=io.StringIO()
    with patch.dict(self.g,{'request':fake}),patch('sys.argv',['helio-questions','ask','--lane','lead','--audience','conversation','--text',f'Run beta anyway? {topic}','--option','Run it anyway','--option','Skip','--for',topic]),redirect_stdout(out):
     self.m['main']()
    return json.loads(out.getvalue())['id']
-  with patch.dict(self.g,{'ALLOWED':{'100','302'}}),patch.dict(os.environ,{'DORI_DISCORD_IGNORED_CHANNELS':'303'}):
-   in_channel,in_dm,elsewhere,allowlisted_dm,ignored_dm=ask('42'),ask('43'),ask('44'),ask('45'),ask('46')
+  with patch.dict(self.g,{'ALLOWED':{'100','302','304'}}),patch.dict(os.environ,{'DORI_DISCORD_IGNORED_CHANNELS':'303','DORI_DISCORD_SCOPE_CATEGORY':'8'}):
+   in_channel,in_dm,elsewhere,allowlisted_dm,ignored_dm,out_of_scope,in_thread=(ask(str(t)) for t in range(42,49))
   rows={r['id']:r for r in self.db.execute('SELECT * FROM questions')}
   self.assertEqual((rows[in_channel]['recipient'],rows[in_channel]['channel_id'],rows[in_channel]['status']),('996','100','awaiting_answer'))
   self.assertEqual((rows[in_dm]['channel_id'],rows[in_dm]['status']),('300','awaiting_answer'))
-  self.assertEqual([rows[q]['status'] for q in (elsewhere,allowlisted_dm,ignored_dm)],['send_failed']*3)
+  self.assertEqual([rows[q]['status'] for q in (elsewhere,allowlisted_dm,ignored_dm,out_of_scope)],['send_failed']*4)
+  self.assertEqual((rows[in_thread]['channel_id'],rows[in_thread]['status']),('305','awaiting_answer'))
   with patch.dict(self.g,{'trusted_now':lambda:{'77'}}):
    self.assertEqual([self.m['may_answer'](rows[in_channel],who) for who in ('996','99','77','555')],[True,True,True,False])
   with patch('sys.argv',['helio-questions','ask','--lane','lead','--audience','conversation','--text','x','--internal','no requester']),redirect_stderr(io.StringIO()),self.assertRaises((SystemExit,ValueError)):

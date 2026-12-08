@@ -59,6 +59,12 @@ class Health(unittest.TestCase):
             db.execute("INSERT INTO pr_waits VALUES ('o/r',67,'issue-67',2,5,?,?)", (json.dumps(data), NOW))
         self.assertEqual(self.problems(), [])
 
+    def test_an_owed_obligation_is_reported_with_its_utc_start(self):
+        """2026-12-08 review: `datetime.UTC` (3.11+) crashed `helio health` under the runtime's Python 3.10."""
+        health = HEALTH["snapshot"](self.state, self.home, NOW)
+        health["obligations"] = [{"kind": "reply", "since": NOW - 7200, "send": "answer issue #4"}]
+        self.assertEqual(HEALTH["problems"](health, NOW), ["reply owed since 2027-01-15 06:00 UTC: answer issue #4"])
+
     def test_backlog_stuck_lanes_worktrees_and_stale_upkeep_are_reported(self):
         with closing(sqlite3.connect(self.state / "discord-delivery.sqlite")) as db, db:
             db.execute("INSERT INTO delivery VALUES ('inbound', ?, '{}')", (str((int((NOW - 3 * 3600) * 1000) - EPOCH_MS) << 22),))
