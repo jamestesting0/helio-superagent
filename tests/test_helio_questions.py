@@ -86,14 +86,15 @@ class QuestionTests(unittest.TestCase):
    ('ignored owner dm',{}, {'DORI_DISCORD_IGNORED_CHANNELS':'200'},'99',False,None,None),
    ('trusted dm',{}, {'DORI_DISCORD_TRUSTED_IDS':'77'},'77',True,'TRUSTED_REQUEST','trusted-pr-merge-restart'),
    ('untrusted dm',{}, {},'77',False,None,None),
-   ('normal owner non-ping',{'guild_id':'900'}, {},'99',False,None,None),
+   ('normal owner non-ping',{'guild_id':'900','reply_author_id':None}, {},'99',False,None,None),
    ('normal owner ping',{'guild_id':'900','mention_ids':['88']}, {},'99',True,'OWNER_REQUEST','may-request-work'),
-   ('normal human non-ping',{'guild_id':'900'}, {},'77',False,None,None),
+   ('normal human non-ping',{'guild_id':'900','reply_author_id':None}, {},'77',False,None,None),
+   ('normal trusted direct reply',{'guild_id':'900'}, {'DORI_DISCORD_TRUSTED_IDS':'77'},'77',True,'TRUSTED_REQUEST','trusted-pr-merge-restart'),
    ('normal explicit ping',{'guild_id':'900','mention_ids':['88']}, {},'77',True,'STAFF_QUESTION','answer-only'),
-   ('normal other ping',{'guild_id':'900','mention_ids':['89']}, {},'77',False,None,None),
-   ('embedded ping only',{'guild_id':'900'}, {},'77',False,None,None),
+   ('normal other ping',{'guild_id':'900','mention_ids':['89'],'reply_author_id':'89'}, {},'77',False,None,None),
+   ('embedded ping only',{'guild_id':'900','reply_author_id':None}, {},'77',False,None,None),
    ('trusted channel human',{'guild_id':'900'}, {'DORI_DISCORD_TRUSTED_CHANNELS':'100'},'77',True,'STAFF_QUESTION','answer-only'),
-   ('revoked channel trust',{'guild_id':'900'}, {},'77',False,None,None),
+   ('revoked channel trust',{'guild_id':'900','reply_author_id':None}, {},'77',False,None,None),
    ('revoked user trust',{'guild_id':'900','mention_ids':['88']}, {},'77',True,'STAFF_QUESTION','answer-only'),
    ('current reporter',{'guild_id':'900','mention_ids':['88']}, {'DORI_DISCORD_REPORT_CHANNELS':'100'},'77',True,'STAFF_QUESTION','may-report-issue'),
    ('bot with owner id',{'bot':True}, {},'99',False,None,None),
@@ -105,7 +106,8 @@ class QuestionTests(unittest.TestCase):
   ]
   for name,origin,env,author,allowed,role,scope in cases:
    with self.subTest(name=name):
-    self.db.execute("UPDATE questions SET status='awaiting_answer',audience=?,answer_id=NULL,answer_text=NULL",('owner' if name=='owner question rejects recipient' else 'thread',))
+    audience={'owner question rejects recipient':'owner','normal trusted direct reply':'conversation'}.get(name,'thread')
+    self.db.execute("UPDATE questions SET status='awaiting_answer',audience=?,answer_id=NULL,answer_text=NULL",(audience,))
     self.db.commit()
     message=self.pending_answer(author_id=author,role='TRUSTED_REQUEST',scope='trusted-pr-merge-restart')
     if name=='embedded ping only':
@@ -366,6 +368,7 @@ class QuestionTests(unittest.TestCase):
     posts=[]
     def request(method,path,body=None):
      if path=='/users/@me/channels':return {'id':'200'}
+     if path=='/channels/100':return {'type':0}
      posts.append(body)
      self.assertLessEqual(len(body['content']),2000)
      return {'id':'300'}
@@ -385,7 +388,8 @@ class QuestionTests(unittest.TestCase):
   calls=[]
   def request(method,path,body=None):
    calls.append(path)
-   if path=='/channels/101':return {'parent_id':'100'}
+   if path=='/channels/101':return {'type':11,'parent_id':'100'}
+   if path=='/channels/100':return {'type':0}
    if path=='/channels/101/messages':return {'id':'301'}
    raise AssertionError(path)
   with patch.dict(self.g,{'request':request}):q=self.m['create_question'](self.db,'lane-one','thread','77','What happened?')
@@ -417,6 +421,7 @@ class QuestionTests(unittest.TestCase):
  def test_staff_question_with_pings_recovers_the_accepted_post_without_sending_again(self):
   posts=[]
   def lost(method,path,body=None):
+   if path=='/channels/100':return {'type':0}
    if method=='POST':
     posts.append(body);raise TimeoutError('accepted but reply lost')
    raise AssertionError(path)
@@ -440,14 +445,18 @@ class QuestionTests(unittest.TestCase):
   import threading
   self.db.execute("INSERT INTO questions(id,fingerprint,lane,audience,recipient,question,status,updated) VALUES (?,?,?,?,?,?,?,?)",('abc','fp','lane-one','owner','99','Question?','queued',0));self.db.commit()
   barrier=threading.Barrier(2);posts=[];errors=[]
-  def channel(row):barrier.wait(timeout=5);return '200'
-  def request(method,path,body=None):posts.append(path);return {'id':'300'}
+  def request(method,path,body=None):
+   if path=='/users/@me/channels':
+    barrier.wait(timeout=5)
+    return {'id':'200'}
+   posts.append(path)
+   return {'id':'300'}
   def run():
    db=self.m['db_connect']()
    try:self.m['send_question'](db,'abc')
    except Exception as e:errors.append(str(e))
    finally:db.close()
-  with patch.dict(self.g,{'channel_for':channel,'request':request}):
+  with patch.dict(self.g,{'request':request}):
    threads=[threading.Thread(target=run) for _ in range(2)]
    for t in threads:t.start()
    for t in threads:t.join(10)
@@ -467,6 +476,23 @@ class QuestionTests(unittest.TestCase):
    return {'parent_id':None}
   with patch.dict(self.g,{'request':request}):q=self.m['create_question'](self.db,'lane-one','thread','77','What happened?')
   self.assertEqual(q['status'],'send_failed');self.assertFalse(any(method=='POST' for method,path in calls))
+
+ def test_a_thread_excluded_during_ancestry_lookup_never_receives_a_question(self):
+  (self.state/'lanes').mkdir()
+  (self.state/'lanes/lane-one.json').write_text(json.dumps({'thread':'discord:101'}))
+  posts=[]
+  def request(method,path,body=None):
+   if method=='POST':
+    posts.append(path)
+    return {'id':'301'}
+   if path=='/channels/101':
+    os.environ['DORI_DISCORD_IGNORED_CHANNELS']='100'
+    return {'type':11,'parent_id':'100'}
+   if path=='/channels/100':return {'type':0,'parent_id':None}
+   raise AssertionError(path)
+  with patch.dict(os.environ,{'DORI_DISCORD_ALLOWED':'100'},clear=True),patch.dict(self.g,{'request':request}):
+   q=self.m['create_question'](self.db,'lane-one','thread','77','Which fixture?')
+  self.assertEqual((q['status'],posts),('send_failed',[]))
 
 class QuestionChoiceTests(unittest.TestCase):
  def setUp(self):

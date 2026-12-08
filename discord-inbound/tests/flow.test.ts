@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -12,14 +12,14 @@ async function invoke(
     refresh?: boolean; forwards?: boolean; trustedDms?: boolean; trustedIds?: string; reportChannels?: string;
     nullParent?: boolean; unreadableParent?: boolean; scopeCategory?: string; ignored?: string;
     bugReports?: boolean; bugReportSource?: string; replies?: boolean;
-    trustedChannels?: string; allowed?: string; reviewReply?: boolean;
+    trustedChannels?: string; allowed?: string; reviewReply?: boolean; preload?: string; policyDir?: string;
   } = {},
 ) {
   const child = Bun.spawn([
-    process.execPath, "--preload", join(import.meta.dir, "../fixtures/discord.ts"), join(import.meta.dir, "..", script), ...args,
+    process.execPath, "--preload", options.preload ?? join(import.meta.dir, "../fixtures/discord.ts"), join(import.meta.dir, "..", script), ...args,
   ], {
     env: {
-      ...process.env, DORI_STATE_DIR: dir, DORI_DISCORD_TOKEN: "test",
+      ...process.env, DORI_STATE_DIR: dir, DORI_DISCORD_TOKEN: "test", DORI_POLICY_DIR: options.policyDir,
       DORI_DISCORD_OWNER_ID: "99", DORI_DISCORD_ALLOWED: options.allowed ?? "100", DORI_DISCORD_CONTEXT: "400,600",
       DORI_DISCORD_TRUSTED_CHANNELS: options.trustedChannels ?? "100",
       DORI_DISCORD_NORMAL_CHANNELS: "", DORI_TEST_ADDRESSED_INPUT: options.reviewReply ? "reply" : "ping",
@@ -477,6 +477,58 @@ test("authorized Discord reply resolves only its matching stored question", asyn
   const saved=new Database(path,{readonly:true});
   expect(saved.query("SELECT status,answer_id,answer_author,answer_text FROM questions").get()).toEqual({status:"answered",answer_id:"90",answer_author:"99",answer_text:"try again now"});saved.close();
  } finally {await rm(dir,{recursive:true,force:true})}
+});
+
+test.each(["first intake", "startup replay"])("a policy change during authorization withholds a typed answer on %s", async (phase) => {
+  const dir = await mkdtemp(join(tmpdir(), "helio-question-policy-"));
+  try {
+    await Bun.write(join(dir, "discord-inbound.json"), '{"100":"1","200":"1"}');
+    if (phase === "startup replay") {
+      const staged = await invoke(dir, "inbound.ts", [], { replies: true });
+      expect(staged.exitCode).toBe(0);
+      expect(staged.stdout).toContain('"message_id":"90"');
+    }
+    const questions = join(dir, "discord-questions.sqlite");
+    const db = new Database(questions);
+    try {
+      await chmod(questions, 0o600);
+      db.exec(`CREATE TABLE questions(id TEXT PRIMARY KEY,recipient TEXT,audience TEXT,status TEXT,answer_id TEXT,channel_id TEXT,message_id TEXT,answer_author TEXT,answer_role TEXT,answer_scope TEXT,answer_text TEXT,updated INTEGER)`);
+      db.query("INSERT INTO questions (id,recipient,audience,status,channel_id,message_id,updated) VALUES (?,?,?,?,?,?,?)")
+        .run("question1", "99", "thread", "awaiting_answer", "100", "89", Date.parse("2026-11-02T12:00:00Z"));
+      const policyDir = join(dir, "policy");
+      await mkdir(policyDir);
+      const policy = join(policyDir, "policy.json");
+      await Bun.write(policy, JSON.stringify({ version: 1, revision: "a".repeat(64), values: {} }));
+      const preload = join(dir, "policy-race.ts");
+      await Bun.write(preload, `
+import ${JSON.stringify(join(import.meta.dir, "../fixtures/discord.ts"))};
+import { mock } from "bun:test";
+import { renameSync, writeFileSync } from "node:fs";
+const modulePath = ${JSON.stringify(join(import.meta.dir, "../intake/authorization.ts"))};
+const authorization = { ...await import(modulePath) };
+const policy = ${JSON.stringify(policy)};
+let excluded = false;
+mock.module(modulePath, () => ({ ...authorization,
+  reauthorize(payload, config, rest, onOriginal) {
+    return authorization.reauthorize(payload, config, async (route, ...args) => {
+      const response = await rest(route, ...args);
+      if (!excluded && route === "/channels/100" && JSON.parse(payload).message_id === "90") {
+        excluded = true;
+        writeFileSync(policy + ".next", JSON.stringify({ version: 1, revision: "b".repeat(64),
+          values: { DORI_DISCORD_ALLOWED: "104", DORI_DISCORD_TRUSTED_CHANNELS: "", DORI_DISCORD_IGNORED_CHANNELS: "100" } }));
+        renameSync(policy + ".next", policy);
+      }
+      return response;
+    }, onOriginal);
+  },
+}));
+`);
+      const result = await invoke(dir, "inbound.ts", [], { replies: true, preload, policyDir });
+      expect({ code: result.exitCode, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      expect((await Bun.file(policy).json()).revision).toBe("b".repeat(64));
+      expect(db.query("SELECT status,answer_id FROM questions").get()).toEqual({ status: "awaiting_answer", answer_id: null });
+    } finally { db.close(); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("an ignored channel produces nothing, live or during catch-up", async () => {

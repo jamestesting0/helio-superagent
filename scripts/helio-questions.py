@@ -141,55 +141,51 @@ def write(db,id,status,when=None,**values):
   (*fields.values(),id,*([when] if when else []))).rowcount;db.commit()
  if when and not changed:raise ValueError('question changed while this command ran; inspect it again')
 
-def in_scope(channel,scope):
- # Same boundary as intake (filter.ts insideCategory): a child of the scope category, or a thread in one.
- meta=request('GET',f'/channels/{channel}');parent=meta.get('parent_id') or ''
- if parent==scope:return True
- return meta.get('type') in (10,11,12) and bool(ID.fullmatch(parent)) and request('GET',f'/channels/{parent}').get('parent_id')==scope
-
-def allowed_channel(channel):
+def allowed_channel(channel: str, parents: tuple[str, ...], kind: int | None) -> bool:
  settings=POLICY['values'](os.environ)
- scope=settings.get('DORI_DISCORD_SCOPE_CATEGORY','').strip()
- if not ID.fullmatch(channel) or scope and not in_scope(channel,scope):return False
- allowed=set(filter(None,settings.get('DORI_DISCORD_ALLOWED',','.join(ALLOWED)).split(',')))
  ignored=set(filter(None,settings.get('DORI_DISCORD_IGNORED_CHANNELS','').split(',')))
- current=channel;seen=set();permitted=False
- for _ in range(3):
-  if current in ignored:return False
-  if not ignored and current in allowed:return True
-  if current in allowed:permitted=True
-  if not ID.fullmatch(current) or current in seen:return False
-  seen.add(current);meta=request('GET',f'/channels/{current}');current=meta.get('parent_id') or ''
-  if not current:return permitted
- return permitted and current not in ignored
+ if kind==1:return channel not in ignored
+ allowed=set(filter(None,settings.get('DORI_DISCORD_ALLOWED',','.join(ALLOWED)).split(',')))
+ scope=settings.get('DORI_DISCORD_SCOPE_CATEGORY','').strip()
+ # Same scope as intake: a child of the category, or a thread in one.
+ if scope and scope not in (parents if kind in (10,11,12) else parents[:1]):return False
+ chain={channel,*parents}
+ return bool(chain & allowed) and not chain & ignored
 
-def channel_for(row):
+def channel_for(row: sqlite3.Row) -> tuple[str, tuple[str, ...], int | None]:
+ """Resolve Discord's destination and ancestry before reading the policy that authorizes it."""
  if row['audience']=='owner':
   if not ID.fullmatch(OWNER) or row['recipient']!=OWNER:raise ValueError('owner identity not configured')
   dm=request('POST','/users/@me/channels',{'recipient_id':OWNER});channel=str(dm.get('id',''))
+  if not ID.fullmatch(channel):raise ValueError('invalid Discord channel')
+  return channel,(),1
  elif row['audience']=='thread':
   lane_path=STATE/'lanes'/f"{row['lane']}.json"
   if lane_path.is_symlink() or not lane_path.is_file():raise ValueError('no registered lane for this question')
   lane=json.loads(lane_path.read_text());channel=str(lane.get('thread','')).removeprefix('discord:')
-  if not ID.fullmatch(channel) or not allowed_channel(channel):raise ValueError('lane has no authorized Discord work thread')
  elif row['audience']=='conversation':
   link=runpy.run_path(str(Path(__file__).with_name('helio_obligations.py')))['question_link'](STATE,row['id']) or {}
   channel=str(link.get('channel') or '')
-  if not ID.fullmatch(channel):raise ValueError('the question has no conversation to post in')
-  meta=request('GET',f'/channels/{channel}')
-  ignored=set(filter(None,POLICY['values'](os.environ).get('DORI_DISCORD_IGNORED_CHANNELS','').split(',')))
-  # A DM qualifies only as the requester's own DM with Helio, even when its ID is allowlisted; anything else must
-  # be an allowed channel.
-  if meta.get('type')==1:
-   if [str(u.get('id')) for u in meta.get('recipients') or []]!=[row['recipient']] or channel in ignored:
-    raise ValueError("a direct message conversation must be the requester's own DM with Helio")
-  elif not allowed_channel(channel):raise ValueError('the conversation is not in an allowed channel')
  elif row['audience']=='staff':
   channel=STAFF
-  if not ID.fullmatch(channel) or not allowed_channel(channel):raise ValueError('HELIO_STAFF_CHAT is not an allowed channel')
  else:raise ValueError('invalid question audience')
  if not ID.fullmatch(channel):raise ValueError('invalid Discord channel')
- return channel
+ meta=request('GET',f'/channels/{channel}')
+ kind=meta.get('type')
+ if kind==1:
+  # A DM can carry a conversation question only if it's the requester's own, even if its ID is allowlisted.
+  if row['audience']!='conversation' or [str(u.get('id')) for u in meta.get('recipients') or []]!=[row['recipient']]:
+   raise ValueError("a direct message conversation must be the requester's own DM with Helio")
+  return channel,(),kind
+ parents=[]
+ for depth in range(2):
+  parent=meta.get('parent_id')
+  if parent is None:break
+  if not isinstance(parent,str) or not ID.fullmatch(parent) or parent==channel or parent in parents:
+   raise ValueError('unverifiable question channel ancestry')
+  parents.append(parent)
+  if depth==0:meta=request('GET',f'/channels/{parent}')
+ return channel,tuple(parents),kind
 
 def answer_policy(origin,author,bot,chain,mentions):
  """(role, scope) for a reply posted in this channel chain, under the policy current now; None if it may not answer."""
@@ -222,7 +218,7 @@ def answer_policy(origin,author,bot,chain,mentions):
    return None
   if ancestors & trusted_channels and ancestors & normal_channels:
    return None
-  if not ancestors & trusted_channels and bot not in mentions:
+  if not ancestors & trusted_channels and bot not in mentions and origin['reply_author_id']!=bot:
    return None
  role='OWNER_REQUEST' if author==OWNER else 'TRUSTED_REQUEST' if author in trusted_ids else 'STAFF_QUESTION'
  scope='may-request-work' if author==OWNER else 'trusted-pr-merge-restart' if author in trusted_ids else 'may-report-issue' if origin['guild_id'] is not None and ancestors & report_channels else 'answer-only'
@@ -317,12 +313,15 @@ def send_question(db,id):
  row=db.execute('SELECT * FROM questions WHERE id=?',(id,)).fetchone()
  if not row:raise ValueError('unknown question')
  if row['status'] not in ('queued','send_failed'):raise ValueError('question already sent or delivery uncertain; inspect before retry')
- try:channel=channel_for(row)
+ try:
+  channel,parents,kind=channel_for(row)
+  # Claim once before POST. Read policy with the write lock so a wait for it cannot age the decision.
+  db.execute('BEGIN IMMEDIATE')
+  if not allowed_channel(channel,parents,kind):raise ValueError('question destination is excluded by current channel policy')
  except (DiscordError,ValueError,OSError) as e:
   db.execute("UPDATE questions SET status='send_failed',error=?,updated=? WHERE id=? AND status IN ('queued','send_failed')",(str(e),int(time.time()*1000),id));db.commit()
   return event(db.execute('SELECT * FROM questions WHERE id=?',(id,)).fetchone())
- # Claim once before POST. A crash or timeout is ambiguous: never blindly retry.
- db.execute('BEGIN IMMEDIATE')
+ # A crash or timeout after the claim is ambiguous: never blindly retry.
  changed=db.execute("UPDATE questions SET status='sending',channel_id=?,error=NULL,updated=? WHERE id=? AND status IN ('queued','send_failed')",(channel,int(time.time()*1000),id)).rowcount
  db.commit()
  if not changed:return event(db.execute('SELECT * FROM questions WHERE id=?',(id,)).fetchone())

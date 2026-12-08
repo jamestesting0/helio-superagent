@@ -141,16 +141,25 @@ function withoutBlocked(message: ReplyMessage): ReplyMessage {
 }
 // Typed answers wait at most 250 ms per attempt: a longer synchronous wait would stall button clicks too.
 const trustedNow = (id: string) => clickDeps.trusted().has(id);
-const recordTyped = (answer: Answer) => { handlePlanReply(answer, clickDeps); return recordAnswer(stateDir, cfg.ownerId, answer, trustedNow, 250); };
-function answerFor(answer: Answer): string | undefined {
-  try { return recordTyped(answer); }
+const recordTyped = (answer: Answer) => {
+  // The pending reply may have been dismissed or expired during the channel lookup or retry delay.
+  delivery.check(answer.message_id);
+  handlePlanReply(answer, clickDeps);
+  return recordAnswer(stateDir, cfg.ownerId, answer, trustedNow, 250);
+};
+const authorizeAnswerChannel = (answer: Answer) => requireCurrentReplyChannel(answer.channel_id, currentPolicy, rest);
+async function answerFor(answer: Answer): Promise<string | undefined> {
+  if (!answer.reply_to || answer.role === "BOT_BUG_REPORT") return;
+  try {
+    await authorizeAnswerChannel(answer);
+    return recordTyped(answer);
+  }
   catch (error) {
-    if (!busyDatabase(error)) { warn(`question answer could not be recorded: ${String(error)}`); return undefined; }
+    if (error instanceof RangeError) { warn(`question answer withheld: ${error.message}`); return; }
+    if (!busyDatabase(error)) { warn(`question answer could not be recorded: ${String(error)}; run helio question reconcile`); return; }
     void retryAnswer(answer, {
-      sleep: Bun.sleep, record: recordTyped, warn,
-      reauthorize: (a) => requireCurrentReplyChannel(a.channel_id, currentPolicy, rest),
+      sleep: Bun.sleep, record: recordTyped, warn, reauthorize: authorizeAnswerChannel,
     });
-    return undefined;
   }
 }
 for (const item of delivery.pending("inbound")) delivery.recovery.flag(item.id, item.payload);
@@ -446,7 +455,7 @@ async function enrich(msg: IncomingMessage, inbound: Inbound, staged: Inbound & 
     await sweepExpired(delivery, stateDir, warn);
     return;
   }
-  const question_id = answerFor(record);
+  const question_id = await answerFor(record);
   const message = { ...record, ...(question_id ? { question_id } : {}) };
   const payload = JSON.stringify(message);
   if (backlog) delivery.recovery.flag(msg.id, payload);
@@ -558,7 +567,7 @@ enqueue("catch-up", async () => {
       recoveryNeeded.add(item.id);
       continue;
     }
-    const question_id = answerFor(current);
+    const question_id = await answerFor(current);
     const message = { ...current, backlog: true, recovered: true, ...(question_id ? { question_id } : {}) };
     if (!delivery.refresh(item.id, item.payload, JSON.stringify(message))) continue;
     if (opensIntakeWindow(message)) {
