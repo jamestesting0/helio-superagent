@@ -326,6 +326,22 @@ def bot_identity(home):
     return {'id': me['id'], 'name': me.get('global_name') or me['username']}
 
 
+def require_beta_message(home, channel, message):
+    """Refuses unless Discord says Elo Beta posted this message. A control on another bot's message, such as
+    production Elo Bot's in a shared channel, would act on that bot."""
+    if not message:
+        raise Refused('no message to act on; name it with --message; nothing was done')
+    m, token = rest(home)
+    bot = bot_identity(home)
+    try:
+        posted = m['call'](token, 'GET', f'/channels/{channel}/messages/{message}') or {}
+    except m['CommandsError'] as error:
+        raise Refused(f'could not confirm who posted message {message} ({error}); nothing was done') from None
+    author = str((posted.get('author') or {}).get('id', ''))
+    if author != bot['id']:
+        raise Refused(f"message {message} was posted by {author or 'unknown'}, not {bot['name']}; nothing was done")
+
+
 def answer(home, session, ctx, baseline, target, timeout):
     return evaluate(session, ctx, wait_script(baseline['ids'], target, bot_identity(home), timeout * 1000, baseline['before'],
                                                 baseline.get('dialog', False)),
@@ -481,7 +497,9 @@ return editorText();"""))
 
 
 def interact(home, profile, message, kind, label, option, timeout, screenshot):
-    session = session_for(home, profile)['session']
+    entry = session_for(home, profile)
+    require_beta_message(home, entry['channel'], message)
+    session = entry['session']
     ctx, _ = sync(session)
     baseline = evaluate(session, ctx, baseline_script(message))
     remember(home, profile, message)
@@ -508,6 +526,7 @@ def _norm(text):
 def form(home, profile, fields, submit, timeout, screenshot, message=None):
     entry = session_for(home, profile)
     session, target = entry['session'], message or entry.get('last_message')
+    require_beta_message(home, entry['channel'], target)
     ctx, _ = sync(session)
     names = evaluate(session, ctx, page("const d=document.querySelector('[role=dialog]');return JSON.stringify(d?fields(d).map(fieldName):[]);"))
     plan = []

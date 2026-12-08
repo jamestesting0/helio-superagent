@@ -181,9 +181,10 @@ def classify(source_root: Path, depth: int = 4):
     for path in sorted((source_root / 'elo_bot').rglob('*.py')):
         # A guess, so it never blocks: Elo Bot may use syntax newer than the python3 running this, and the
         # commands in a file it cannot read simply have an unknown placement.
+        # Bytes, so a file's own encoding declaration applies; one it cannot decode is skipped like bad syntax.
         try:
-            trees[_module_name(path, source_root)] = ast.parse(path.read_text(), str(path))
-        except SyntaxError:
+            trees[_module_name(path, source_root)] = ast.parse(path.read_bytes(), str(path))
+        except (SyntaxError, ValueError):
             continue
     # Groups are declared once (e.g. extensions/match/groups.py) and imported by the mixins that decorate with them.
     local = {module: _command_vars(tree) for module, tree in trees.items()}

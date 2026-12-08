@@ -21,7 +21,7 @@ import { countsTowardCatchUp, classify, insideAllowed, insideCategory, opensInta
 import { LastSeen } from "./intake/lastseen.ts";
 import { RecentIds } from "./intake/recent-ids.ts";
 import { Delivery, REQUEST_MAX_AGE_MS, requestTimestamp } from "./delivery/delivery.ts";
-import { authorizationMetadata, filterConfig, reauthorize, validateChannelPolicy, type OriginalMetadata } from "./intake/authorization.ts";
+import { authorizationMetadata, filterConfig, reauthorize, requireReplyChannel, validateChannelPolicy, type OriginalMetadata } from "./intake/authorization.ts";
 import { sweepExpired, sweepOrphanAttachments } from "./delivery/expiry.ts";
 import { cleanupIgnored } from "./delivery/ignored-cleanup.ts";
 import { watchedChannels } from "./intake/watched-channels.ts";
@@ -620,6 +620,10 @@ const prompts = new PromptStore(`${stateDir}/discord-prompts.sqlite`, 300);
 const clickDeps: Deps = {
   prompts, questions: () => QuestionStore.open(`${stateDir}/discord-questions.sqlite`, 300),
   ownerId: cfg.ownerId, trusted: () => filterConfig(process.env).trustedIds ?? new Set<string>(), call: discordCall(token),
+  channelAllowed: (id) => requireReplyChannel(id, cfg, rest).then(() => true, (error) => {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }),
   now: () => Date.now(), emit: (line) => console.log(line), warn,
 };
 const upkeepDeps: Deps = { ...clickDeps, call: discordCall(token, 10_000), carriedOut };

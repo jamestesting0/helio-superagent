@@ -34,8 +34,10 @@ def unmatched(patterns: list[str], files: list[str]) -> list[str]:
 def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe=None, identify=None) -> tuple[str, dict[str, str | None]]:
     """Main's revision and each check's problem (None when it passes)."""
     fetched = git(project, "fetch", "-q", "origin", "main")
-    if fetched.returncode:  # a cached origin/main could be days old: report nothing rather than a stale verdict
-        raise RuntimeError("fetching origin/main failed: " + (fetched.stderr.strip() or "no output")[-200:])
+    # A cached origin/main could be days old: report nothing rather than a stale verdict. git's message is left out,
+    # since it can quote a remote URL with credentials in it.
+    if fetched.returncode:
+        raise RuntimeError(f"fetching origin/main failed (git exit {fetched.returncode})")
     main = git(project, "rev-parse", "--verify", "origin/main").stdout.strip()
     files = git(project, "ls-tree", "-r", "--name-only", main).stdout.splitlines()
     results: dict[str, str | None] = {}

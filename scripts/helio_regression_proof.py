@@ -17,7 +17,12 @@ import json, pathlib, sys, unittest
 root, output, *paths = sys.argv[1:]
 sys.path.insert(0, root)
 loader = unittest.TestLoader()
-suite = unittest.TestSuite(loader.loadTestsFromName(p[:-3].replace('/', '.')) for p in paths) if paths else loader.discover('tests')
+if paths[:1] == ['--as-discovered']:
+    # Modules named as discovery names them, with tests/ first on the path, so their imports resolve the same way.
+    sys.path.insert(0, str(pathlib.Path(root, 'tests')))
+    suite = unittest.TestSuite(loader.loadTestsFromName(name) for name in paths[1:])
+else:
+    suite = unittest.TestSuite(loader.loadTestsFromName(p[:-3].replace('/', '.')) for p in paths) if paths else loader.discover('tests')
 result = unittest.TextTestRunner(verbosity=2, stream=sys.stderr).run(suite)
 pathlib.Path(output).write_text(json.dumps(dict(run=result.testsRun, failures=len(result.failures),
     errors=len(result.errors), skips=len(result.skipped), unexpected=len(result.unexpectedSuccesses),
@@ -76,12 +81,13 @@ def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> li
     modules = set()
     for test in ids:
         parts = _test_name(test).split(".")
-        found = next((f"tests/{'/'.join(parts[:end])}.py" for end in range(len(parts), 0, -1)
+        found = next((".".join(parts[:end]) for end in range(len(parts), 0, -1)
                       if (base_tree / f"tests/{'/'.join(parts[:end])}.py").is_file()), None)
         if found is None:
             return list(ids)  # not on main at all: nothing shows the skip is the environment's
         modules.add(found)
-    _run([str(python), "-I", "-c", RUNNER, str(base_tree), str(output), *sorted(modules)], base_tree)
+    # The branch's skips come from discovering tests/; main's must be loaded the same way to compare.
+    _run([str(python), "-I", "-c", RUNNER, str(base_tree), str(output), "--as-discovered", *sorted(modules)], base_tree)
     on_main = {_test_name(test) for test in json.loads(output.read_text())["skipped"]}
     return [test for test in ids if _test_name(test) not in on_main]
 

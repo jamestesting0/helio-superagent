@@ -102,6 +102,7 @@ class ClassifyTests(unittest.TestCase):
         (extensions / 'base/mixins.py').write_text(MIXINS)
         # Newer syntax than the running python3 understands (here simply invalid) must not stop the scan.
         (extensions / 'newer.py').write_text('type Json = dict[str, "Json"] |\n')
+        (extensions / 'latin.py').write_bytes('NAME = "Zoë"\n'.encode('latin-1'))  # undecodable as UTF-8
         self.result = m['classify'](Path(self.dir.name))
 
     def tearDown(self):

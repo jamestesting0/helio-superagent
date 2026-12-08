@@ -89,7 +89,8 @@ class ExitCodeTests(unittest.TestCase):
                 calls.append(argv[:2])
                 return {'state': {'mode': 'ready', 'editing': True}, 'context_id': 'c'}
 
-            code, out = self.run_main(args('click', message='9', button='Next'), Path(home), _bsk_once=bsk)
+            code, out = self.run_main(args('click', message='9', button='Next'), Path(home), _bsk_once=bsk,
+                                      require_beta_message=lambda *_a: None)
             self.assertEqual((code, out['state']), (4, 'humanhold'))
             self.assertEqual(calls, [('cooperate', 'sync')])
 
@@ -115,7 +116,7 @@ class ExitCodeTests(unittest.TestCase):
                 return []
 
             code, out = self.run_main(args('click', message='9', button='Next'), Path(home), _bsk_once=bsk, evaluate=evaluate,
-                                      bot_identity=lambda _home: {'id': '88', 'name': 'Elo Beta'})
+                                      bot_identity=lambda _home: {'id': '88', 'name': 'Elo Beta'}, require_beta_message=lambda *_a: None)
             self.assertEqual(code, 3)
             self.assertEqual(out['state'], 'uncertain')
             self.assertEqual(len(clicks), 1)
@@ -258,6 +259,9 @@ class BrowserSkillContractTests(unittest.TestCase):
                 print(json.dumps({'message_id': '555', 'warning': '/leaderboard may only work in the channel it belongs to'}))
 
             def call(_token, _method, path):
+                if path.startswith('/channels/') and '/messages/' in path:
+                    message = path.rsplit('/', 1)[1]
+                    return {'id': message, 'author': {'id': {'9': '88', '8': '66'}[message]}}
                 if 'messages' in path:
                     return [{'id': '9', 'author': {'id': '88'}}, {'id': '8', 'author': {'id': '66'}}]
                 return {'id': '88', 'username': '.Elo Beta'}
@@ -289,18 +293,24 @@ class BrowserSkillContractTests(unittest.TestCase):
             code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=9, **leaderboard)
             self.assertEqual((code, browser.calls.count('click'), browser.calls.count('press')), (2, 3, 0), out)
             self.assertIn('after 3 clicks', out['error'])
-            code, out, browser = drive(args('click', message='9', button='Next'))
+            code, out, browser = drive(args('click', message='9', button='Next'), **api)
             self.assertEqual((code, out['state'], out['message_id']), (0, 'done', '9'), out)
             self.assertEqual(browser.calls.count('click'), 1)
-            code, out, _ = drive(args('click', message='9', button='Next'), cover="DIV What's new")
+            # 2026-12-08 review: a control on another bot's message (8, posted by 66) would act on that bot.
+            for action, options in (('click', {'button': 'Next'}), ('select', {'menu': 'Season', 'option': '13'}),
+                                    ('form', {'field': ['Page=5']})):
+                code, out, browser = drive(args(action, message='8', **options), **api)
+                self.assertEqual((code, browser.calls), (2, []), out)
+                self.assertIn('not Elo Beta', out['error'])
+            code, out, _ = drive(args('click', message='9', button='Next'), cover="DIV What's new", **api)
             self.assertEqual(code, 2, out)
             self.assertIn("What's new", out['error'])
-            code, out, browser = drive(args('form', field=['Page=5']))
+            code, out, browser = drive(args('form', field=['Page=5']), **api)
             self.assertEqual((code, out['state'], browser.calls.count('fill')), (0, 'done', 1), out)
             # The form edits the message whose button opened it, and that message's text was taken before submitting.
             self.assertIn('target="9"', [x for x in browser.scripts if 'const base=new Set' in x][-1])
             self.assertIn('const target="9"', [x for x in browser.scripts if 'ids:lis()' in x][-1])
-            code, out, browser = drive(args('form', field=['Season=13']))
+            code, out, browser = drive(args('form', field=['Season=13']), **api)
             self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
             self.assertIn('Page number', out['error'])
             parsed = subprocess.run(['bun', '-e', 'const t=new Bun.Transpiler({loader:"js"});for(const s of JSON.parse(await Bun.stdin.text()))t.transformSync(s)'],

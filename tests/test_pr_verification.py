@@ -121,6 +121,28 @@ class VerificationTests(unittest.TestCase):
             newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
         self.assertEqual(newly, ["test_cap.Cap.test_cap"])
 
+    def test_main_is_loaded_as_discovery_loads_the_branch_so_a_sibling_helper_resolves_on_both(self) -> None:
+        """2026-12-08 review: main's rerun imported modules by dotted name, where a sibling `import caps` fails and
+        skips the test, so a skip the branch caused looked like main's own."""
+        import subprocess, sys, tempfile
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            trees = {}
+            for name, enabled in (("main", True), ("branch", False)):
+                tree = trees[name] = Path(directory) / name
+                (tree / "tests").mkdir(parents=True)
+                (tree / "tests/__init__.py").write_text("")
+                (tree / "app.py").write_text(f"ENABLED = {enabled}\n")
+                (tree / "tests/caps.py").write_text("import app\nENABLED = app.ENABLED\n")
+                (tree / "tests/test_cap.py").write_text(
+                    "import unittest\ntry:\n    import caps\n    ON = caps.ENABLED\nexcept ImportError:\n    ON = False\n"
+                    "class Cap(unittest.TestCase):\n    @unittest.skipUnless(ON, 'capability off')\n    def test_cap(self): pass\n")
+            subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(trees["branch"]), str(Path(directory) / "head.json")],
+                           cwd=trees["branch"], capture_output=True, check=True)
+            skipped = json.loads((Path(directory) / "head.json").read_text())["skipped"]
+            newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
+        self.assertEqual(newly, ["test_cap.Cap.test_cap"])
+
     def test_a_skip_caused_by_the_branchs_changed_test_helper_is_compared_with_clean_main(self) -> None:
         """2026-12-08 review: the skip comparison ran on main with the branch's test files copied in, so a skip
         those files caused looked like main's own."""

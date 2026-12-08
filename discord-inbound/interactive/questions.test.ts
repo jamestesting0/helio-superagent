@@ -25,9 +25,10 @@ beforeEach(async () => {
 });
 afterEach(async () => { restoreClock(); prompts.close(); await rm(dir, { recursive: true, force: true }); });
 
+let outOfScope = new Set<string>();
 const deps = (): Deps => ({
   prompts, questions: () => QuestionStore.open(join(dir, "discord-questions.sqlite"), 50), ownerId: OWNER,
-  trusted: () => new Set([TRUSTED]), now: () => now, emit: (line) => lines.push(line), warn: (text) => warnings.push(text),
+  trusted: () => new Set([TRUSTED]), channelAllowed: async (id) => !outOfScope.has(id), now: () => now, emit: (line) => lines.push(line), warn: (text) => warnings.push(text),
   call: async (method, path, body) => {
     calls.push({ method, path, body });
     for (const [pattern, reply] of replies) if (pattern.test(`${method} ${path}`)) return reply(body);
@@ -86,6 +87,11 @@ test("conversation questions turn away strangers but take the requester or trust
   const qid = question(["Run it anyway", "Skip"], "conversation");
   await handleInteraction(event(`h1:q:${qid}:o0`, STRANGER, { message: { id: QUESTION_MESSAGE } }), deps());
   expect(callbacks().at(-1)?.data.content).toBe(`This one's for **[Recipient](<https://discord.com/users/55?tab=wishlist>)**.`);
+  expect(questionRow(qid).status).toBe("awaiting_answer");
+  outOfScope = new Set(["100"]);
+  try {
+    await handleInteraction(event(`h1:q:${qid}:o0`, TRUSTED, { message: { id: QUESTION_MESSAGE } }), deps());
+  } finally { outOfScope = new Set(); }
   expect(questionRow(qid).status).toBe("awaiting_answer");
   await handleInteraction(event(`h1:q:${qid}:o1`, TRUSTED, { message: { id: QUESTION_MESSAGE } }), deps());
   expect(questionRow(qid)).toMatchObject({ status: "answered", answer_author: TRUSTED });

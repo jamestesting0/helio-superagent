@@ -206,6 +206,7 @@ class QuestionTests(unittest.TestCase):
    ('invalid policy id',{'100'},{'DORI_DISCORD_TRUSTED_CHANNELS':'invalid'},None),
    ('normal child trusted parent',{'100'},{'DORI_DISCORD_TRUSTED_CHANNELS':'100','DORI_DISCORD_NORMAL_CHANNELS':'200'},None),
    ('category cannot confer trust',{'100'},{'DORI_DISCORD_TRUSTED_CHANNELS':'100'},None),
+   ('outside the scope category',{'100'},{'DORI_DISCORD_SCOPE_CATEGORY':'555'},None),
   ]
   for name,allowed,env,failure in cases:
    with self.subTest(name=name):

@@ -25,7 +25,7 @@ afterEach(async () => { prompts.close(); await rm(dir, { recursive: true, force:
 
 const deps = (): Deps => ({
   prompts, questions: () => QuestionStore.open(join(dir, "discord-questions.sqlite"), 50), ownerId: OWNER,
-  trusted: () => new Set([TRUSTED]), now: () => now, emit: (line) => lines.push(line), warn: (text) => warnings.push(text),
+  trusted: () => new Set([TRUSTED]), channelAllowed: async () => true, now: () => now, emit: (line) => lines.push(line), warn: (text) => warnings.push(text),
   call: async (method, path, body) => {
     calls.push({ method, path, body });
     for (const [pattern, reply] of replies) if (pattern.test(`${method} ${path}`)) return reply(body);

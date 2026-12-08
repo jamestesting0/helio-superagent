@@ -38,6 +38,11 @@ export async function onQuestion(deps: Deps, click: Click, store: QuestionStore)
       id: question.audience === "staff" || question.audience === "owner" ? deps.ownerId : question.recipient,
       label: question.audience === "staff" || question.audience === "owner" ? "Owner" : "Recipient" }))); return;
   }
+  // A conversation question lives in a user's channel, whose policy can change while it is open; answer only while
+  // intake would still accept a message there.
+  if (question.audience === "conversation" && !await deps.channelAllowed(click.channelId)) {
+    await notice(deps, click, NOTICE.inactive); return;
+  }
   if (question.status === "expired" || (question.status === "awaiting_answer" && question.updated + QUESTION_TTL_MS <= deps.now())) {
     await notice(deps, click, "This question expired without an answer."); return;
   }

@@ -271,6 +271,9 @@ def reconcile_pending(db):
      ancestors.add(parent)
     if not ancestors & allowed or ancestors & ignored:
      continue
+    category=settings.get('DORI_DISCORD_SCOPE_CATEGORY','').strip()
+    if category and category not in ancestors-{origin['channel_id']}:
+     continue
     if ancestors & trusted_channels and ancestors & normal_channels:
      continue
     if not ancestors & trusted_channels and bot not in mentions:

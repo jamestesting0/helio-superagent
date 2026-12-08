@@ -76,6 +76,8 @@ export interface Deps {
   readonly questions: () => QuestionStore | undefined;
   readonly ownerId: string;
   readonly trusted: () => ReadonlySet<string>;
+  /** Whether a channel is inside current intake policy (allowlist, ignore list and scope category); DMs pass. */
+  readonly channelAllowed: (channelId: string) => Promise<boolean>;
   readonly call: Call;
   readonly now: () => number;
   readonly emit: (line: string) => void;

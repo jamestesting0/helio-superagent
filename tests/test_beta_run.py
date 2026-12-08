@@ -38,10 +38,11 @@ class BetaRunTests(unittest.TestCase):
                        kwargs.get('entry','beta.py'),kwargs.get('probe',probe_reporting(BETA_ONLY)),
                        kwargs.get('identify',lambda token:ELO_BETA))
  def test_a_thin_launcher_starts_with_only_the_beta_identity(self):
-  with patch.dict(os.environ,{'BOT_MAIN_TOKEN':'main-secret','DORI_DISCORD_TOKEN':'discord-secret','MONGO_DB_URL':'mongodb://main'}):
+  with patch.dict(os.environ,{'BOT_MAIN_TOKEN':'main-secret','DORI_DISCORD_TOKEN':'discord-secret','MONGO_DB_URL':'mongodb://main',
+                              'HELIO_PROD_READ_MONGO_URL':'mongodb://production-read'}):
    python,script,env=self.prepare()
   self.assertTrue(python.endswith('/.venv/bin/python'));self.assertTrue(script.endswith('/beta.py'))
-  self.assertNotIn('BOT_MAIN_TOKEN',env);self.assertNotIn('DORI_DISCORD_TOKEN',env);self.assertEqual(env['MONGO_DB_URL'],'mongodb://beta')
+  self.assertNotIn('BOT_MAIN_TOKEN',env);self.assertNotIn('DORI_DISCORD_TOKEN',env);self.assertNotIn('HELIO_PROD_READ_MONGO_URL',env);self.assertEqual(env['MONGO_DB_URL'],'mongodb://beta')
  def test_the_entry_file_comes_from_the_setting(self):
   (self.project/'run_beta.py').write_text('')
   self.assertTrue(self.prepare(entry='run_beta.py')[1].endswith('/run_beta.py'))
@@ -94,6 +95,12 @@ class MainCheckTests(unittest.TestCase):
   self.git('update-ref','refs/remotes/origin/main','main')
   self.git('checkout','-q','pr')
  def run_on(self,**kwargs):return M['with_main'](self.home,self.repo,fetch=False,**kwargs)
+ def test_beta_does_not_start_when_current_main_cannot_be_fetched(self):
+  """2026-12-08 review: an older fetched main can lack a guard current main has."""
+  self.git('remote','add','origin',str(self.home/'missing'))
+  with self.assertRaisesRegex(M['RunError'],'could not fetch origin/main'):
+   M['with_main'](self.home,self.repo)
+  self.assertEqual(self.git('worktree','list').count('\n'),0)
  def test_a_branch_behind_main_runs_merged_with_it_locally_without_touching_the_branch(self):
   pr=self.git('rev-parse','HEAD')
   checkout=self.run_on()
