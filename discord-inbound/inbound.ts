@@ -21,7 +21,7 @@ import { countsTowardCatchUp, classify, insideAllowed, insideCategory, opensInta
 import { LastSeen } from "./intake/lastseen.ts";
 import { RecentIds } from "./intake/recent-ids.ts";
 import { Delivery, REQUEST_MAX_AGE_MS, requestTimestamp } from "./delivery/delivery.ts";
-import { authorizationMetadata, filterConfig, reauthorize, requireReplyChannel, validateChannelPolicy, type OriginalMetadata } from "./intake/authorization.ts";
+import { authorizationMetadata, filterConfig, reauthorize, requireCurrentReplyChannel, validateChannelPolicy, type OriginalMetadata } from "./intake/authorization.ts";
 import { sweepExpired, sweepOrphanAttachments } from "./delivery/expiry.ts";
 import { cleanupIgnored } from "./delivery/ignored-cleanup.ts";
 import { watchedChannels } from "./intake/watched-channels.ts";
@@ -148,7 +148,7 @@ function answerFor(answer: Answer): string | undefined {
     if (!busyDatabase(error)) { warn(`question answer could not be recorded: ${String(error)}`); return undefined; }
     void retryAnswer(answer, {
       sleep: Bun.sleep, record: recordTyped, warn,
-      reauthorize: async (a) => { await refreshPolicy(); await requireReplyChannel(a.channel_id, cfg, rest); },
+      reauthorize: (a) => requireCurrentReplyChannel(a.channel_id, currentPolicy, rest),
     });
     return undefined;
   }
@@ -246,6 +246,7 @@ function refreshPolicy(): Promise<void> {
   })().finally(() => { updatingPolicy = undefined; });
   return updatingPolicy;
 }
+const currentPolicy = { refresh: refreshPolicy, config: () => cfg, stale: () => runtimePolicy()?.revision !== appliedPolicy };
 if (appliedPolicy !== undefined) setInterval(() => {
   void refreshPolicy().catch((error: unknown) => {
     if (!(error instanceof Error)) throw error;
@@ -620,13 +621,10 @@ const clickDeps: Deps = {
   // After any policy change in progress has applied, like typed replies: a channel just removed must not answer.
   // Channels are read fresh, not from intake's cache, which can miss a move made while disconnected. Past two
   // seconds the click is turned away unrecorded rather than recorded after Discord shows it failed.
-  channelAllowed: (id) => Promise.race([(async () => {
-    await refreshPolicy();
-    return requireReplyChannel(id, cfg, rest).then(() => true, (error) => {
-      if (error instanceof RangeError) return false;
-      throw error;
-    });
-  })(), Bun.sleep(2000).then(() => undefined)]),
+  channelAllowed: (id) => Promise.race([requireCurrentReplyChannel(id, currentPolicy, rest).then(() => true, (error) => {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }), Bun.sleep(2000).then(() => undefined)]),
   now: () => Date.now(), emit: (line) => console.log(line), warn,
 };
 const upkeepDeps: Deps = { ...clickDeps, call: discordCall(token, 10_000), carriedOut };

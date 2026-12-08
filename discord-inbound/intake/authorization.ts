@@ -77,6 +77,19 @@ export async function requireReplyChannel(channelId: string, cfg: FilterConfig, 
   }
 }
 
+/** `requireReplyChannel` under the policy in force when it returns. A policy applied during its REST lookups restarts
+ * the check, so a caller that records right afterwards, without awaiting, never acts on a replaced policy. */
+export async function requireCurrentReplyChannel(
+  channelId: string, policy: { refresh: () => Promise<void>; config: () => FilterConfig; stale: () => boolean }, rest: Rest,
+): Promise<void> {
+  for (;;) {
+    await policy.refresh();
+    const used = policy.config();
+    await requireReplyChannel(channelId, used, rest);
+    if (policy.config() === used && !policy.stale()) return;
+  }
+}
+
 export async function validateChannelPolicy(
   cfg: FilterConfig, rest: Rest, warn: (message: string) => void,
 ): Promise<void> {

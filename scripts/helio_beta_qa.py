@@ -307,15 +307,20 @@ def finish(home, result, session=None, ctx=None, screenshot=None):
     evidence.mkdir(parents=True, exist_ok=True)
     full = evidence / f"{time.strftime('%Y%m%dT%H%M%S')}-{result.get('message_id', 'result')}.json"
     full.write_text(json.dumps(result, indent=1) + '\n')
-    shot = None
+    shot = {}
     if screenshot and session:
-        if result.get('message_id'):
-            token = find(session, ctx, f"return mark(li({json.dumps(result['message_id'])}),t);", 'message')
-            bsk('scroll-to', '--session', session, '--context', ctx, '--selector', f'[data-helio-qa="{token}"]')
-        bsk('screenshot', '--session', session, '--context', ctx, '--out', screenshot)
-        shot = screenshot
+        # Evidence only: the action has already happened, so a failed screenshot is reported, never a refusal (exit 2
+        # would invite repeating the action).
+        try:
+            if result.get('message_id'):
+                token = find(session, ctx, f"return mark(li({json.dumps(result['message_id'])}),t);", 'message')
+                bsk('scroll-to', '--session', session, '--context', ctx, '--selector', f'[data-helio-qa="{token}"]')
+            bsk('screenshot', '--session', session, '--context', ctx, '--out', screenshot)
+            shot = {'screenshot': screenshot}
+        except Refused as error:
+            shot = {'screenshot_error': f'{error}; take it with helio beta qa read --message <id> --screenshot <path>'}
     short = dict(result, embeds=[e[:1200] for e in result.get('embeds', [])], text=result.get('text', '')[:800],
-                 full=str(full), **({'screenshot': shot} if shot else {}))
+                 full=str(full), **shot)
     print(json.dumps(short, ensure_ascii=False))
     if result.get('state') == 'pending':
         raise Uncertain(f"no answer observed yet; follow up with helio beta qa read --message {result.get('message_id', '')}")

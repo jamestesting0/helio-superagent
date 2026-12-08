@@ -123,13 +123,16 @@ class ExitCodeTests(unittest.TestCase):
 
 
     def test_a_refusal_is_exit_2_only_while_nothing_was_clicked(self):
-        """2026-12-08 review: a 429 on the identity lookup after the click returned exit 2, which invites a resend."""
+        """2026-12-08 reviews: a 429 on the identity lookup after the click, or a screenshot that could not find the answer,
+        returned exit 2, which invites a resend."""
         qa = runpy.run_path(str(SCRIPT))
 
         def refuse(*_a):
             raise qa['Refused']('Discord API 429')
-        for where, identity, waited, expected in (('identity lookup', refuse, None, (2, 0)),
-                                                  ('answer wait', lambda _home: {'id': '88', 'name': 'Elo Beta'}, refuse, (3, 1))):
+        beta = lambda _home: {'id': '88', 'name': 'Elo Beta'}  # noqa: E731
+        for where, identity, waited, shot, expected in (('identity lookup', refuse, None, False, (2, 0)),
+                                                        ('answer wait', beta, refuse, False, (3, 1)),
+                                                        ('evidence screenshot', beta, None, True, (0, 1))):
             with self.subTest(failing=where), tempfile.TemporaryDirectory() as home:
                 state = Path(home) / '.dori/elobot/state'
                 state.mkdir(parents=True)
@@ -146,15 +149,21 @@ class ExitCodeTests(unittest.TestCase):
                         return {'ids': [], 'before': 'old'}
                     if 'const base=new Set' in expression:
                         return waited() if waited else {'state': 'done', 'message_id': '9'}
+                    if shot and 'return mark(li(' in expression:
+                        return None  # the answer scrolled away before its screenshot
                     if 'const t="' in expression:
                         return expression.split('const t="', 1)[1].split('"', 1)[0]
                     return []
 
                 qa['main'].__globals__.update(_bsk_once=bsk, evaluate=evaluate, bot_identity=identity,
                                               require_beta_message=lambda *_a: None)
-                with redirect_stdout(io.StringIO()), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100'}):
-                    code = qa['main'](args('click', message='9', button='Next'), home=Path(home))
+                out = io.StringIO()
+                with redirect_stdout(out), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100'}):
+                    code = qa['main'](args('click', message='9', button='Next',
+                                           **({'screenshot': str(Path(home) / 'a.png')} if shot else {})), home=Path(home))
                 self.assertEqual((code, len(clicks)), expected)
+                if shot:
+                    self.assertIn('screenshot_error', json.loads(out.getvalue().splitlines()[-1]))
 
 
 class LivePageChangeTests(unittest.TestCase):

@@ -2,23 +2,24 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { authorizationMetadata, filterConfig, reauthorize, validateChannelPolicy } from "./authorization.ts";
+import { authorizationMetadata, filterConfig, reauthorize, requireCurrentReplyChannel, validateChannelPolicy } from "./authorization.ts";
 import { classify, insideCategory, type IncomingMessage } from "./filter.ts";
 import { Delivery } from "../delivery/delivery.ts";
 import { Conversations } from "../conversations/conversations.ts";
-import { discordRest } from "../discord/rest.ts";
+import { discordRest, type Rest } from "../discord/rest.ts";
 
 const helper = "1218071208197623880";
 const normal = "1199770187738644652";
 const other = "1220331873079922810";
-const cfg = filterConfig({
+const env = {
   DORI_DISCORD_OWNER_ID: "99",
   DORI_DISCORD_ALLOWED: `${helper},${normal},${other}`,
   DORI_DISCORD_TRUSTED_CHANNELS: helper,
   DORI_DISCORD_TRUSTED_IDS: "77",
   DORI_DISCORD_REPORT_CHANNELS: `${normal},${other}`,
   DORI_DISCORD_BUG_REPORT_SOURCE: `55:${normal}`,
-});
+};
+const cfg = filterConfig(env);
 cfg.botId = "88";
 const message: IncomingMessage = {
   id: "10", type: 0, channel_id: normal, guild_id: "300",
@@ -235,4 +236,25 @@ test.each([
   const rest = async <T>(): Promise<T> => ({ id: helper, guild_id: "300", type: 0 } as T);
   const replayed = await reauthorize(payload, config, rest);
   expect([replayed?.attention, replayed?.addressee]).toEqual([attention, addressee]);
+});
+
+test.each([
+  { name: "unchanged policy", change: false },
+  { name: "channel excluded during the lookup", change: true },
+])("a reply channel check decides under the policy in force when it returns: $name", async ({ change }) => {
+  // 2026-12-08 review: a click or typed answer checked against the policy read before its REST lookup still settled a
+  // question after the owner excluded the channel during that lookup.
+  const excluded = filterConfig({ ...env, DORI_DISCORD_IGNORED_CHANNELS: normal });
+  let current = cfg, revision = 0, applied = 0;
+  const rest = (async () => {
+    if (change) revision = 1;
+    return { id: normal, type: 0, guild_id: "300", parent_id: null };
+  }) as unknown as Rest;
+  const policy = {
+    refresh: async () => { if (applied !== revision) { current = excluded; applied = revision; } },
+    config: () => current, stale: () => applied !== revision,
+  };
+  const checked = requireCurrentReplyChannel(normal, policy, rest);
+  if (change) await expect(checked).rejects.toBeInstanceOf(RangeError);
+  else await expect(checked).resolves.toBeUndefined();
 });
