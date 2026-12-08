@@ -141,14 +141,15 @@ function withoutBlocked(message: ReplyMessage): ReplyMessage {
 }
 // Typed answers wait at most 250 ms per attempt: a longer synchronous wait would stall button clicks too.
 const busyDatabase = (error: unknown) => error instanceof Error && "code" in error && String(error.code).startsWith("SQLITE_BUSY");
+const trustedNow = (id: string) => clickDeps.trusted().has(id);
 function answerFor(answer: Parameters<typeof recordAnswer>[2]): string | undefined {
-  try { handlePlanReply(answer, clickDeps); return recordAnswer(stateDir, cfg.ownerId, answer, 250); }
+  try { handlePlanReply(answer, clickDeps); return recordAnswer(stateDir, cfg.ownerId, answer, trustedNow, 250); }
   catch (error) {
     if (!busyDatabase(error)) { warn(`question answer could not be recorded: ${String(error)}`); return undefined; }
     void (async () => {
       for (let attempt = 0; attempt < 40; attempt++) {
         await Bun.sleep(250);
-        try { handlePlanReply(answer, clickDeps); recordAnswer(stateDir, cfg.ownerId, answer, 250); return; }
+        try { handlePlanReply(answer, clickDeps); recordAnswer(stateDir, cfg.ownerId, answer, trustedNow, 250); return; }
         catch (retry) { if (!busyDatabase(retry)) { warn(`question answer could not be recorded: ${String(retry)}`); return; } }
       }
       warn("question database stayed locked; run helio question reconcile");

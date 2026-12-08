@@ -65,9 +65,9 @@ def _run(argv: list[str], cwd: Path) -> str:
 
 
 def _test_name(test: str) -> str:
-    """`mod.Class.test` from any skipped-test id, with or without the `tests.` package prefix. A subtest keeps its
-    description (`mod.Class.test (case='b')`): each case skips on its own."""
-    return re.sub(r"^\w+ \((.*)\)$", r"\1", test).removeprefix("tests.")
+    """A skipped-test id without the `tests.` package prefix. A fixture skip keeps its phase (`setUpClass (mod.Class)`)
+    and a subtest its description (`mod.Class.test (case='b')`): each skips on its own."""
+    return re.sub(r"^(\w+ \()tests\.", r"\1", test).removeprefix("tests.")
 
 
 def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> list[str]:

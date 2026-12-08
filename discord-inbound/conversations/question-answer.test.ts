@@ -15,41 +15,45 @@ function fixture(audience="owner",recipient="99") {
  db.query("INSERT INTO questions (id,recipient,audience,status,channel_id,message_id,updated) VALUES (?,?,?,?,?,?,?)").run("q1",recipient,audience,"awaiting_answer","200","300",Date.now());
  return {dir,db};
 }
+const trustedNow=(id:string)=>id==="77"||id==="55";
 const answer={message_id:"400",channel_id:"200",author_id:"99",role:"OWNER_REQUEST",scope:"may-request-work",content:"choose one",reply_to:"300"};
 test("records the owner reply exactly once and retains top-level authority",()=>{
  const f=fixture();try{
-  expect(recordAnswer(f.dir,"99",answer)).toBe("q1");expect(recordAnswer(f.dir,"99",answer)).toBe("q1");
+  expect(recordAnswer(f.dir,"99",answer,trustedNow)).toBe("q1");expect(recordAnswer(f.dir,"99",answer,trustedNow)).toBe("q1");
   const row=f.db.query("SELECT status,answer_id,answer_author,answer_role,answer_text FROM questions").get();
   expect(row).toEqual({status:"answered",answer_id:"400",answer_author:"99",answer_role:"OWNER_REQUEST",answer_text:"choose one"});
-  expect(recordAnswer(f.dir,"99",{...answer,message_id:"401",content:"later"})).toBeUndefined();
+  expect(recordAnswer(f.dir,"99",{...answer,message_id:"401",content:"later"},trustedNow)).toBeUndefined();
  }finally{f.db.close();rmSync(f.dir,{recursive:true,force:true})}
 });
 test("does not accept the wrong sender, channel, parent or bot",()=>{
  const f=fixture();try{
-  for(const change of [{author_id:"77"},{channel_id:"201"},{reply_to:"301"},{role:"BOT_BUG_REPORT"}]) expect(recordAnswer(f.dir,"99",{...answer,...change})).toBeUndefined();
+  for(const change of [{author_id:"77"},{channel_id:"201"},{reply_to:"301"},{role:"BOT_BUG_REPORT"}]) expect(recordAnswer(f.dir,"99",{...answer,...change},trustedNow)).toBeUndefined();
   expect((f.db.query("SELECT status FROM questions").get() as any).status).toBe("awaiting_answer");
  }finally{f.db.close();rmSync(f.dir,{recursive:true,force:true})}
 });
 test("thread questions accept their named requester or owner",()=>{
  const f=fixture("thread","77");try{
-  expect(recordAnswer(f.dir,"99",{...answer,author_id:"78",role:"STAFF_QUESTION"})).toBeUndefined();
-  expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"STAFF_QUESTION",scope:"may-report-issue"})).toBe("q1");
+  expect(recordAnswer(f.dir,"99",{...answer,author_id:"78",role:"STAFF_QUESTION"},trustedNow)).toBeUndefined();
+  expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"STAFF_QUESTION",scope:"may-report-issue"},trustedNow)).toBe("q1");
  }finally{f.db.close();rmSync(f.dir,{recursive:true,force:true})}
 });
 test("conversation questions accept the owner or a user trusted now, the requester only while trusted",()=>{
  const f=fixture("conversation","55");try{
-  expect(recordAnswer(f.dir,"99",{...answer,author_id:"78",role:"STAFF_QUESTION"})).toBeUndefined();
+  expect(recordAnswer(f.dir,"99",{...answer,author_id:"78",role:"STAFF_QUESTION"},trustedNow)).toBeUndefined();
   // 2026-12-08 review: a requester no longer trusted could still settle the live-beta choice by typing.
-  expect(recordAnswer(f.dir,"99",{...answer,author_id:"55",role:"STAFF_QUESTION",scope:"may-report-issue"})).toBeUndefined();
-  expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"TRUSTED_REQUEST"})).toBe("q1");
+  expect(recordAnswer(f.dir,"99",{...answer,author_id:"55",role:"STAFF_QUESTION",scope:"may-report-issue"},trustedNow)).toBeUndefined();
+  expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"TRUSTED_REQUEST"},trustedNow)).toBe("q1");
   f.db.exec("UPDATE questions SET status='awaiting_answer',answer_id=NULL");
-  expect(recordAnswer(f.dir,"99",{...answer,message_id:"402",author_id:"55",role:"TRUSTED_REQUEST"})).toBe("q1");
+  expect(recordAnswer(f.dir,"99",{...answer,message_id:"402",author_id:"55",role:"TRUSTED_REQUEST"},trustedNow)).toBe("q1");
+  // 2026-12-08 review: trust revoked after classification, while a busy database delayed recording.
+  f.db.exec("UPDATE questions SET status='awaiting_answer',answer_id=NULL");
+  expect(recordAnswer(f.dir,"99",{...answer,message_id:"403",author_id:"55",role:"TRUSTED_REQUEST"},id=>id==="77")).toBeUndefined();
  }finally{f.db.close();rmSync(f.dir,{recursive:true,force:true})}
 });
 test("refuses a symlinked question database",()=>{
  const f=fixture();f.db.close();const path=join(f.dir,"discord-questions.sqlite"),moved=join(f.dir,"real.sqlite");
  const fs=require("node:fs");fs.renameSync(path,moved);symlinkSync(moved,path);
- try{expect(()=>recordAnswer(f.dir,"99",answer)).toThrow("unsafe")}
+ try{expect(()=>recordAnswer(f.dir,"99",answer,trustedNow)).toThrow("unsafe")}
  finally{rmSync(f.dir,{recursive:true,force:true})}
 });
 
@@ -69,7 +73,7 @@ g["request"]=fake;db=m["db_connect"]();print(json.dumps(m["create_question"](db,
  const waitFor=async (text:string)=>{while(!buffer.includes(text)){const next=await Promise.race([reader.read(),Bun.sleep(7000).then(()=>{throw Error("question watcher timed out")})]);if(next.done)throw Error("question watcher exited");buffer+=new TextDecoder().decode(next.value)}};
  try {
   await waitFor("QUESTION_PENDING");
-  expect(recordAnswer(dir,"99",{message_id:"400",channel_id:"200",author_id:"99",role:"OWNER_REQUEST",scope:"may-request-work",content:"Use the beta fixture",reply_to:"300"})).toBe(q.id);
+  expect(recordAnswer(dir,"99",{message_id:"400",channel_id:"200",author_id:"99",role:"OWNER_REQUEST",scope:"may-request-work",content:"Use the beta fixture",reply_to:"300"},trustedNow)).toBe(q.id);
   await waitFor("QUESTION_ANSWERED");expect(buffer).toContain("Use the beta fixture");
   const ack=spawn(["python3",helper,"ack",q.id]);const ackText=await new Response(ack.stdout).text();expect(await ack.exited).toBe(0);expect(JSON.parse(ackText).status).toBe("done");
  }finally{monitor.kill();await monitor.exited;reader.releaseLock();rmSync(dir,{recursive:true,force:true})}
@@ -115,8 +119,8 @@ m["reconcile_pending"](db);print(json.dumps(m["event"](db.execute("SELECT * FROM
 
 test("staff questions accept the owner or a currently trusted user, never other staff",()=>{
  const f=fixture("staff","1218071208197623880");try{
-  expect(recordAnswer(f.dir,"99",{...answer,author_id:"78",role:"STAFF_QUESTION"})).toBeUndefined();
-  expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"TRUSTED_REQUEST"})).toBe("q1");
+  expect(recordAnswer(f.dir,"99",{...answer,author_id:"78",role:"STAFF_QUESTION"},trustedNow)).toBeUndefined();
+  expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"TRUSTED_REQUEST"},trustedNow)).toBe("q1");
   expect((f.db.query("SELECT answer_author FROM questions").get() as any).answer_author).toBe("77");
  }finally{f.db.close();rmSync(f.dir,{recursive:true,force:true})}
 });

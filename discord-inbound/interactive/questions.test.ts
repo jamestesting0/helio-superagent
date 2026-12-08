@@ -9,6 +9,7 @@ import { LAPSE_MS, PromptStore, QuestionStore, CONFIRM_TTL_MS } from "./store.ts
 import { recordAnswer } from "../conversations/question-answer.ts";
 
 const OWNER = "99", TRUSTED = "77", STRANGER = "66", PROMPT_MESSAGE = "500", QUESTION_MESSAGE = "600";
+const trustedNow = (id: string) => id === TRUSTED;
 const SHA = "9f45e57" + "a".repeat(33);
 let dir: string, prompts: PromptStore, now: number, lines: string[], warnings: string[], calls: { method: string; path: string; body: any }[];
 let replies: Array<[RegExp, (body: any) => unknown]>;
@@ -150,7 +151,7 @@ test("a typed answer gives up a locked question database within a quarter second
   const started = performance.now();
   try {
     expect(() => recordAnswer(dir, OWNER, { message_id: "801", channel_id: "100", author_id: OWNER, role: "OWNER_REQUEST",
-      scope: "may-request-work", content: "typed", reply_to: QUESTION_MESSAGE }, 250)).toThrow();
+      scope: "may-request-work", content: "typed", reply_to: QUESTION_MESSAGE },trustedNow, 250)).toThrow();
   } finally { holder.exec("ROLLBACK"); holder.close(); }
   expect(performance.now() - started).toBeLessThan(2000);
   expect(questionRow(qid).status).toBe("awaiting_answer");
@@ -165,7 +166,7 @@ test("one option tap records the answer and clears buttons without a review", as
   expect(calls.filter((call) => call.method === "PATCH").map((call) => call.body.components)).toEqual([[]]);
   expect(calls.filter((call) => call.path === "/webhooks/88/tok")).toHaveLength(0);
   expect(recordAnswer(dir, OWNER, { message_id: "801", channel_id: "100", author_id: OWNER, role: "OWNER_REQUEST",
-    scope: "may-request-work", content: "later", reply_to: QUESTION_MESSAGE })).toBeUndefined();
+    scope: "may-request-work", content: "later", reply_to: QUESTION_MESSAGE },trustedNow)).toBeUndefined();
 });
 
 
@@ -182,7 +183,7 @@ test.each(["q:other", "q:pick", "d:submit", "d:cancel"])("legacy %s clicks only 
 test("typed replies clear buttons once after restart and identify the answerer", async () => {
   const qid = question();
   expect(recordAnswer(dir, OWNER, { message_id: "801", channel_id: "100", author_id: TRUSTED, role: "TRUSTED_REQUEST",
-    scope: "trusted-pr-merge-restart", content: "tomorrow", reply_to: QUESTION_MESSAGE })).toBe(qid);
+    scope: "trusted-pr-merge-restart", content: "tomorrow", reply_to: QUESTION_MESSAGE },trustedNow)).toBe(qid);
   expect(questionRow(qid).answer_source).toBe("reply");
   prompts.close();
   prompts = new PromptStore(join(dir, "discord-prompts.sqlite"), 50);
@@ -255,7 +256,7 @@ test.each(["button", "reply"])("a %s answer at seventy-one hours still counts", 
   try {
     if (source === "button") await handleInteraction(event(`h1:q:${qid}:o0`, OWNER, { message: { id: QUESTION_MESSAGE } }), deps());
     else recordAnswer(dir, OWNER, { message_id: "801", channel_id: "100", author_id: OWNER, role: "OWNER_REQUEST",
-      scope: "may-request-work", content: "typed", reply_to: QUESTION_MESSAGE });
+      scope: "may-request-work", content: "typed", reply_to: QUESTION_MESSAGE },trustedNow);
     expect(questionRow(qid).status).toBe("answered");
   } finally { clock.mockRestore(); }
 });
@@ -267,7 +268,7 @@ test.each(["button", "reply"])("a late %s answer before upkeep leaves the questi
   try {
     if (source === "button") await handleInteraction(event(`h1:q:${qid}:o0`, OWNER, { message: { id: QUESTION_MESSAGE } }), deps());
     else expect(recordAnswer(dir, OWNER, { message_id: "801", channel_id: "100", author_id: OWNER, role: "OWNER_REQUEST",
-      scope: "may-request-work", content: "too late", reply_to: QUESTION_MESSAGE })).toBeUndefined();
+      scope: "may-request-work", content: "too late", reply_to: QUESTION_MESSAGE },trustedNow)).toBeUndefined();
     expect(questionRow(qid)).toMatchObject({ status: "awaiting_answer", answer_text: null });
   } finally { clock.mockRestore(); }
 });
@@ -289,7 +290,7 @@ test("upkeep expires unanswered questions once across restart and rejects later 
   await handleInteraction(event(`h1:q:${qid}:o0`, OWNER, { message: { id: QUESTION_MESSAGE } }), deps());
   expect(callbacks().at(-1)?.data.content).toBe("This question expired without an answer.");
   expect(recordAnswer(dir, OWNER, { message_id: "801", channel_id: "100", author_id: OWNER, role: "OWNER_REQUEST",
-    scope: "may-request-work", content: "too late", reply_to: QUESTION_MESSAGE })).toBeUndefined();
+    scope: "may-request-work", content: "too late", reply_to: QUESTION_MESSAGE },trustedNow)).toBeUndefined();
   expect(questionRow(qid)).toMatchObject({ status: "expired", answer_text: null });
   expect(lines).toHaveLength(1);
   expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(1);
@@ -299,7 +300,7 @@ test("upkeep expires unanswered questions once across restart and rejects later 
 test("unauthorized option clicks and typed replies leave a question unanswered", async () => {
   const qid = question();
   expect(recordAnswer(dir, OWNER, { message_id: "801", channel_id: "100", author_id: STRANGER, role: "STAFF_QUESTION",
-    scope: "answer-only", content: "tomorrow", reply_to: QUESTION_MESSAGE })).toBeUndefined();
+    scope: "answer-only", content: "tomorrow", reply_to: QUESTION_MESSAGE },trustedNow)).toBeUndefined();
   await handleInteraction(event(`h1:q:${qid}:o0`, STRANGER, { message: { id: QUESTION_MESSAGE } }), deps());
   expect(questionRow(qid).status).toBe("awaiting_answer");
   expect(callbacks().at(-1)?.data.content).toBe(`This one's for **[Owner](<https://discord.com/users/${OWNER}?tab=wishlist>)**.`);

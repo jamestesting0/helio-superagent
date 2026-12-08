@@ -127,6 +127,25 @@ class QuestionTests(unittest.TestCase):
     if allowed:
      self.assertEqual((row['answer_id'],row['answer_author'],row['answer_role'],row['answer_scope'],row['answer_text']),('400',author,role,scope,'Use option one'))
      self.assertEqual(row['answer_source'],'reply')
+ def test_reconciliation_rechecks_trust_after_its_discord_lookups(self):
+  """2026-12-08 review: trust revoked during the lookups still settled a live-beta question."""
+  self.db.execute("INSERT INTO questions(id,fingerprint,lane,audience,recipient,question,status,channel_id,message_id,updated) VALUES (?,?,?,?,?,?,?,?,?,?)",('q1','fp','lane-one','conversation','77','Question?','awaiting_answer','200','300',int(self.now*1000)))
+  self.db.commit()
+  message=self.pending_answer(author_id='77',role='TRUSTED_REQUEST',scope='trusted-pr-merge-restart')
+  message['discord_origin'].update(author_id='77')
+  self.stage_answer(message)
+  for revoke,status in ((False,'answered'),(True,'awaiting_answer')):
+   with self.subTest(revoked=revoke):
+    def request(method,path,body=None):
+     if path=='/users/@me':return {'id':'88'}
+     if path=='/channels/200':
+      if revoke:os.environ['DORI_DISCORD_TRUSTED_IDS']=''
+      return {'id':'200','type':1,'guild_id':None,'parent_id':None}
+     raise AssertionError(path)
+    with patch.dict('os.environ',{'DORI_DISCORD_TRUSTED_IDS':'77'},clear=True),patch.dict(self.g,{'request':request}):
+     self.m['reconcile_pending'](self.db)
+    self.assertEqual(self.db.execute("SELECT status FROM questions WHERE id='q1'").fetchone()['status'],status)
+    self.db.execute("UPDATE questions SET status='awaiting_answer',answer_id=NULL");self.db.commit()
  def test_reconciliation_fails_closed_on_legacy_stale_or_unverifiable_records(self):
   self.db.execute("INSERT INTO questions(id,fingerprint,lane,audience,recipient,question,status,channel_id,message_id,updated) VALUES (?,?,?,?,?,?,?,?,?,?)",('q1','fp','lane-one','owner','99','Question?','awaiting_answer','200','300',int(self.now*1000)))
   self.db.commit()

@@ -6,7 +6,8 @@ import { QUESTION_TTL_MS } from "../interactive/store.ts";
 export type Answer = { message_id: string; channel_id: string; author_id: string; role: string; scope: string; content: string; reply_to?: string };
 
 /** Match only direct replies in the destination channel from the expected person or owner. */
-export function recordAnswer(stateDir: string, owner: string, inbound: Answer, busyMs = 10000): string | undefined {
+/** `trustedNow` reads the current trusted list: a busy database can delay recording well past classification. */
+export function recordAnswer(stateDir: string, owner: string, inbound: Answer, trustedNow: (id: string) => boolean, busyMs = 10000): string | undefined {
  if (!inbound.reply_to || inbound.role === "BOT_BUG_REPORT") return;
  const path=join(stateDir,"discord-questions.sqlite");
  if (!existsSync(path)) return;
@@ -24,9 +25,10 @@ export function recordAnswer(stateDir: string, owner: string, inbound: Answer, b
    if (!row) return;
    if (row.status==="answered") return row.answer_id===inbound.message_id ? row.id : undefined;
    if (row.updated + QUESTION_TTL_MS <= Date.now()) return;
-   // Staff and conversation questions accept the owner or anyone trusted when they answer (role is decided from the
-   // current trusted list); a conversation's requester counts only while trusted, as for live beta itself.
-   const allowed = inbound.author_id===owner || (row.audience==="staff" || row.audience==="conversation" ? inbound.role==="TRUSTED_REQUEST" :
+   // Staff and conversation questions accept the owner or anyone trusted both when classified and when recorded; a
+   // conversation's requester counts only while trusted, as for live beta itself.
+   const allowed = inbound.author_id===owner || (row.audience==="staff" || row.audience==="conversation" ?
+     inbound.role==="TRUSTED_REQUEST" && trustedNow(inbound.author_id) :
      row.audience==="thread" && inbound.author_id===row.recipient);
    if (!allowed) return;
    db.query("UPDATE questions SET status='answered',answer_id=?,answer_author=?,answer_role=?,answer_scope=?,answer_text=?,answer_source='reply',updated=? WHERE id=? AND status='awaiting_answer'")

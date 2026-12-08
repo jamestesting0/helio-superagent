@@ -286,6 +286,7 @@ def reconcile_pending(db):
    continue
   except ValueError:
    continue
+  if not may_answer(row,author):continue  # trust can be revoked during the lookups above
   role='OWNER_REQUEST' if author==OWNER else 'TRUSTED_REQUEST' if author in trusted_ids else 'STAFF_QUESTION'
   scope='may-request-work' if author==OWNER else 'trusted-pr-merge-restart' if author in trusted_ids else 'may-report-issue' if origin['guild_id'] is not None and ancestors & report_channels else 'answer-only'
   now=int(time.time()*1000)

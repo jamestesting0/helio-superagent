@@ -146,6 +146,29 @@ class VerificationTests(unittest.TestCase):
         # Case b is new; so is the second skip of the repeated case r, which main skips once.
         self.assertEqual(newly, ["test_sub.Sub.test_it (case='b')", "test_sub.Sub.test_it (case='r')"])
 
+    def test_a_class_the_change_newly_skips_at_setup_is_not_hidden_by_a_teardown_skip_on_main(self) -> None:
+        """2026-12-08 review: skip ids lost their fixture phase, so main's tearDownClass skip matched the branch's
+        setUpClass skip, and a test class that stopped running passed."""
+        import subprocess, sys, tempfile
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            trees = {}
+            for name, ready in (("main", True), ("branch", False)):
+                tree = trees[name] = Path(directory) / name
+                (tree / "tests").mkdir(parents=True)
+                (tree / "tests/__init__.py").write_text("")
+                (tree / "app.py").write_text(f"READY = {ready}\n")
+                (tree / "tests/test_fx.py").write_text(
+                    "import unittest, app\nclass C(unittest.TestCase):\n    @classmethod\n"
+                    "    def setUpClass(cls):\n        if not app.READY: raise unittest.SkipTest('not ready')\n"
+                    "    @classmethod\n    def tearDownClass(cls): raise unittest.SkipTest('cleanup unavailable')\n"
+                    "    def test_it(self): pass\n")
+            subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(trees["branch"]), str(Path(directory) / "head.json")],
+                           cwd=trees["branch"], capture_output=True, check=True)
+            skipped = json.loads((Path(directory) / "head.json").read_text())["skipped"]
+            newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
+        self.assertEqual(newly, ["setUpClass (test_fx.C)"])
+
     def test_main_imports_every_test_module_as_the_full_run_does_before_comparing_skips(self) -> None:
         """2026-12-08 review: main's comparison imported only the skipped test's module, so a dependency another
         module sets up at import was missing there, and the test skipped on main as it did on the branch."""
