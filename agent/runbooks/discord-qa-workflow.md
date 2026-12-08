@@ -310,7 +310,7 @@ Live beta is slow and shares real Discord channels, so it runs when it can show 
 - **Recommended:** a new or changed slash command, option or registration; buttons, selects, modals or multi-step flows; anything with two users, permissions or roles; timers, scheduled jobs and match lifecycles; Discord behaviour offline tests fake (threads, DMs, webhooks, embed and component limits); state that one command writes and another reads; a report that works in tests but fails live.
 - **Not needed:** logic the focused tests exercise directly; wording or layout the visual review already renders; refactors with unchanged behaviour; tests, docs or CI only; data handling with no Discord surface.
 
-Decide from the diff and the report, not the size of the change. Record the decision in the PR report's `live_beta` field (github-writing-workflow.md): `{"verdict": "recommended", "reason": ..., "result": ...}` after a run, without `result` when it could not run yet, or `{"verdict": "not needed", "reason": ...}`.
+Decide from the diff and the report, not the size of the change. Record the decision in the PR report's `live_beta` field (github-writing-workflow.md): `{"verdict": "recommended", "reason": ..., "result": ...}` after a run, without `result` when nobody asked for it yet or it could not run, or `{"verdict": "not needed", "reason": ...}`.
 
 ## Live beta testing
 

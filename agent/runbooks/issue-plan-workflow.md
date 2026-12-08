@@ -223,7 +223,7 @@ Lane brief (include the approved fields from `helio plan show --issue N --json`)
    Build exactly the approved Scope; add
    regressions for changed behavior. Use direct `ulw`, sized to the actual change, unless the
    requester selected another method. Do not create a planning pipeline merely to launch a lane.
-3. Live beta when the plan says "Requested by" or "Recommended"; otherwise none unless the work shows it is recommended (discord-qa-workflow.md, "Judging live beta").
+3. Live beta only if the plan says "Requested by"; otherwise none. A "Recommended" plan, or work that turns out to need it, is reported as recommended for the requester to ask for.
 4. If the work needs unrequested scope, decisions or Done-when changes, report the missing
    decision. A clear authorized follow-up already supplies its requested correction; the lead
    records that scope/source without another permission round. Mechanical details need no approval.
