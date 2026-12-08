@@ -31,7 +31,7 @@ def unmatched(patterns: list[str], files: list[str]) -> list[str]:
     return [pattern for pattern in anchored if not any(fnmatch.fnmatch(name, pattern) for name in files)]
 
 
-def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe=None, identify=None) -> tuple[str, dict[str, str | None]]:
+def run_checks(home: Path, project: Path, deny: list[str], probe=None, identify=None) -> tuple[str, dict[str, str | None]]:
     """Main's revision and each check's problem (None when it passes)."""
     beta = runpy.run_path(str(HERE / "helio_beta_run.py"))
     # A cached origin/main could be days old: report nothing rather than a stale verdict. git's message is left out,
@@ -42,7 +42,8 @@ def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe=Non
     main = git(project, "rev-parse", "--verify", "origin/main").stdout.strip()
     files = git(project, "ls-tree", "-r", "--name-only", main).stdout.splitlines()
     results: dict[str, str | None] = {}
-    problems = [] if entry in files else [f"the beta entry file {entry} (HELIO_BETA_ENTRY) is not on main"]
+    # A task branch can supply the entry. The launcher checks the actual merged checkout before it runs anything.
+    problems = []
     try:
         beta["environment"](home, os.getuid(), probe or beta["database_probe"], identify or beta["discord_bot_id"])
     except beta["RunError"] as error:
@@ -92,11 +93,10 @@ def record(state: Path, main: str, results: dict[str, str | None], now: float) -
     return lines
 
 
-def settings() -> tuple[str, list[str]]:
-    entry = os.environ.get("HELIO_BETA_ENTRY", "")
-    if not entry:
+def protected_paths() -> list[str]:
+    if not os.environ.get("HELIO_BETA_ENTRY"):
         raise RuntimeError("HELIO_BETA_ENTRY is not set; run helio update")
-    return entry, [item for item in os.environ.get("HELIO_AUTOFIX_DENY", "").split(",") if item]
+    return [item for item in os.environ.get("HELIO_AUTOFIX_DENY", "").split(",") if item]
 
 
 def due(home: Path, project: Path, state: Path, now: float | None = None) -> list[str]:
@@ -104,8 +104,7 @@ def due(home: Path, project: Path, state: Path, now: float | None = None) -> lis
     remote = git(project, "ls-remote", "origin", "refs/heads/main").stdout.split()
     if not remote or remote[0] == load(state).get("checked_main"):
         return []
-    entry, deny = settings()
-    main, results = run_checks(home, project, entry, deny)
+    main, results = run_checks(home, project, protected_paths())
     return record(state, main, results, time.time() if now is None else now)
 
 
@@ -113,8 +112,7 @@ def report(record_defects: bool = False) -> int:
     """`helio beta canary`: run every check now and show the result; --record also updates the defect records."""
     home = Path.home()
     project = Path(os.environ.get("HELIO_PROJECT", home / "PythonProjects/elo-bot"))
-    entry, deny = settings()
-    revision, results = run_checks(home, project, entry, deny)
+    revision, results = run_checks(home, project, protected_paths())
     for check, problem in results.items():
         print(f"CANARY_{'FAIL' if problem else 'OK'} {check}" + (f": {problem}" if problem else "") + f" (main {revision[:12]})")
     if record_defects:

@@ -54,19 +54,22 @@ class Repository(unittest.TestCase):
         self.git(self.origin, "commit", "-qm", message)
 
     def checks(self, probe=BETA_ONLY):
-        return M["run_checks"](self.home, self.project, "beta.py", DENY, probe, lambda token: ELO_BETA)[1]
+        return M["run_checks"](self.home, self.project, DENY, probe, lambda token: ELO_BETA)[1]
 
 
 class CheckTests(Repository):
     def test_a_main_that_fits_the_kit_passes(self):
         self.assertEqual(self.checks(), {"beta-launch": None, "autofix-paths": None})
 
-    def test_moving_the_beta_entry_or_protected_code_on_main_is_caught(self):
-        self.git(self.origin, "mv", "beta.py", "run_beta.py")
+    def test_a_missing_entry_on_main_does_not_block_the_launcher_check(self):
+        self.git(self.origin, "rm", "beta.py")
+        self.commit("remove entry on main")
+        self.assertIsNone(self.checks()["beta-launch"])
+
+    def test_moving_protected_code_on_main_is_caught(self):
         self.git(self.origin, "mv", "elo_bot/features/tokens", "elo_bot/economy")
         self.commit("restructure")
         results = self.checks()
-        self.assertIn("beta.py (HELIO_BETA_ENTRY) is not on main", results["beta-launch"])
         self.assertIn("elo_bot/features/tokens/**", results["autofix-paths"])
         # Catch-alls that match nothing yet are not drift.
         self.assertNotIn("migrations", results["autofix-paths"])
@@ -94,15 +97,16 @@ class RecordTests(Repository):
         runs = []
         scope = M["due"].__globals__
         original = scope["run_checks"]
-        scope["run_checks"] = lambda *args: runs.append(1) or original(*args[:4], BETA_ONLY, lambda token: ELO_BETA)
+        probe = BETA_ONLY
+        scope["run_checks"] = lambda *args: runs.append(1) or original(*args, probe, lambda token: ELO_BETA)
         self.addCleanup(scope.__setitem__, "run_checks", original)
         os.environ.update({"HELIO_BETA_ENTRY": "beta.py", "HELIO_AUTOFIX_DENY": ",".join(DENY)})
         self.addCleanup(lambda: [os.environ.pop(key, None) for key in ("HELIO_BETA_ENTRY", "HELIO_AUTOFIX_DENY")])
         M["due"](self.home, self.project, self.state)
         M["due"](self.home, self.project, self.state)
         self.assertEqual(len(runs), 1)
-        self.git(self.origin, "rm", "-q", "beta.py")
-        self.commit("drop beta entry")
+        self.git(self.origin, "commit", "--allow-empty", "-qm", "move main")
+        probe = lambda python, uri: (False, "The identity has privileges outside elo_beta.")
         lines = M["due"](self.home, self.project, self.state)
         self.assertEqual(len(runs), 2)
         self.assertTrue(lines[0].startswith("FOLLOWUP_KIT_DEFECT check=beta-launch"))
