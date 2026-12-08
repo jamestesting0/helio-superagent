@@ -435,11 +435,30 @@ return JSON.stringify({path:location.pathname,account:u?u.innerText:''});"""))
         raise Refused(f"tab is at {seen['path']}, not channel {channel}")
     if entry.get('account', '').lower() not in seen['account'].lower():
         raise Refused(f"signed-in account could not be confirmed as {entry.get('account')}")
+    present(mine, ctx)
     sessions[profile] = {'session': mine, 'browser': entry['browser'], 'account': entry.get('account'), 'channel': channel,
                          'opened_by_qa': opened or sessions.get(profile, {}).get('opened_by_qa', False)}
     save_sessions(home, sessions)
     print(json.dumps({'state': 'ready', 'profile': profile, **sessions[profile]}))
     return 0
+
+
+JUMP = "const b=[...document.querySelectorAll('button,[role=button]')].find(e=>/^jump to present$/i.test((e.innerText||'').trim()));"
+
+
+def present(session, ctx, message=None):
+    """Discord opens a channel at its first unread message, so newer ones (a posted command mention, Elo Beta's answer,
+    the messages the doctor checks) are not on the page. Jump to the latest first: it moves the view and sends nothing.
+    A named message already on the page is left in view, since jumping could unload an older one."""
+    token = secrets.token_hex(4)
+    keep = f"if(li({json.dumps(message)}))return '';" if message else ''
+    if evaluate(session, ctx, page(f"const t={json.dumps(token)};{keep}{JUMP}return b?mark(b,t):'';")) != token:
+        return
+    act('click', session, ctx, token)
+    moved = evaluate(session, ctx, page(f"const end=Date.now()+8000;while(Date.now()<end){{{JUMP}if(!b)return 'present';"
+                                        "await new Promise(r=>setTimeout(r,150));}return 'older';"))
+    if moved != 'present':
+        raise Refused('Discord still shows older messages after Jump To Present; nothing was sent')
 
 
 def goto(session, ctx, observation, channel, current):
@@ -465,6 +484,7 @@ def run(home, profile, command, opts, channel, timeout, screenshot):
     ctx, observation = sync(session)
     ctx = goto(session, ctx, observation, channel, entry['channel'])
     entry['channel'] = channel
+    present(session, ctx)
     if evaluate(session, ctx, page("return editorText();")):
         raise Refused('the message box already holds a draft; clear it or send it before running another command')
     table = m['placement'](m['collect'](token, os.environ['HELIO_TEST_CHANNEL'])[1], m['source_root']())
@@ -536,6 +556,7 @@ def interact(home, profile, message, kind, label, option, timeout, screenshot):
     require_beta_message(home, entry, message)
     session = entry['session']
     ctx, _ = sync(session)
+    present(session, ctx, message)
     baseline = evaluate(session, ctx, baseline_script(message))
     bot = bot_identity(home)
     remember(home, profile, message)
@@ -598,6 +619,7 @@ def form(home, profile, fields, submit, timeout, screenshot, message=None):
 def read(home, profile, message, screenshot):
     session = session_for(home, profile)['session']
     ctx, _ = sync(session)
+    present(session, ctx, message)
     bot = bot_identity(home)
     got = evaluate(session, ctx, page(f"""const l={f'li({json.dumps(message)})' if message else f'lis().filter(x=>isBot(x,{json.dumps(bot)})).pop()'};
 return JSON.stringify(l?{{state:'done',...view(l)}}:{{state:'missing'}});"""))
@@ -607,10 +629,12 @@ return JSON.stringify(l?{{state:'done',...view(l)}}:{{state:'missing'}});"""))
 
 
 def doctor(home, profile):
-    """Read-only check of the page hooks, including Elo Beta authorship against Discord's own message history."""
+    """Check of the page hooks, including Elo Beta authorship against Discord's own message history. Sends nothing; it
+    only jumps the view to the latest messages."""
     entry = session_for(home, profile)
     session = entry['session']
     ctx, _ = sync(session)
+    present(session, ctx)
     m, token = rest(home)
     bot = bot_identity(home)
     history = m['call'](token, 'GET', f"/channels/{entry['channel']}/messages?limit=20") or []

@@ -111,6 +111,8 @@ class ExitCodeTests(unittest.TestCase):
                     return {'ids': [], 'before': 'old'}
                 if 'const base=new Set' in expression:
                     return {'state': 'pending', 'message_id': '9', 'thinking': True}
+                if 'jump to present' in expression:
+                    return ''  # the channel already shows its latest messages
                 if 'const t="' in expression:
                     return expression.split('const t="', 1)[1].split('"', 1)[0]
                 return []
@@ -151,6 +153,8 @@ class ExitCodeTests(unittest.TestCase):
                         return waited() if waited else {'state': 'done', 'message_id': '9'}
                     if shot and 'return mark(li(' in expression:
                         return None  # the answer scrolled away before its screenshot
+                    if 'jump to present' in expression:
+                        return ''  # the channel already shows its latest messages
                     if 'const t="' in expression:
                         return expression.split('const t="', 1)[1].split('"', 1)[0]
                     return []
@@ -218,7 +222,8 @@ class StrictBrowser:
     input invalidates observations, and the first script after navigating meets Discord's still-loading media."""
 
     def __init__(self, qa, account_path, detected=True, clicks_to_fill=1, cover=None, answer=None, dialog=('Page number',), page=None,
-                 send_failure=None):
+                 send_failure=None, older=False):
+        self.older, self.jump, self.jumps = older, None, 0  # Discord opened the channel at its first unread message
         self.page = {} if page is None else page  # the open dialog's mark, kept across calls like the real tab
         self.qa, self.path, self.issued, self.calls, self.syncs, self.media_loading = qa, account_path, set(), [], 0, False
         self.answer, self.dialog = answer or {'state': 'done', 'message_id': '9', 'author': 'Elo Beta', 'embeds': []}, list(dialog)
@@ -240,6 +245,10 @@ class StrictBrowser:
             if argv[0] == 'evaluate' and self.media_loading:
                 self.media_loading = False
                 raise self.qa['Refused']('The media source changed; synchronize and replan', unexecuted=True)
+        if argv[0] == 'click' and self.jump and f'"{self.jump}"' in argv[argv.index('--selector') + 1]:
+            self.older, self.jump, self.jumps = False, None, self.jumps + 1
+            self.issued.clear()
+            return {}
         if argv[0] == 'click' and self.cover:
             raise self.qa['Refused']('The pointer target is covered or unavailable; synchronize before clicking')
         if argv[0] in ('click', 'press', 'fill', 'navigate'):
@@ -266,6 +275,11 @@ class StrictBrowser:
             return {'ok': True, 'result': json.dumps({'composer': True, 'messages': 5, 'account': True, 'identity': rows})}
         if 'location.pathname' in script:
             return {'ok': True, 'result': json.dumps({'path': self.path, 'account': 'Dominik dominikisop'})}
+        if 'jump to present' in script:
+            if 'const end=' in script:
+                return {'ok': True, 'result': 'older' if self.older else 'present'}
+            self.jump = script.split('const t="', 1)[1].split('"', 1)[0] if self.older else None
+            return {'ok': True, 'result': self.jump or ''}
         if 'const t="' in script:
             return {'ok': True, 'result': script.split('const t="', 1)[1].split('"', 1)[0]}
         if 'const base=new Set' in script:
@@ -297,7 +311,7 @@ class BrowserSkillContractTests(unittest.TestCase):
         qa = runpy.run_path(str(SCRIPT))
         browser = StrictBrowser(qa, '/channels/1033924790513311756/100', patches.pop('detected', True), patches.pop('clicks_to_fill', 1),
                                 patches.pop('cover', None), patches.pop('answer', None), patches.pop('dialog', ('Page number',)),
-                                patches.pop('page', None), patches.pop('send_failure', None))
+                                patches.pop('page', None), patches.pop('send_failure', None), patches.pop('older', False))
         qa['main'].__globals__.update(_bsk_once=browser, bot_identity=lambda _home: {'id': '88', 'name': 'Elo Beta'}, subprocess=mock.Mock(
             run=mock.Mock(return_value=mock.Mock(returncode=0, stdout='ready', stderr=''))), **patches)
         out = io.StringIO()
@@ -339,6 +353,12 @@ class BrowserSkillContractTests(unittest.TestCase):
 
             code, out, _ = drive(args('start'))
             self.assertEqual((code, out['state']), (0, 'ready'), out)
+            # 2026-12-08 live QA: Discord opened the channel at the account's first unread message, so the doctor matched
+            # no recent message and run never saw its command mention. Each jumps to the latest messages first.
+            for action, extra in (('start', {}), ('doctor', api)):
+                with self.subTest(older_messages=action):
+                    code, out, browser = drive(args(action), older=True, **extra)
+                    self.assertEqual((code, out['state'], browser.jumps), (0, 'ready' if action == 'start' else 'ok', 1), out)
             code, out, _ = drive(args('doctor'), **api)
             self.assertEqual((code, out['state'], out['authorship_checked']), (0, 'ok', 2), out)
             # Elo Beta's message not recognised on the page is caught before any command is sent.
@@ -346,10 +366,10 @@ class BrowserSkillContractTests(unittest.TestCase):
             self.assertEqual((code, out['state'], [row['id'] for row in out['wrong']]), (2, 'drift', ['9']), out)
             leaderboard = {'schema': lambda *_a: {'leaderboard': LEADERBOARD}, **api}
             # Discord ignored the first mention click; the second fills the box and the command is sent once.
-            code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=2, **leaderboard)
-            self.assertEqual((code, out['state'], out['message_id']), (0, 'done', '9'), out)
+            code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=2, older=True, **leaderboard)
+            self.assertEqual((code, out['state'], out['message_id'], browser.jumps), (0, 'done', '9', 1), out)
             self.assertIn('may only work in the channel', out['warning'])
-            self.assertEqual((browser.calls.count('click'), browser.calls.count('press')), (2, 2))
+            self.assertEqual((browser.calls.count('click'), browser.calls.count('press')), (3, 2))  # the jump, then two mention clicks
             for failure, expected in (('composer check', (0, 'done')), ('press transport', (3, 'uncertain'))):
                 with self.subTest(failure=failure):
                     code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']),
