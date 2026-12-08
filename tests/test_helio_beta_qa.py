@@ -313,15 +313,18 @@ class BrowserSkillContractTests(unittest.TestCase):
                 self.assertIn('not Elo Beta', out['error'])
             # 2026-12-08 review: an ephemeral reply cannot be fetched, so the controls of one Elo Beta sent in answer to
             # a QA action may be used; another unfetchable message may not.
-            ephemeral = {'state': 'done', 'message_id': '77', 'author': 'Elo Beta', 'embeds': [], 'ephemeral': True}
+            ephemeral = {'state': 'done', 'message_id': '77', 'author': 'Elo Beta', 'embeds': [], 'ephemeral': True, 'fresh': True}
             code, out, _ = drive(args('click', message='9', button='Preview'), answer=ephemeral, **api)
             self.assertEqual(out['message_id'], '77', out)
             code, out, browser = drive(args('click', message='77', button='Confirm'), **api)
             self.assertEqual((code, browser.calls.count('click')), (0, 1), out)
             # A public answer is not remembered: Discord can confirm its author, so it must (here it cannot).
-            public = {'state': 'done', 'message_id': '78', 'author': 'Elo Beta', 'embeds': []}
+            public = {'state': 'done', 'message_id': '78', 'author': 'Elo Beta', 'embeds': [], 'fresh': True}
             drive(args('click', message='9', button='Next'), answer=public, **api)
-            for unconfirmed in ('76', '78'):
+            # Nor is an edited target that reads as ephemeral (2026-12-08 review: its text could claim it).
+            edited = {'state': 'done', 'message_id': '79', 'author': 'Other', 'embeds': [], 'ephemeral': True, 'fresh': False}
+            drive(args('click', message='9', button='Next'), answer=edited, **api)
+            for unconfirmed in ('76', '78', '79'):
                 code, out, browser = drive(args('click', message=unconfirmed, button='Confirm'), **api)
                 self.assertEqual((code, browser.calls), (2, []), out)
                 self.assertIn('could not confirm', out['error'])
@@ -393,7 +396,7 @@ class WaitScriptBehaviourTests(unittest.TestCase):
                  'later': {'texts': {'9': 'leaderboard (button busy)', '10': 'Only you can see this. Not your leaderboard'},
                            'authors': {'9': '.Elo Beta\nAPP', '10': '.Elo Beta\nAPP'}}}
         out = self.wait(state, before='leaderboard')
-        self.assertEqual((out['state'], out['message_id'], out['also']), ('done', '10', ['9']))
+        self.assertEqual((out['state'], out['message_id'], out['also'], out['fresh']), ('done', '10', ['9'], True))
 
     def test_another_app_whose_name_starts_with_elo_betas_is_not_its_answer(self):
         """2026-12-08 review: a name prefix matched, and the message's controls were then trusted as Elo Beta's."""
@@ -403,7 +406,8 @@ class WaitScriptBehaviourTests(unittest.TestCase):
 
     def test_an_edit_made_before_the_wait_started_is_still_the_answer(self):
         state = {'texts': {'9': 'page 5/18'}, 'authors': {'9': '.Elo Beta\nAPP'}, 'dialog': False, 'after': 0, 'later': {}}
-        self.assertEqual(self.wait(state, before='page 1/18')['state'], 'done')
+        out = self.wait(state, before='page 1/18')
+        self.assertEqual((out['state'], out['fresh']), ('done', False))
 
 
 class PageScriptTests(unittest.TestCase):

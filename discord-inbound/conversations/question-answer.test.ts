@@ -36,12 +36,14 @@ test("thread questions accept their named requester or owner",()=>{
   expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"STAFF_QUESTION",scope:"may-report-issue"})).toBe("q1");
  }finally{f.db.close();rmSync(f.dir,{recursive:true,force:true})}
 });
-test("conversation questions accept their requester, trusted staff or the owner, nobody else",()=>{
+test("conversation questions accept the owner or a user trusted now, the requester only while trusted",()=>{
  const f=fixture("conversation","55");try{
   expect(recordAnswer(f.dir,"99",{...answer,author_id:"78",role:"STAFF_QUESTION"})).toBeUndefined();
+  // 2026-12-08 review: a requester no longer trusted could still settle the live-beta choice by typing.
+  expect(recordAnswer(f.dir,"99",{...answer,author_id:"55",role:"STAFF_QUESTION",scope:"may-report-issue"})).toBeUndefined();
   expect(recordAnswer(f.dir,"99",{...answer,author_id:"77",role:"TRUSTED_REQUEST"})).toBe("q1");
   f.db.exec("UPDATE questions SET status='awaiting_answer',answer_id=NULL");
-  expect(recordAnswer(f.dir,"99",{...answer,message_id:"402",author_id:"55",role:"STAFF_QUESTION",scope:"may-report-issue"})).toBe("q1");
+  expect(recordAnswer(f.dir,"99",{...answer,message_id:"402",author_id:"55",role:"TRUSTED_REQUEST"})).toBe("q1");
  }finally{f.db.close();rmSync(f.dir,{recursive:true,force:true})}
 });
 test("refuses a symlinked question database",()=>{

@@ -143,8 +143,8 @@ let gone={json.dumps(not dialog)};
 while(Date.now()<end){{const d=document.querySelector('[role=dialog]');if(!d)gone=true;
  if(gone&&d&&d.querySelector('input,textarea')){{d.setAttribute('data-helio-qa-modal',tag);return JSON.stringify({{state:'modal',tag,title:(d.querySelector('h1,h2,[id*=title]')||{{}}).innerText||'',
   fields:fields(d).map(fieldName)}});}}
- const fresh=lis().filter(l=>!base.has(l.id)&&isBot(l,bot)).map(view);
- const edited=target&&li(target)&&li(target).innerText!==before?[view(li(target))]:[];
+ const fresh=lis().filter(l=>!base.has(l.id)&&isBot(l,bot)).map(l=>({{...view(l),fresh:true}}));
+ const edited=target&&li(target)&&li(target).innerText!==before?[{{...view(li(target)),fresh:false}}]:[];
  const done=[...fresh,...edited].filter(v=>!v.thinking);
  if(done.length)return JSON.stringify({{state:done[0].failed?'failed':'done',...done[0],also:done.slice(1).map(v=>v.message_id)}});
  await new Promise(r=>setTimeout(r,250));}}
@@ -364,9 +364,10 @@ def note_answer(home, profile, result):
             entry['modal'] = result['tag']
         else:
             entry.pop('modal', None)
-        # Only an ephemeral reply: it answers an interaction of this QA account, which acts only on Elo Beta's commands
-        # and messages. Any other message can be, and is, checked with Discord.
-        if result.get('state') in ('done', 'failed') and result.get('ephemeral') and result.get('message_id'):
+        # Only a new ephemeral reply from Elo Beta: it answers an interaction of this QA account, which acts only on Elo
+        # Beta's commands and messages. An edited target is not one, whatever its text says, and any other message
+        # can be, and is, checked with Discord.
+        if result.get('state') in ('done', 'failed') and result.get('fresh') and result.get('ephemeral') and result.get('message_id'):
             entry['answers'] = (entry.get('answers', []) + [result['message_id']])[-50:]
         save_sessions(home, sessions)
 

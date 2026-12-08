@@ -24,9 +24,9 @@ export function recordAnswer(stateDir: string, owner: string, inbound: Answer, b
    if (!row) return;
    if (row.status==="answered") return row.answer_id===inbound.message_id ? row.id : undefined;
    if (row.updated + QUESTION_TTL_MS <= Date.now()) return;
-   // Staff questions accept the owner or anyone trusted when they answer (role is decided from the current trusted list).
-   const allowed = inbound.author_id===owner || (row.audience==="staff" ? inbound.role==="TRUSTED_REQUEST" :
-     row.audience==="conversation" ? inbound.author_id===row.recipient || inbound.role==="TRUSTED_REQUEST" :
+   // Staff and conversation questions accept the owner or anyone trusted when they answer (role is decided from the
+   // current trusted list); a conversation's requester counts only while trusted, as for live beta itself.
+   const allowed = inbound.author_id===owner || (row.audience==="staff" || row.audience==="conversation" ? inbound.role==="TRUSTED_REQUEST" :
      row.audience==="thread" && inbound.author_id===row.recipient);
    if (!allowed) return;
    db.query("UPDATE questions SET status='answered',answer_id=?,answer_author=?,answer_role=?,answer_scope=?,answer_text=?,answer_source='reply',updated=? WHERE id=? AND status='awaiting_answer'")
