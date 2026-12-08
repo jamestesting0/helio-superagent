@@ -245,6 +245,9 @@ class StrictBrowser:
             if argv[0] == 'evaluate' and self.media_loading:
                 self.media_loading = False
                 raise self.qa['Refused']('The media source changed; synchronize and replan', unexecuted=True)
+        if argv[0] == 'screenshot' and '--context' in argv:
+            raise self.qa['Refused']('invalid_params action conditions (--context, --depends-on, --observation, --expect) '
+                                     'apply only to guarded browser actions and read (--context)', unexecuted=True)
         if argv[0] == 'click' and self.jump and f'"{self.jump}"' in argv[argv.index('--selector') + 1]:
             self.older, self.jump, self.jumps = False, None, self.jumps + 1
             self.issued.clear()
@@ -366,8 +369,12 @@ class BrowserSkillContractTests(unittest.TestCase):
             self.assertEqual((code, out['state'], [row['id'] for row in out['wrong']]), (2, 'drift', ['9']), out)
             leaderboard = {'schema': lambda *_a: {'leaderboard': LEADERBOARD}, **api}
             # Discord ignored the first mention click; the second fills the box and the command is sent once.
-            code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=2, older=True, **leaderboard)
+            shot = str(home / 'answer.png')
+            code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate'], screenshot=shot), clicks_to_fill=2,
+                                       older=True, **leaderboard)
             self.assertEqual((code, out['state'], out['message_id'], browser.jumps), (0, 'done', '9', 1), out)
+            # 2026-12-08 live QA: BrowserSkill 0.6 refuses a context on screenshots, so evidence was never captured.
+            self.assertEqual((out.get('screenshot'), out.get('screenshot_error')), (shot, None), out)
             self.assertIn('may only work in the channel', out['warning'])
             self.assertEqual((browser.calls.count('click'), browser.calls.count('press')), (3, 2))  # the jump, then two mention clicks
             for failure, expected in (('composer check', (0, 'done')), ('press transport', (3, 'uncertain'))):

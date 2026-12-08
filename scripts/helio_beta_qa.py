@@ -315,7 +315,8 @@ def finish(home, result, session=None, ctx=None, screenshot=None):
             if result.get('message_id'):
                 token = find(session, ctx, f"return mark(li({json.dumps(result['message_id'])}),t);", 'message')
                 bsk('scroll-to', '--session', session, '--context', ctx, '--selector', f'[data-helio-qa="{token}"]')
-            bsk('screenshot', '--session', session, '--context', ctx, '--out', screenshot)
+            # BrowserSkill 0.6 takes no context for a capture: conditions apply only to guarded input and reads.
+            bsk('screenshot', '--session', session, '--out', screenshot)
             shot = {'screenshot': screenshot}
         except (Refused, HumanHold) as error:
             shot = {'screenshot_error': f'{error}; take it with helio beta qa read --message <id> --screenshot <path>'}
