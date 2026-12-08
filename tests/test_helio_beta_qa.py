@@ -67,7 +67,7 @@ class ExitCodeTests(unittest.TestCase):
         for name, value in patches.items():
             main.__globals__[name] = value
         out = io.StringIO()
-        with redirect_stdout(out), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100', 'HELIO_TEST_CATEGORY': 'cat'}):
+        with redirect_stdout(out), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100', 'HELIO_TEST_CATEGORY': 'cat', 'HELIO_ADMIN_GUILD': '1'}):
             code = main(namespace, home=home)
         return code, json.loads(out.getvalue().strip().splitlines()[-1])
 
@@ -163,7 +163,7 @@ class LivePageChangeTests(unittest.TestCase):
             main = qa['main']
             main.__globals__.update(_bsk_once=bsk, subprocess=mock.Mock(run=mock.Mock(
                 return_value=mock.Mock(returncode=0, stdout='ready', stderr=''))))
-            with redirect_stdout(io.StringIO()), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100', 'HELIO_TEST_CATEGORY': 'cat'}):
+            with redirect_stdout(io.StringIO()), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100', 'HELIO_TEST_CATEGORY': 'cat', 'HELIO_ADMIN_GUILD': '1'}):
                 code = main(args('start'), home=Path(home))
             self.assertEqual((code, stopped), (2, ['new']))
 
@@ -242,7 +242,7 @@ class BrowserSkillContractTests(unittest.TestCase):
         qa['main'].__globals__.update(_bsk_once=browser, bot_identity=lambda _home: {'id': '88', 'name': 'Elo Beta'}, subprocess=mock.Mock(
             run=mock.Mock(return_value=mock.Mock(returncode=0, stdout='ready', stderr=''))), **patches)
         out = io.StringIO()
-        with redirect_stdout(out), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100', 'HELIO_TEST_CATEGORY': 'cat'}):
+        with redirect_stdout(out), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100', 'HELIO_TEST_CATEGORY': 'cat', 'HELIO_ADMIN_GUILD': '1'}):
             code = qa['main'](namespace, home=home)
         return code, json.loads(out.getvalue().strip().splitlines()[-1]), browser
 
@@ -255,6 +255,7 @@ class BrowserSkillContractTests(unittest.TestCase):
 
             def mention(_token, home_, _table, _test, _path, channel):
                 (home_ / '.dori/elobot/state/beta-command-mentions.json').write_text(json.dumps([{'channel': channel, 'message': '555'}]))
+                print(json.dumps({'message_id': '555', 'warning': '/leaderboard may only work in the channel it belongs to'}))
 
             def call(_token, _method, path):
                 if 'messages' in path:
@@ -283,6 +284,7 @@ class BrowserSkillContractTests(unittest.TestCase):
             # Discord ignored the first mention click; the second fills the box and the command is sent once.
             code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=2, **leaderboard)
             self.assertEqual((code, out['state'], out['message_id']), (0, 'done', '9'), out)
+            self.assertIn('may only work in the channel', out['warning'])
             self.assertEqual((browser.calls.count('click'), browser.calls.count('press')), (2, 2))
             code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=9, **leaderboard)
             self.assertEqual((code, browser.calls.count('click'), browser.calls.count('press')), (2, 3, 0), out)

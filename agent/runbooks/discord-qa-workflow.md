@@ -34,11 +34,11 @@ cd {{HELIO_PROJECT}}
 pgrep -fl 'beta\.py|main\.py|watchdog\.py'
 ```
 
-Inspect `elo_bot/config/settings.py` and `elo_bot/app/bootstrap.py`: the beta token must come from `BOT_BETA_TOKEN`, `DATA_BASES["beta"]` must be `elo_beta`, and `BETA_SYNC_FROM_MAIN` must remain `False`. Never print `.env` values. Do not run `main.py` or `watchdog.py`.
+`helio beta run` supplies the beta token without the production one and checks with MongoDB that the beta login reaches `elo_beta` only, so you need not inspect the bot's code for that. A branch behind main runs merged with it in a local worktree the command makes; a conflict names the files to resolve first. Never print `.env` values. Do not run `main.py` or `watchdog.py`.
 
 If an existing beta process belongs to this test run and matches the intended code, reuse it. Otherwise coordinate with its owner. Once no conflicting beta process exists, launch it through a persistent background terminal/monitor after reading `~/.dori/elobot/docs/beta-maintenance-workflow.md` for the profile-specific start commands.
 
-Keep the returned process/monitor handle. Subscribe to startup and error output rather than sleeping or repeatedly polling. Confirm the startup log's `Logged in as` identity/ID is Elo Beta, database initialization succeeded, cogs loaded, and beta database sync is disabled. A launched process or `Starting bot...` alone is not readiness. Record the current source revision and owned process handle with the test evidence.
+Keep the returned process/monitor handle. Subscribe to startup and error output rather than sleeping or repeatedly polling. Confirm the startup log's `Logged in as` identity/ID is Elo Beta, database initialization succeeded and cogs loaded. A launched process or `Starting bot...` alone is not readiness. Record the current source revision and owned process handle with the test evidence.
 
 The profile-specific Beta data rules in `~/.dori/elobot/work-policy.md` determine authorization; the beta maintenance runbook supplies the procedure. The WSL worktree links to the private beta-only environment and uses the shared `.venv`. If credentials, MongoDB, CoC, Helper, or designated test resources are unavailable, report the specific missing gate. Never substitute production.
 
@@ -154,7 +154,7 @@ helio beta qa stop --all                              # in your cleanup path
 - `run` posts Elo Beta's command mention, clicks it, fills options from Elo Beta's registered schema (IDs for user/channel/role options; choice and autocomplete values must match the top suggestion exactly), reads the message box back, sends once and returns Elo Beta's answer. `helio beta commands list` shows which commands are `bound`; pass `--channel <match thread>` for those.
 - A second account is `--profile qa-b` (its own `start`); nothing logs out.
 - Results: `state` is `done`, `failed` (Discord: the application did not respond), `modal` (fill it with `form`) or `pending`. Printed text is trimmed; `full` is the path of the complete extraction for exact checks and evidence.
-- Exit 2: refused before any input (wrong account or channel, option mismatch, `QA_NOT_SENT`, out of scope, element not found); fix the cause and run again. Exit 3: input was sent but no answer was seen; never resend, follow up with `read`. Exit 4: a person is using the tab; wait. Run `helio beta qa doctor` first in a session, and if it reports `drift`, Discord's page changed: report it rather than clicking by hand.
+- Exit 2: refused before any input (wrong account or channel, option mismatch, `QA_NOT_SENT`, out of scope, element not found); fix the cause and run again. Exit 3: input was sent but no answer was seen; never resend, follow up with `read`. Exit 4: a person is using the tab; wait. Run `helio beta qa doctor` first in a session. If it reports `drift`, or a step fails because Discord's page changed, do that step by hand through BrowserSkill (section 3: fresh state, one action, check the result; commands still go in by paste, never key by key) and tell the owner once that the QA helper needs updating.
 - If `run` reports `QA_MENTION_FAILED`, the manual fallback is: focus the empty composer, paste `/<command>` once with `bsk evaluate … "$(helio beta commands paste '/<command>')"`, choose the **Elo Beta** entry in the picker, then continue with `select`/`click`/`form`. Never type it key by key.
 
 For anything the helper does not cover, use BrowserSkill directly and keep reads small: `bsk step --action … --until-visible <selector>` (act and wait in one call), `bsk wait-for-element --selector … --timeout 10s`, `bsk cooperate sync --max-tokens 2000`, `bsk view <saved.json> --find <text>` instead of re-syncing, and `bsk get-html --ref @eN`.
@@ -303,11 +303,20 @@ The owner authorized choosing a configured default; the QA default is Balloon Mo
 
 Use section 3 for readiness and profile/session connection, section 4 for accounts and section 9 for cleanup. Do not follow macOS launch recipes.
 
+## Judging live beta
+
+Live beta is slow and shares real Discord channels, so it runs when it can show something the offline checks cannot.
+
+- **Recommended:** a new or changed slash command, option or registration; buttons, selects, modals or multi-step flows; anything with two users, permissions or roles; timers, scheduled jobs and match lifecycles; Discord behaviour offline tests fake (threads, DMs, webhooks, embed and component limits); state that one command writes and another reads; a report that works in tests but fails live.
+- **Not needed:** logic the focused tests exercise directly; wording or layout the visual review already renders; refactors with unchanged behaviour; tests, docs or CI only; data handling with no Discord surface.
+
+Decide from the diff and the report, not the size of the change. Record the decision in the PR report's `live_beta` field (github-writing-workflow.md): `{"verdict": "recommended", "reason": ..., "result": ...}` after a run, without `result` when it could not run yet, or `{"verdict": "not needed", "reason": ...}`.
+
 ## Live beta testing
 
 Follow sections 1-7 and the profile-specific beta maintenance runbook; work-policy.md keeps who may start beta and the production boundary.
 
-Use the supplied beta-only environment and shared $HELIO_PROJECT/.venv/bin/python, beta.py, elo_beta and disabled beta-to-main sync. Never use production tokens/database or substitute production for missing test resources. Use real supplied QA accounts through BrowserSkill; Helio's test-channel API 403 is not a QA failure and its API cannot replace the real UI.
+Use `helio beta run`: the beta-only environment, the shared $HELIO_PROJECT/.venv/bin/python and elo_beta. Never use production tokens/database or substitute production for missing test resources. Use real supplied QA accounts through BrowserSkill; Helio's test-channel API 403 is not a QA failure and its API cannot replace the real UI.
 
 Test only in {{HELIO_TEST_CHANNEL}} and additional destinations currently under {{HELIO_TEST_CATEGORY}}; verify live channel/category once per session and every command's output routing on first use. Skip scenarios posting elsewhere; do not change production routing or expand inbound/learning allowlists. Related-thread testing does not permit passive thread/forum learning.
 

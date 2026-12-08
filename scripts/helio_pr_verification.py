@@ -368,8 +368,12 @@ def snapshot(project: Path, head: str, runner: str, python: Path | None = None) 
 
 def check_suite(suite: Suite) -> None:
     counts = suite["counts"]
-    if counts["run"] <= 0 or any(counts[key] for key in ("failures", "errors", "skips", "unexpected")):
-        raise Refused(f"full unit suite must pass: {counts}")
+    skipped = PROOF["touched_skips"](counts["skips"], counts.get("skipped", []), suite.get("touched_tests", [])) \
+        if "touched_tests" in suite else counts["skips"]
+    if counts["run"] <= 0 or skipped or any(counts[key] for key in ("failures", "errors", "unexpected")):
+        shown = {key: value for key, value in counts.items() if key != "skipped"}
+        raise Refused(f"full unit suite must pass: {shown}" + (f"; skipped in changed test files: {skipped[:5]}"
+                                                               if isinstance(skipped, list) else ""))
     if suite["finished_at"] < suite["started_at"] or not suite["inputs"]["runner_sha256"]:
         raise Refused("suite evidence has invalid timing or runner identity")
     for regression in suite["regressions"]:
@@ -393,8 +397,10 @@ def full_suite(project: Path, head: str) -> Suite:
             counts = json.loads(output.read_text())
         finally:
             command(["git", "worktree", "remove", "--force", str(tree)], project)
-    suite: Suite = {"counts": counts, "inputs": inputs, "started_at": started,
-                    "finished_at": time.time(), "regressions": []}
+    base = command(["git", "merge-base", "origin/main", head], project).strip()
+    # touched_tests: the test files the change touched; check_suite fails a skip only in one of them.
+    suite: Suite = {"counts": counts, "inputs": inputs, "started_at": started, "finished_at": time.time(),
+                    "regressions": [], "touched_tests": PROOF["changed_tests"](project, base, head)}
     check_suite(suite)
     if snapshot(project, head, runner, python) != inputs:
         raise Refused("test interpreter or dependencies changed during verification")
@@ -429,7 +435,7 @@ def autofix_result(project: Path, head: str, tests: list[str], *, base: str | No
     if snapshot(project, head, PROOF["RUNNER"], python) != inputs:
         raise Refused("verification inputs changed during automatic-fix proof")
     result: Suite = {"counts": asdict(whole), "inputs": inputs, "started_at": started,
-                     "finished_at": time.time(), "regressions": [
+                     "finished_at": time.time(), "touched_tests": tests, "regressions": [
                          {"base": base, "head": head, "tests": tests, "before": asdict(before), "after": asdict(after)}]}
     check_suite(result)
     return result

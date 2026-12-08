@@ -422,6 +422,7 @@ def main() -> int:
         housekeeping = runpy.run_path(str(Path(__file__).with_name("helio_housekeeping.py")))
         credential = runpy.run_path(str(Path(__file__).with_name("helio_health.py")))
         doctor = runpy.run_path(str(Path(__file__).with_name("helio_doctor.py")))
+        canary = runpy.run_path(str(Path(__file__).with_name("helio_canary.py")))
         while True:
             try:
                 digest = decisions["check"](STATE, REPO)
@@ -450,6 +451,11 @@ def main() -> int:
                     print(incident[:1000], flush=True)
             except OSError as error:
                 print(f"FOLLOWUP_WARN GitHub credential check unavailable: {type(error).__name__}", flush=True)
+            try:
+                for line in canary["due"](Path.home(), Path(PROJECT), STATE):
+                    print(line[:1000], flush=True)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                print(f"FOLLOWUP_WARN kit canary unavailable: {type(error).__name__}: {error}"[:500], flush=True)
             if housekeeping["due"](STATE, time.time()):
                 daily_upkeep(housekeeping)
             else:

@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""Start beta with the scoped environment; never source a production .env."""
-import ast,os,pwd,runpy,stat,subprocess
+"""Start beta with the scoped environment; never source a production .env.
+
+The boundary is what beta is given, not what its code says: the beta bot token without the production one, and a
+database login that MongoDB reports can reach elo_beta only. Elo Bot's source and layout are never inspected."""
+import os,pwd,runpy,shutil,stat,subprocess,time
 from pathlib import Path
 from dotenv import dotenv_values
 
 class RunError(Exception):pass
 
-def prepare(home: Path, cwd: Path, broker_ok: bool, uid: int):
-    try:agent=pwd.getpwnam('helio-agent')
-    except KeyError:raise RunError('isolated account unavailable') from None
-    if uid!=agent.pw_uid or not broker_ok:raise RunError('beta launch requires the isolated runtime and protected service')
+KEEP_MERGED_S=2*86400  # merged checkouts older than this are removed on the next launch
+
+def in_scope(home: Path, cwd: Path) -> Path:
     project=(home/'PythonProjects/elo-bot').resolve()
     worktrees=(home/'.dori/elobot/state/worktrees').resolve()
     cwd=cwd.resolve()
     if not (cwd==project or cwd.is_relative_to(worktrees)):
         raise RunError('start beta only from the isolated checkout or a Helio worktree')
-    script=cwd/'beta.py'
-    if not script.is_file():raise RunError('beta.py is missing in this checkout')
-    tree=ast.parse(script.read_text(encoding='utf-8'))
-    values=[node.value for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='BETA_SYNC_FROM_MAIN' for t in node.targets)]
-    if len(values)!=1 or not isinstance(values[0],ast.Constant) or values[0].value is not False:
-        raise RunError('beta-to-main synchronization must be explicitly disabled')
+    return cwd
+
+def environment(home: Path, uid: int, probe):
+    """The interpreter and beta-only environment, once the beta files and the database login check out."""
     beta=home/'.dori/elobot/beta.env';mongo=home/'.dori/elobot/beta-mongo.env'
     for path in (beta,mongo):
         info=path.lstat()
@@ -28,26 +28,63 @@ def prepare(home: Path, cwd: Path, broker_ok: bool, uid: int):
     settings=dotenv_values(beta);restricted=dotenv_values(mongo).get('MONGO_DB_URL')
     if not restricted or settings.get('MONGO_DB_URL')!=restricted or not settings.get('BOT_BETA_TOKEN') or settings.get('BOT_MAIN_TOKEN'):
         raise RunError('beta environment does not match the restricted credential or beta identity')
-    python=project/'.venv/bin/python'
+    # The login decides what beta can touch: whatever the code does, it cannot reach production data.
+    try:safe,detail=probe(str(mongo))
+    except Exception as error:raise RunError(f'could not check the beta database login ({type(error).__name__}: {error})'[:300]) from None
+    if not safe:raise RunError('the beta database login is not limited to elo_beta: '+detail)
+    python=(home/'PythonProjects/elo-bot').resolve()/'.venv/bin/python'
     if not python.is_file() or not os.access(python,os.X_OK):raise RunError('isolated beta Python is unavailable')
     env=dict(os.environ)
     for name in ('BOT_MAIN_TOKEN','MONGO_DB_URL','DORI_DISCORD_TOKEN'):
         env.pop(name,None)
     env.update({k:v for k,v in settings.items() if v is not None and k not in ('BOT_MAIN_TOKEN','DORI_DISCORD_TOKEN')})
     env['PYTHONUNBUFFERED']='1'
-    return str(python),str(script),env
+    return str(python),env
 
-def missing_main(cwd: Path, fetch=True):
-    """Beta must run code that includes current main: main carries the guards that keep beta off production
-    (for example the inactive-thread cleanup that only the main bot runs). Returns the fix to print, or None."""
-    git=['git','-C',str(cwd)]
-    if fetch:subprocess.run(git+['fetch','-q','origin','main'],capture_output=True,timeout=30)
-    if subprocess.run(git+['rev-parse','-q','--verify','origin/main'],capture_output=True).returncode:
-        return 'this checkout has no origin/main to compare against; run: git fetch origin main'
-    if subprocess.run(git+['merge-base','--is-ancestor','origin/main','HEAD'],capture_output=True).returncode==0:return None
-    return ('this checkout does not contain origin/main, so it misses fixes beta relies on. Test it merged with main in a '
-            'local worktree (never push the merge): git worktree add ~/.dori/elobot/state/worktrees/<name> HEAD && '
-            'cd ~/.dori/elobot/state/worktrees/<name> && git merge --no-edit origin/main && helio beta run')
+def prepare(home: Path, cwd: Path, broker_ok: bool, uid: int, entry: str, probe):
+    try:agent=pwd.getpwnam('helio-agent')
+    except KeyError:raise RunError('isolated account unavailable') from None
+    if uid!=agent.pw_uid or not broker_ok:raise RunError('beta launch requires the isolated runtime and protected service')
+    cwd=in_scope(home,cwd)
+    script=(cwd/entry).resolve()
+    if not script.is_relative_to(cwd) or not script.is_file():
+        raise RunError(f'the beta entry file {entry} (HELIO_BETA_ENTRY in helio.env) is missing in this checkout')
+    python,env=environment(home,uid,probe)
+    return python,str(script),env
+
+def git(cwd: Path, *args, check=True):
+    result=subprocess.run(['git','-C',str(cwd),*args],capture_output=True,text=True,timeout=120)
+    if check and result.returncode:raise RunError(f"git {args[0]} failed: {(result.stderr or result.stdout).strip()[-300:]}")
+    return result
+
+def with_main(home: Path, cwd: Path, fetch=True, clock=time.time) -> Path:
+    """The checkout beta runs: this one when it already contains origin/main, otherwise a local merge of it with
+    main (never pushed). Main carries the guards that keep beta off production, such as the inactive-thread cleanup
+    only the main bot runs, so a branch behind main is not run as it is."""
+    if fetch:git(cwd,'fetch','-q','origin','main',check=False)
+    if git(cwd,'rev-parse','-q','--verify','origin/main',check=False).returncode:
+        raise RunError('this checkout has no origin/main to compare against, and fetching it failed')
+    if git(cwd,'merge-base','--is-ancestor','origin/main','HEAD',check=False).returncode==0:return cwd
+    head=git(cwd,'rev-parse','HEAD').stdout.strip();main=git(cwd,'rev-parse','origin/main').stdout.strip()
+    root=home/'.dori/elobot/state/worktrees/.beta';root.mkdir(parents=True,exist_ok=True)
+    for old in root.iterdir():
+        if old.is_dir() and clock()-old.stat().st_mtime>KEEP_MERGED_S:
+            git(cwd,'worktree','remove','--force',str(old),check=False)
+            shutil.rmtree(old,ignore_errors=True)
+    git(cwd,'worktree','prune',check=False)
+    target=root/f'{head[:12]}-{main[:12]}'
+    if target.is_dir() and git(target,'rev-parse','HEAD^2',check=False).stdout.strip()==main:
+        os.utime(target)
+        return target
+    shutil.rmtree(target,ignore_errors=True)
+    git(cwd,'worktree','add','-q','--detach',str(target),head)
+    merged=git(target,'-c','user.name=Helio','-c','user.email=helio@localhost','merge','-q','--no-edit','origin/main',check=False)
+    if merged.returncode:
+        conflicts=git(target,'diff','--name-only','--diff-filter=U',check=False).stdout.split()
+        git(cwd,'worktree','remove','--force',str(target),check=False)
+        raise RunError('this branch conflicts with current main'+(f" in {', '.join(conflicts[:8])}" if conflicts else '')
+                       +'; merge origin/main into the branch, resolve it, then run beta again')
+    return target
 
 def sync_environment(home: Path):
     """Beta uses the shared interpreter: bring it to main's reviewed requirements first, as submit does. A beta
@@ -57,12 +94,17 @@ def sync_environment(home: Path):
     except verification['Refused'] as error:raise RunError(str(error)) from None
 
 def start(home: Path,check=False):
+    entry=os.environ.get('HELIO_BETA_ENTRY')
+    if not entry:raise RunError('HELIO_BETA_ENTRY is not set; run helio update to render it from helio.env')
     client=runpy.run_path(str(Path(__file__).with_name('helio_beta_client.py')))
-    python,script,env=prepare(home,Path.cwd(),client['healthy'](),os.getuid())
-    problem=missing_main(Path.cwd())
-    if problem:raise RunError(problem)
+    beta=runpy.run_path(str(Path(__file__).with_name('helio-beta.py')))
+    checkout=with_main(home,in_scope(home,Path.cwd()))
+    python,script,env=prepare(home,checkout,client['healthy'](),os.getuid(),entry,beta['privilege_probe'])
     if check:
-        print('Beta launch configuration: isolated account, beta identity and scoped credential verified; bot not started.')
+        where='' if checkout==Path.cwd().resolve() else f' in {checkout} (this branch merged with current main, local only)'
+        print(f'Beta launch configuration: isolated account, beta identity and a database login limited to elo_beta '
+              f'verified; would run {entry}{where}; bot not started.')
         return 0
     sync_environment(home)
+    os.chdir(checkout)
     os.execve(python,[python,'-u',script],env)

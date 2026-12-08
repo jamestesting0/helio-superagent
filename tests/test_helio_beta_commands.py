@@ -1,5 +1,6 @@
 import hermetic  # noqa: F401  # must precede anything that reads HOME or PATH
-import json, runpy, tempfile, unittest
+import io, json, runpy, tempfile, unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -111,24 +112,26 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(bound, {'match base submit', 'match resubmit', 'self store', 'base find'})
         self.assertIn('in find_match', self.result['match base submit'][0])
 
-    def test_reviewed_exception_holds_only_while_the_code_matches(self):
+    def test_placement_reads_bound_anywhere_and_unknown_from_the_code(self):
         table = {'match resubmit': '</match resubmit:1>', 'help': '</help:2>', 'gone': '</gone:3>'}
-        reviewed = {'match resubmit': tuple(self.result['match resubmit'])}
-        with patch.dict(m['placement'].__globals__, {'REVIEWED_ANYWHERE': reviewed}):
-            placed = m['placement'](table, Path(self.dir.name))
-        self.assertEqual([placed[p]['where'] for p in ('match resubmit', 'help', 'gone')], ['anywhere', 'anywhere', 'unknown'])
-        with patch.dict(m['placement'].__globals__, {'REVIEWED_ANYWHERE': {'match resubmit': ('compares something else',)}}):
-            self.assertEqual(m['placement'](table, Path(self.dir.name))['match resubmit']['where'], 'bound')
+        placed = m['placement'](table, Path(self.dir.name))
+        self.assertEqual([placed[p]['where'] for p in ('match resubmit', 'help', 'gone')], ['bound', 'anywhere', 'unknown'])
 
-    def test_a_bound_command_is_refused_in_the_test_thread_and_unknown_names_are_suggested(self):
+    def test_a_bound_command_is_posted_with_a_warning_and_unknown_names_are_suggested(self):
+        """The code reading only guesses: /match submit looked bound because it refuses inside Final threads alone."""
         table = {'match base submit': {'mention': '</match base submit:1>', 'where': 'bound', 'why': ['compares x']}}
         calls = []
-        with patch.dict(m['mention'].__globals__, {'call': lambda *a, **k: calls.append(a)}):
-            with self.assertRaisesRegex(m['CommandsError'], 'only works in the channel'):
-                m['mention']('t', Path(self.dir.name), table, '10', 'match base submit', '10')
+
+        def call(*a, **_k):
+            calls.append(a[1:3])
+            return {'id': '5', 'guild_id': '7'}
+        out = io.StringIO()
+        with patch.dict(m['mention'].__globals__, {'call': call}), redirect_stdout(out):
+            m['mention']('t', Path(self.dir.name), table, '10', 'match base submit', '10')
             with self.assertRaisesRegex(m['CommandsError'], 'did you mean /match base submit'):
                 m['mention']('t', Path(self.dir.name), table, '10', 'match base submt', '10')
-        self.assertEqual(calls, [])
+        self.assertIn(('POST', '/channels/10/messages'), calls)
+        self.assertIn('may only work in the channel it belongs to (compares x)', json.loads(out.getvalue())['warning'])
 
 
 class PasteTests(unittest.TestCase):

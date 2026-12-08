@@ -37,9 +37,9 @@
 body { margin: 0; background: var(--chat-background); color: var(--text-default); font-family: var(--font-primary);
   text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
 /* Shrinks to the message, so renders carry no empty chat column; lines still wrap where a 720px column wraps them. */
-.screen { width: fit-content; max-width: 720px; padding-bottom: 16px; background: var(--chat-background); overflow-wrap: break-word; }
-.where { padding: 12px 16px 0; color: var(--text-muted); font: 600 12px/16px var(--font-primary); letter-spacing: .02em;
-  text-transform: uppercase; }
+/* flow-root keeps the first message's top margin inside the capture. */
+.screen { display: flow-root; width: fit-content; max-width: 720px; padding-bottom: 16px; background: var(--chat-background);
+  overflow-wrap: break-word; }
 
 /* Message, cozy layout */
 .message { position: relative; margin-top: 1.0625rem; min-height: 2.75rem; padding: .125rem 16px .125rem 72px; }

@@ -332,6 +332,13 @@ class PostTests(PlanCase):
         self.assertIn("2 changes · 2 decisions (1 ⚑ Helio's call) · Live beta: not planned", text)
         self.assertEqual(self.run_cli("check", "--issue", "12"), (1, f"PLAN_AWAITING issue=12 revision=1 url={self.gh_fake.comments[0]['url']}"))
 
+    def test_a_plan_may_recommend_live_beta_and_the_announcement_says_so(self):
+        code, out = self.post(plan={**PLAN, "live_beta": "Recommended: the queue timer only shows in a real match"})
+        self.assertEqual(code, 0, out)
+        self.assertIn("Live beta: recommended (details in plan)", (self.dir / "announce.txt").read_text())
+        code, out = self.post(plan={**PLAN, "live_beta": "Maybe later"})
+        self.assertIn("PLAN_INVALID field=live_beta", out)
+
     def test_an_open_automatic_fix_blocks_plan_mode(self):
         self.gh_fake.prs["helio/autofix-12"] = "https://github.com/x/pull/9"
         code, out = self.post()
@@ -653,8 +660,8 @@ class SubmitTests(PlanCase):
         task = self.dir / "balance-facts-tips"
         branch = "helio/balance-facts-tips-current"
         self.git(self.work, "worktree", "add", "-b", branch, str(task))
-        (task / "balance.txt").write_text("new follow-up work\n")
-        self.git(task, "add", "balance.txt")
+        (task / "docs/balance.txt").write_text("new follow-up work\n")
+        self.git(task, "add", "docs/balance.txt")
         self.git(task, "commit", "-m", "balance the facts")
         head = self.git(task, "rev-parse", "HEAD")
         previous = Path.cwd()
@@ -730,8 +737,8 @@ class SubmitTests(PlanCase):
         self.approved_plan()
         self.assertEqual(self.submit()[0], 0)
         previous = self.git(self.work, "rev-parse", "HEAD")
-        (self.work / "b.txt").write_text("follow-up\n")
-        self.git(self.work, "add", "b.txt")
+        (self.work / "docs/b.txt").write_text("follow-up\n")
+        self.git(self.work, "add", "docs/b.txt")
         self.git(self.work, "commit", "-m", "follow-up")
         original = self.gh.run
 
@@ -758,7 +765,7 @@ class SubmitTests(PlanCase):
         self.approved_plan()
 
         def suite(project, head):
-            (self.work / "a.txt").write_text("unverified edit\n")
+            (self.work / "docs/a.txt").write_text("unverified edit\n")
             return verified_suite()
 
         code, out = self.submit(suite=suite)
@@ -774,7 +781,7 @@ class SubmitTests(PlanCase):
             "import unittest\nfrom pathlib import Path\n"
             "class Task(unittest.TestCase):\n"
             "    def test_committed_content(self):\n"
-            "        self.assertEqual(Path('a.txt').read_text(), 'two\\n')\n")
+            "        self.assertEqual(Path('docs/a.txt').read_text(), 'two\\n')\n")
         self.git(self.work, "add", "tests")
         self.git(self.work, "commit", "-m", "task regression")
         shared = self.dir / "shared"
@@ -805,8 +812,8 @@ class SubmitTests(PlanCase):
         self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
                      discord_fn=discord(content="implement #12"))
         self.assertEqual(self.submit()[0], 0)
-        (self.work / "b.txt").write_text("follow-up\n")
-        self.git(self.work, "add", "b.txt")
+        (self.work / "docs/b.txt").write_text("follow-up\n")
+        self.git(self.work, "add", "docs/b.txt")
         self.git(self.work, "commit", "-m", "follow-up")
         code, out = self.submit()
         self.assertEqual(code, 0, out)
@@ -820,8 +827,8 @@ class SubmitTests(PlanCase):
                      discord_fn=discord(content="implement #12"))
         self.assertEqual(self.submit()[0], 0)
         previous = self.git(self.work, "rev-parse", "HEAD")
-        (self.work / "b.txt").write_text("follow-up\n")
-        self.git(self.work, "add", "b.txt")
+        (self.work / "docs/b.txt").write_text("follow-up\n")
+        self.git(self.work, "add", "docs/b.txt")
         self.git(self.work, "commit", "-m", "follow-up")
         self.work_message = discord(author=STRANGER, content="implement #12")
         code, out = self.submit()
@@ -831,8 +838,8 @@ class SubmitTests(PlanCase):
     def test_remote_ancestor_is_updated_without_force(self):
         self.approved_plan()
         self.git(self.work, "push", "origin", "HEAD:helio/issue-12")
-        (self.work / "b.txt").write_text("follow-up\n")
-        self.git(self.work, "add", "b.txt")
+        (self.work / "docs/b.txt").write_text("follow-up\n")
+        self.git(self.work, "add", "docs/b.txt")
         self.git(self.work, "commit", "-m", "follow-up")
         code, out = self.submit()
         self.assertEqual(code, 0, out)
@@ -904,18 +911,18 @@ class SubmitTests(PlanCase):
         self.approved_plan()
         shared = self.dir / "shared"
         self.git(self.work, "worktree", "add", str(shared), "main")
-        (shared / "a.txt").write_text("owner intent\n")
-        self.git(shared, "add", "a.txt")
+        (shared / "docs/a.txt").write_text("owner intent\n")
+        self.git(shared, "add", "docs/a.txt")
         self.git(shared, "commit", "-m", "owner change")
         self.git(shared, "push", "origin", "main")
         owner_head = self.git(shared, "rev-parse", "HEAD")
         code, out = self.submit()
         self.assertEqual(code, 1, out)
-        self.assertEqual(self.git(self.work, "show", ":2:a.txt"), "two")
-        self.assertEqual(self.git(self.work, "show", ":3:a.txt"), "owner intent")
+        self.assertEqual(self.git(self.work, "show", ":2:docs/a.txt"), "two")
+        self.assertEqual(self.git(self.work, "show", ":3:docs/a.txt"), "owner intent")
         self.assertEqual(self.gh_fake.created_bodies, [])
-        (self.work / "a.txt").write_text("owner intent\ntwo\n")
-        self.git(self.work, "add", "a.txt")
+        (self.work / "docs/a.txt").write_text("owner intent\ntwo\n")
+        self.git(self.work, "add", "docs/a.txt")
         self.git(self.work, "commit", "-m", "preserve owner and task changes")
         code, out = self.submit()
         self.assertEqual(code, 0, out)
@@ -1030,10 +1037,12 @@ class SubmitTests(PlanCase):
         self.work = self.dir / "work"
         git(self.work, "config", "user.name", "t")
         git(self.work, "config", "user.email", "t@t")
-        (self.work / "a.txt").write_text("one\n")
-        git(self.work, "add", "a.txt"); git(self.work, "commit", "-m", "base"); git(self.work, "push", "origin", "HEAD:main")
+        # The sample change lives in docs/, which Elo Bot never loads, so these publication tests need no visual review.
+        (self.work / "docs").mkdir()
+        (self.work / "docs/a.txt").write_text("one\n")
+        git(self.work, "add", "docs/a.txt"); git(self.work, "commit", "-m", "base"); git(self.work, "push", "origin", "HEAD:main")
         git(self.work, "checkout", "-b", "helio/issue-12")
-        (self.work / "a.txt").write_text("two\n")
+        (self.work / "docs/a.txt").write_text("two\n")
         git(self.work, "commit", "-am", "change")
         os.environ["HELIO_PROJECT"] = str(self.work)
         self.addCleanup(os.environ.pop, "HELIO_PROJECT", None)
@@ -1199,9 +1208,9 @@ class SubmitTests(PlanCase):
         (self.dir / "result.json").write_text(json.dumps({"scope": [], "done_when": []}))
         self.assertIn("result scope needs exactly 2 entries", self.submit()[1])
         self.setUp_result()
-        (self.work / "a.txt").write_text("dirty\n")
+        (self.work / "docs/a.txt").write_text("dirty\n")
         self.assertIn("worktree must be clean", self.submit()[1])
-        self.git(self.work, "checkout", "--", "a.txt")
+        self.git(self.work, "checkout", "--", "docs/a.txt")
         self.git(self.work, "checkout", "-b", "other")
         self.assertIn("check out helio/issue-12", self.submit()[1])
         self.git(self.work, "checkout", "helio/issue-12")
@@ -1287,7 +1296,7 @@ class SubmitTests(PlanCase):
         (tests / "__init__.py").write_text("")
         case = tests / "test_regression.py"
         case.write_text("import unittest\nfrom pathlib import Path\nclass Regression(unittest.TestCase):\n"
-                        "    def test_task(self): self.assertTrue(Path('a.txt').exists())\n")
+                        "    def test_task(self): self.assertTrue(Path('docs/a.txt').exists())\n")
         self.git(self.work, "add", "tests")
         self.git(self.work, "commit", "-m", "insufficient regression")
         shared = self.dir / "shared"
@@ -1300,7 +1309,7 @@ class SubmitTests(PlanCase):
         self.assertIn("regression test that fails on main", out)
         self.assertEqual(self.gh_fake.created_bodies, [])
         case.write_text("import unittest\nfrom pathlib import Path\nclass Regression(unittest.TestCase):\n"
-                        "    def test_task(self): self.assertEqual(Path('a.txt').read_text(), 'two\\n')\n")
+                        "    def test_task(self): self.assertEqual(Path('docs/a.txt').read_text(), 'two\\n')\n")
         self.git(self.work, "add", "tests")
         self.git(self.work, "commit", "-m", "prove the actual regression")
         with patch.dict(os.environ, {"HELIO_PROJECT": str(shared)}):
@@ -1387,7 +1396,7 @@ class SubmitTests(PlanCase):
                 self.setUp_result(direct=not planned)
                 code, out = self.submit()
                 self.assertEqual(code, 0, out)
-                self.assertIn("| Visual review | 1 changed, 1 new (renders in the Visual review comment) |",
+                self.assertIn("| Visual review | 2 screens (1 changed, 1 new), shown in the Visual review comment |",
                               self.gh_fake.created_bodies[0])
                 self.assertEqual([(url.rsplit("/", 2)[-2], review) for url, review in self.visual_posts],
                                  [("pull", rendered)])

@@ -59,7 +59,7 @@ GLOB = re.compile(r"(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9_.*?/\[\]-]+")
 RUNTIME = ("DORI_DISCORD_TOKEN", "DORI_DISCORD_OWNER_ID", "HELIO_ADMIN_GUILD", "DORI_DISCORD_SCOPE_CATEGORY", "DORI_DISCORD_ALLOWED",
            "DORI_DISCORD_TRUSTED_CHANNELS", "DORI_DISCORD_NORMAL_CHANNELS", "DORI_DISCORD_CONTEXT",
            "DORI_DISCORD_CONTEXT_EXCLUDED", "DORI_DISCORD_IGNORED_CHANNELS", "DORI_DISCORD_BUG_REPORT_SOURCE",
-           "HELIO_PROJECT", "HELIO_GITHUB_REPO", "HELIO_TEST_CHANNEL", "HELIO_TEST_CATEGORY",
+           "HELIO_PROJECT", "HELIO_GITHUB_REPO", "HELIO_BETA_ENTRY", "HELIO_TEST_CHANNEL", "HELIO_TEST_CATEGORY",
            "HELIO_NEVER_LEARN_CATEGORY", "HELIO_BUG_REPORT_BOT", "HELIO_BUG_REPORT_CHANNEL", "HELIO_STAFF_CHAT",
            "HELIO_LEAD_MODEL", "HELIO_LEAD_THINKING", "HELIO_WORKER_MODEL", "HELIO_MODEL_ALLOW",
            "HELIO_BROWSER_SKILL", *FLAGS, *CHOICES, *COUNTS, "HELIO_AUTOFIX_DENY")
@@ -182,6 +182,9 @@ def problems(values: dict[str, str], require_secrets: bool = True) -> list[str]:
             found.append(f"{key} lists channels missing from DORI_DISCORD_ALLOWED")
     if set(merged["DORI_DISCORD_TRUSTED_CHANNELS"].split(",")) & set(merged["DORI_DISCORD_NORMAL_CHANNELS"].split(",")) - {""}:
         found.append("Trusted and normal channel lists must not overlap")
+    entry = merged.get("HELIO_BETA_ENTRY", "")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.py", entry) or ".." in entry.split("/"):
+        found.append("HELIO_BETA_ENTRY must be a .py file path inside the checkout, such as beta.py")
     if merged.get(PROD_READ) and not re.match(r"mongodb(\+srv)?://[^\s]+$", merged[PROD_READ]):
         found.append(f"{PROD_READ} must be a mongodb:// or mongodb+srv:// connection string, or empty")
     window = merged["HELIO_AUTOBLOCK_WINDOW_H"]

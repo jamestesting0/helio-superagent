@@ -565,6 +565,34 @@ class QuestionChoiceTests(unittest.TestCase):
   self.assertEqual(ack(),0)
   self.assertEqual(self.db.execute('SELECT status FROM questions WHERE id=?',(qid,)).fetchone()[0],'done')
 
+ def test_a_conversation_question_goes_to_the_requester_and_only_they_or_staff_may_answer(self):
+  """The live-beta "are you sure" prompt is asked in the requester's conversation, which may be a DM."""
+  with closing(sqlite3.connect(self.state/'discord-conversations.sqlite')) as db:
+   db.execute('CREATE TABLE conversations (channel_id TEXT, user_id TEXT, status TEXT, anchor_message_id TEXT)')
+   db.execute("INSERT INTO conversations VALUES ('100','996','open','42')")
+   db.execute("INSERT INTO conversations VALUES ('300','996','open','43')")
+   db.execute("INSERT INTO conversations VALUES ('301','996','open','44')")
+   db.commit()
+  dms={'300':['996'],'301':['555']}
+  request=self.g['request']
+  def fake(method,path,body=None):
+   if method=='GET' and path.startswith('/channels/'):return {'type':1,'recipients':[{'id':u} for u in dms[path.rsplit('/',1)[1]]]}
+   return request(method,path,body)
+  def ask(topic):
+   out=io.StringIO()
+   with patch.dict(self.g,{'request':fake}),patch('sys.argv',['helio-questions','ask','--lane','lead','--audience','conversation','--text',f'Run beta anyway? {topic}','--option','Run it anyway','--option','Skip','--for',topic]),redirect_stdout(out):
+    self.m['main']()
+   return json.loads(out.getvalue())['id']
+  in_channel,in_dm,elsewhere=ask('42'),ask('43'),ask('44')
+  rows={r['id']:r for r in self.db.execute('SELECT * FROM questions')}
+  self.assertEqual((rows[in_channel]['recipient'],rows[in_channel]['channel_id'],rows[in_channel]['status']),('996','100','awaiting_answer'))
+  self.assertEqual((rows[in_dm]['channel_id'],rows[in_dm]['status']),('300','awaiting_answer'))
+  self.assertEqual(rows[elsewhere]['status'],'send_failed')
+  with patch.dict(self.g,{'trusted_now':lambda:{'77'}}):
+   self.assertEqual([self.m['may_answer'](rows[in_channel],who) for who in ('996','99','77','555')],[True,True,True,False])
+  with patch('sys.argv',['helio-questions','ask','--lane','lead','--audience','conversation','--text','x','--internal','no requester']),redirect_stderr(io.StringIO()),self.assertRaises((SystemExit,ValueError)):
+   self.m['main']()
+
  def test_an_answered_question_may_skip_the_relay_only_with_a_reason(self):
   with closing(sqlite3.connect(self.state/'discord-conversations.sqlite')) as db:
    db.execute('CREATE TABLE conversations (channel_id TEXT, user_id TEXT, status TEXT, anchor_message_id TEXT)')

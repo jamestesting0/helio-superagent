@@ -39,7 +39,8 @@ export function render(screen: Screen, image: (url: string) => string): string {
     },
   };
   const body = screen.modal ? modal(screen.modal, context) : message(screen, context);
-  return `<div class="screen"><div class="where">${escape(screen.where)}</div>${body}</div>`;
+  // `where` heads the screen's section in the PR comment, so the image carries only what Discord shows.
+  return `<div class="screen">${body}</div>`;
 }
 
 function message(screen: Screen, context: Draw): string {

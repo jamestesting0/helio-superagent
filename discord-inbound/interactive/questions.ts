@@ -6,6 +6,8 @@ import { githubReferences, referenceLink } from "../messages/references.ts";
 function mayAnswer(deps: Deps, question: Question, user: string): boolean {
   if (user === deps.ownerId) return true;
   if (question.audience === "staff") return deps.trusted().has(user);
+  // Asked in the requester's own conversation: the requester or anyone trusted may settle it.
+  if (question.audience === "conversation") return user === question.recipient || deps.trusted().has(user);
   return question.audience === "thread" && user === question.recipient;
 }
 
@@ -33,7 +35,8 @@ export async function onQuestion(deps: Deps, click: Click, store: QuestionStore)
   }
   if (!mayAnswer(deps, question, click.userId)) {
     await notice(deps, click, NOTICE.forUser(referenceLink({ kind: "user",
-      id: question.audience === "thread" ? question.recipient : deps.ownerId, label: question.audience === "thread" ? "Recipient" : "Owner" }))); return;
+      id: question.audience === "staff" || question.audience === "owner" ? deps.ownerId : question.recipient,
+      label: question.audience === "staff" || question.audience === "owner" ? "Owner" : "Recipient" }))); return;
   }
   if (question.status === "expired" || (question.status === "awaiting_answer" && question.updated + QUESTION_TTL_MS <= deps.now())) {
     await notice(deps, click, "This question expired without an answer."); return;

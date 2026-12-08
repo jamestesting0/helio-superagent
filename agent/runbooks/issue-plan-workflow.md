@@ -223,7 +223,7 @@ Lane brief (include the approved fields from `helio plan show --issue N --json`)
    Build exactly the approved Scope; add
    regressions for changed behavior. Use direct `ulw`, sized to the actual change, unless the
    requester selected another method. Do not create a planning pipeline merely to launch a lane.
-3. Live beta only if the plan says "Requested by"; otherwise none.
+3. Live beta when the plan says "Requested by" or "Recommended"; otherwise none unless the work shows it is recommended (discord-qa-workflow.md, "Judging live beta").
 4. If the work needs unrequested scope, decisions or Done-when changes, report the missing
    decision. A clear authorized follow-up already supplies its requested correction; the lead
    records that scope/source without another permission round. Mechanical details need no approval.
@@ -257,7 +257,7 @@ announcement for approval; do not ask whether to adopt. `helio plan drop --issue
 |---|---|---|
 | `title` | 70 chars | The outcome, not the task: "Shorter match confirmation window", not "Refactor timer". |
 | `size` | Small, Medium or Large | The appetite. |
-| `live_beta` | | "Not planned", or "Requested by <name>: <what>" only when someone asked. |
+| `live_beta` | | "Not planned", "Recommended: <why>" from discord-qa-workflow.md, "Judging live beta", or "Requested by <name>: <what>" only when someone asked. |
 | `in_short` | 40 words | The result for users in plain words; describe the outcome, not "I will". |
 | `why` | 1-3, 25 words each | The problem and who it affects, with the requester's name. |
 | `scope.changes` | 1-6 rows, 80 chars per cell | `where`, `today`, `after` in user words: commands, buttons, messages, rules. Internal-only work is one row "No visible change" with the reason. |

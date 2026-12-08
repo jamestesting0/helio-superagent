@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from typing import Final
@@ -19,7 +20,8 @@ loader = unittest.TestLoader()
 suite = unittest.TestSuite(loader.loadTestsFromName(p[:-3].replace('/', '.')) for p in paths) if paths else loader.discover('tests')
 result = unittest.TextTestRunner(verbosity=2, stream=sys.stderr).run(suite)
 pathlib.Path(output).write_text(json.dumps(dict(run=result.testsRun, failures=len(result.failures),
-    errors=len(result.errors), skips=len(result.skipped), unexpected=len(result.unexpectedSuccesses))))
+    errors=len(result.errors), skips=len(result.skipped), unexpected=len(result.unexpectedSuccesses),
+    skipped=[test.id() for test, _ in result.skipped])))
 """
 
 
@@ -34,9 +36,24 @@ class Counts:
     errors: int
     skips: int
     unexpected: int
+    skipped: tuple[str, ...] = ()
 
-    def passed(self) -> bool:
-        return self.run > 0 and not (self.failures or self.errors or self.skips or self.unexpected)
+    def passed(self, touched: list[str] | None = None) -> bool:
+        """Every skip fails the run, or with `touched` (the change's test files) only a skip in one of them."""
+        skips_ok = not self.skips if touched is None else not touched_skips(self.skips, self.skipped, touched)
+        return self.run > 0 and not (self.failures or self.errors or self.unexpected) and skips_ok
+
+
+def touched_skips(count: int, ids: list[str] | tuple[str, ...], touched: list[str]) -> list[str]:
+    """Skipped tests in files the change touched, where a skip could hide the change's own failure; a skip elsewhere
+    comes from the environment (a missing tool). Unnamed skips (older evidence) all count as touched.
+    Ids are `mod.Class.test` or, for a skip in setUpClass/setUpModule, `setUpClass (mod.Class)`; `mod` starts with
+    `tests.` when the run named its modules, not when it discovered `tests` as its top level."""
+    if count != len(ids):
+        return list(ids) or ["unnamed skips"]
+    modules = [path[:-3].replace("/", ".").removeprefix("tests.") for path in touched]
+    return [test for test in ids
+            if any(re.search(rf"(?:^|\()(?:tests\.)?{re.escape(module)}(?:[.)]|$)", test) for module in modules)]
 
 
 def _run(argv: list[str], cwd: Path) -> str:
@@ -79,7 +96,7 @@ def proof(project: Path, head: str, tests: list[str], *, full: bool = True,
             whole = results[2] if full else None
             if not (before.failures >= 1 and before.errors == before.skips == before.unexpected == 0):
                 raise Failed(f"main must have assertion failures only: {before}")
-            if not after.passed() or (whole is not None and not whole.passed()):
+            if not after.passed() or (whole is not None and not whole.passed(tests)):
                 raise Failed(f"branch tests must pass: changed={after}; full={whole}")
             return before, after, whole
         finally:

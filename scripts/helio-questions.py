@@ -21,6 +21,8 @@ def trusted_now():
 def may_answer(row,author):
  # Staff questions accept the owner or anyone trusted at the moment they answer.
  if row['audience']=='staff':return author==OWNER or author in trusted_now()
+ # A question in the requester's own conversation: the requester, the owner or anyone trusted may settle it.
+ if row['audience']=='conversation':return author in (OWNER,row['recipient']) or author in trusted_now()
  return author==OWNER or (row['audience']=='thread' and author==row['recipient'])
 
 def clear_blockers(id,lane):
@@ -161,6 +163,14 @@ def channel_for(row):
   if lane_path.is_symlink() or not lane_path.is_file():raise ValueError('no registered lane for this question')
   lane=json.loads(lane_path.read_text());channel=str(lane.get('thread','')).removeprefix('discord:')
   if not ID.fullmatch(channel) or not allowed_channel(channel):raise ValueError('lane has no authorized Discord work thread')
+ elif row['audience']=='conversation':
+  link=runpy.run_path(str(Path(__file__).with_name('helio_obligations.py')))['question_link'](STATE,row['id']) or {}
+  channel=str(link.get('channel') or '')
+  if not ID.fullmatch(channel):raise ValueError('the question has no conversation to post in')
+  meta=request('GET',f'/channels/{channel}') if not allowed_channel(channel) else {}
+  # Outside allowed channels only the requester's own DM with Helio qualifies.
+  if meta and not (meta.get('type')==1 and [str(u.get('id')) for u in meta.get('recipients') or []]==[row['recipient']]):
+   raise ValueError("the conversation is not in an allowed channel or the requester's DM")
  elif row['audience']=='staff':
   channel=STAFF
   if not ID.fullmatch(channel) or not allowed_channel(channel):raise ValueError('HELIO_STAFF_CHAT is not an allowed channel')
@@ -301,7 +311,11 @@ def create_question(db,lane,audience,recipient,text,options=None,allow_other=Tru
  if not LANE.fullmatch(lane) or '..' in lane:raise ValueError('invalid lane key')
  if audience=='owner':recipient=OWNER
  if audience=='staff':recipient=STAFF
- if audience not in ('owner','thread','staff') or not ID.fullmatch(recipient):raise ValueError('expected a valid recipient ID')
+ if audience=='conversation':
+  found=runpy.run_path(str(Path(__file__).with_name('helio_obligations.py')))['conversation'](STATE,route[0]) if route and route[0] else None
+  if not found:raise ValueError('a conversation question needs --for, the anchor of the requester\'s conversation')
+  recipient=str(found['user_id'])
+ if audience not in ('owner','thread','staff','conversation') or not ID.fullmatch(recipient):raise ValueError('expected a valid recipient ID')
  text=text.strip()
  if not text or len(text)>1500:raise ValueError('question must have 1-1500 characters')
  options=clean_options(options,allow_other)
@@ -380,7 +394,7 @@ def confirm_argv(a):
 
 def main():
  parser=argparse.ArgumentParser();sub=parser.add_subparsers(dest='cmd',required=True)
- ask=sub.add_parser('ask');ask.error=lambda m:(ask.print_usage(sys.stderr),ask.exit(2,f'{ask.prog}: error: {m}\nexample: helio question ask --lane issue23-example --audience staff --text "Round to whole seconds?" --option yes --option no\n'));ask.add_argument('--lane');ask.add_argument('--audience',choices=('owner','staff','thread'));ask.add_argument('--recipient',default='');ask.add_argument('--text')
+ ask=sub.add_parser('ask');ask.error=lambda m:(ask.print_usage(sys.stderr),ask.exit(2,f'{ask.prog}: error: {m}\nexample: helio question ask --lane issue23-example --audience staff --text "Round to whole seconds?" --option yes --option no\n'));ask.add_argument('--lane');ask.add_argument('--audience',choices=('owner','staff','thread','conversation'));ask.add_argument('--recipient',default='');ask.add_argument('--text')
  ask.add_argument('--option',action='append');ask.add_argument('--other',action='store_true',help='accepted; a typed answer is allowed by default')
  ask.add_argument('--no-other',action='store_true',help='menu only, no typed answer')
  ask.add_argument('--for',dest='for_topic',metavar='TOPIC',help="the anchor message of the conversation whose requester must hear the answer")

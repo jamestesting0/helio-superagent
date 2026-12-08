@@ -29,8 +29,10 @@ HERE: Final = Path(__file__).resolve().parent
 PROOF: Final = runpy.run_path(str(HERE / "helio_regression_proof.py"))
 # The installed copy: it has the locked dependencies (bun install --offline) and the private font files.
 RENDERER: Final = Path.home() / ".dori/discord-inbound/visuals/cli.ts"
-# Only these paths can change what a screen shows: bot code, its assets, and the screen fixtures themselves.
-TOUCHED: Final = re.compile(r"^(?:elo_bot/|assets/|tests/_(?!_)[^/]*\.py$)")
+# Paths Elo Bot never loads (tests, docs, CI), as release approval defines them; anything else may change a screen.
+NOT_DEPLOYED: Final = runpy.run_path(str(HERE / "helio_approval.py"))["NOT_DEPLOYED"]
+# The screen fixtures and their helpers are tests, but they decide what a screen shows.
+SCREEN_FIXTURE: Final = re.compile(r"tests/_(?!_)[^/]*\.py")
 MARKER: Final = "<!-- helio-visuals:"
 SHOWN: Final = 20  # screens with images per comment; gh attaches at most 50 files per command
 ATTACHMENT: Final = "](https://github.com/user-attachments/assets/"
@@ -137,7 +139,7 @@ def run(argv: list[str], cwd: Path, timeout: int = 600, env: dict[str, str] | No
 def touched(project: Path, base: str, head: str) -> bool:
     # --no-renames lists both ends of a move, so moving an asset out of assets/ still counts.
     paths = run(["git", "diff", "--name-only", "--no-renames", "-z", base, head], project).split("\0")
-    return any(TOUCHED.match(path) for path in paths if path)
+    return any(SCREEN_FIXTURE.fullmatch(path) or not NOT_DEPLOYED.fullmatch(path) for path in paths if path)
 
 
 def capture(python: Path, tree: Path, captures: Path) -> dict[str, dict]:
@@ -224,7 +226,8 @@ def verification_row(result: Review | None, declared: dict | None) -> tuple[tupl
     if result is None:
         return ()
     if result.screens:
-        return (("Visual review", f"{summary(result)} (renders in the Visual review comment)"),)
+        total = len(result.screens)
+        return (("Visual review", f"{total} screen{'s' * (total != 1)} ({summary(result)}), shown in the Visual review comment"),)
     if declared is None:
         raise Refused("bot code changed but no visual screen changed: if Discord users see the change, cover it in "
                       "tests/_visual_*.py and check it with helio pr visuals; otherwise add "
@@ -232,19 +235,43 @@ def verification_row(result: Review | None, declared: dict | None) -> tuple[tupl
     return (("Visual review", f"none: {declared['none']}"),)
 
 
-def comment(result: Review) -> str:
-    lines = [f"{MARKER}{result.digest} -->", "## Visual review", "",
-             "Offline render of the bot's payloads from test fixtures (Discord dark theme, desktop); no live Discord.", ""]
+def states(group: list[Screen]) -> list[str]:
+    """Row labels. A screen's title names its state; where titles repeat, only the screen keys tell them apart."""
+    titles = [screen.title for screen in group]
+    if len(set(titles)) == len(titles):
+        return titles
+    return [screen.key.replace("_", " ").capitalize() for screen in group]
+
+
+def comment(result: Review) -> tuple[str, list[Path]]:
+    """The comment body and the images it shows, in upload order: one section per place a screen appears, one row
+    per state. A Before image identical to the row above is not shown again."""
+    groups: dict[str, list[Screen]] = {}
     for screen in result.screens[:SHOWN]:
-        lines += [f"### {screen.title}", f"`{screen.where}`", ""]
-        if screen.before is None:
-            lines += ["**New**", "", f"![{screen.title}](./{screen.after.name})", ""]
-        else:
-            lines += ["**Before**", "", f"![{screen.title}, before](./{screen.before.name})", "",
-                      "**After**", "", f"![{screen.title}, after](./{screen.after.name})", ""]
+        groups.setdefault(screen.where, []).append(screen)
+    lines = [f"{MARKER}{result.digest} -->", "## Visual review", ""]
+    images: list[Path] = []
+    for where, group in groups.items():
+        lines += [f"### {where}", "", "| State | Before | After |", "| --- | --- | --- |"]
+        previous = None
+        for state, screen in zip(states(group), group):
+            state = state.replace("|", "\\|")
+            current = hashlib.sha256(screen.before.read_bytes()).digest() if screen.before else None
+            if current is None:
+                before = "New"
+            elif current == previous:
+                before = "Same as above"
+            else:
+                before = f"![{state}, before](./{screen.before.name})"
+                images.append(screen.before)
+            previous = current
+            images.append(screen.after)
+            lines.append(f"| {state} | {before} | ![{state}, after](./{screen.after.name}) |")
+        lines.append("")
     if len(result.screens) > SHOWN:
-        lines += ["Not shown here: " + ", ".join(screen.title for screen in result.screens[SHOWN:]) + "."]
-    return "\n".join(lines).rstrip() + "\n"
+        lines += ["Not shown here: " + ", ".join(screen.title for screen in result.screens[SHOWN:]) + ".", ""]
+    lines.append("Rendered offline from the bot's payloads with test fixtures, in Discord's dark theme; not live Discord.")
+    return "\n".join(lines) + "\n", images
 
 
 COMMENTS: Final = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -359,21 +386,20 @@ def post(url: str, result: Review, head: str, base: str | None, authorize: Calla
         for node in stale:
             command(["gh", "api", "graphql", "-f", f"query={MINIMIZE}", "-F", f"id={node['id']}"], None)
 
-    shown = result.screens[:SHOWN]
-    expected = sum(1 + (screen.before is not None) for screen in shown)
+    body, images = comment(result) if result.screens else ("", [])
+    expected = len(images)
     moved, pull, existing = read()
     if moved:
         raise Refused(moved)
     current = next((node for node in existing if result.screens and complete(node) and not node["isMinimized"]), None)
     if result.screens and current is None:
         assert result.directory is not None
-        (result.directory / "comment.md").write_text(comment(result))
-        images = [path.name for screen in shown for path in (screen.before, screen.after) if path is not None]
+        (result.directory / "comment.md").write_text(body)
         authorize()
         failure = None
         try:
             command(["gh", "pr", "comment", url, "--body-file", "comment.md",
-                     *(part for image in images for part in ("--attach", f"./{image}"))], result.directory)
+                     *(part for image in images for part in ("--attach", f"./{image.name}"))], result.directory)
         except Refused as error:  # gh may have posted part of the comment: read back before deciding
             failure = error
         known = {node["id"] for node in existing}

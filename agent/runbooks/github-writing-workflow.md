@@ -53,12 +53,17 @@ Direct, planned and automatic fixes use the same report fields:
     "Data and compatibility": ["Only a relevant data or compatibility detail."]
   },
   "verification": {
-    "Focused regressions": "What was checked and the observed result.",
-    "Live beta": "Not run; not requested."
+    "Focused regressions": "What was checked and the observed result."
   },
+  "live_beta": {"verdict": "not needed", "reason": "The change is pure logic the focused tests exercise."},
   "review_notes": ["A material limitation, deviation or deployment requirement."]
 }
 ```
+
+`live_beta` is required and becomes the Verification table's "Live beta" row; see
+discord-qa-workflow.md, "Judging live beta". Add `"result"` with what the run showed, or
+leave it out for a recommended run that has not happened yet. Never list live beta under
+`verification`.
 
 Omit empty groups and irrelevant review notes. Do not repeat the unit-suite
 count: the submission gate owns that result. Distinguish focused, integration,

@@ -16,7 +16,6 @@ Exit 3: input was sent but no answer was observed; never resend, follow up with 
 import contextlib, io, json, os, re, runpy, secrets, subprocess, time, traceback
 from pathlib import Path
 
-GUILD = '1033924790513311756'
 EDITOR = '[role=textbox][data-slate-editor]'
 QA = ('qa-a', 'qa-b', 'qa-c')
 CHOICE_TYPES = {3, 4, 10}
@@ -372,10 +371,10 @@ def _start(home, profile, channel, entry, sessions, live, mine, opened, created)
         opened = 'already' not in ready.stdout.lower()
         mine = bsk('session', 'start', '--browser', entry['browser'])['session_id']
         created.append(mine)
-        bsk('navigate', '--session', mine, f'https://discord.com/channels/{GUILD}/{channel}')
+        bsk('navigate', '--session', mine, f'https://discord.com/channels/{os.environ['HELIO_ADMIN_GUILD']}/{channel}')
     else:
         ctx, observation = sync(mine)
-        bsk('navigate', '--session', mine, '--context', ctx, '--observation', observation, f'https://discord.com/channels/{GUILD}/{channel}')
+        bsk('navigate', '--session', mine, '--context', ctx, '--observation', observation, f'https://discord.com/channels/{os.environ['HELIO_ADMIN_GUILD']}/{channel}')
     bsk('wait-for-element', '--session', mine, '--selector', EDITOR, '--timeout', '30s')
     ctx, _ = sync(mine)
     seen = evaluate(mine, ctx, page("""const u=document.querySelector('[aria-label="User area"],section[class*="panels"]');
@@ -393,7 +392,7 @@ return JSON.stringify({path:location.pathname,account:u?u.innerText:''});"""))
 
 def goto(session, ctx, observation, channel, current):
     if current != channel:
-        bsk('navigate', '--session', session, '--context', ctx, '--observation', observation, f'https://discord.com/channels/{GUILD}/{channel}')
+        bsk('navigate', '--session', session, '--context', ctx, '--observation', observation, f'https://discord.com/channels/{os.environ['HELIO_ADMIN_GUILD']}/{channel}')
         bsk('wait-for-element', '--session', session, '--selector', EDITOR, '--timeout', '30s')
         return sync(session)[0]
     return ctx
@@ -413,12 +412,14 @@ def run(home, profile, command, opts, channel, timeout, screenshot):
     if evaluate(session, ctx, page("return editorText();")):
         raise Refused('the message box already holds a draft; clear it or send it before running another command')
     table = m['placement'](m['collect'](token, os.environ['HELIO_TEST_CHANNEL'])[1], m['source_root']())
+    posted_output = io.StringIO()
     try:
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(posted_output):
             m['mention'](token, home, table, os.environ['HELIO_TEST_CHANNEL'], path, channel)
     except m['CommandsError'] as error:
         raise Refused(f'QA_MENTION_FAILED {error}') from None
-    posted = json.loads((state_dir(home) / 'beta-command-mentions.json').read_text())[0]['message']
+    posted_line = json.loads(posted_output.getvalue())
+    posted, warning = posted_line['message_id'], posted_line.get('warning')
     bsk('wait-for-element', '--session', session, '--selector', f'li[id$="-{posted}"] [id^="message-content-"]', '--timeout', '20s')
     last = path.split()[-1]
     finder = f"""const box=document.querySelector('li[id$="-{posted}"] [id^="message-content-"]');
@@ -469,7 +470,7 @@ return editorText();"""))
     save_sessions(home, {**load_sessions(home), profile: entry})
     result = answer(home, session, ctx, baseline, None, timeout)
     remember(home, profile, result.get('message_id'))
-    return finish(home, result, session, ctx, screenshot)
+    return finish(home, {**result, **({'warning': warning} if warning else {})}, session, ctx, screenshot)
 
 
 def interact(home, profile, message, kind, label, option, timeout, screenshot):

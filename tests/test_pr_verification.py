@@ -73,6 +73,32 @@ class VerificationTests(unittest.TestCase):
         with self.task.store.operations() as db:
             self.assertEqual(db.execute("SELECT id FROM pr_verifications").fetchall(), [])
 
+    def test_a_skip_fails_the_suite_only_in_a_test_file_the_change_touched(self) -> None:
+        """Elo Bot skips tests whose shell tools are missing; such a skip blocked every PR though no change caused it."""
+        import subprocess, sys, tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "tests").mkdir()
+            (tree / "tests/__init__.py").write_text("")
+            (tree / "tests/test_tools.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    @unittest.skip('no bash')\n    def test_a(self): pass\n")
+            (tree / "tests/test_change.py").write_text(
+                "import unittest\nclass C(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls): raise unittest.SkipTest('hidden')\n"
+                "    def test_b(self): pass\nclass D(unittest.TestCase):\n    def test_c(self): pass\n")
+            subprocess.run([sys.executable, "-I", "-c", V["PROOF"]["RUNNER"], str(tree), str(tree / "out.json")],
+                           cwd=tree, capture_output=True, check=True)
+            counts = json.loads((tree / "out.json").read_text())
+        suite = {**verified_suite(), "counts": counts}
+        V["check_suite"]({**suite, "touched_tests": ["tests/test_other.py"]})
+        for touched in (["tests/test_change.py"], ["tests/test_tools.py"]):
+            with self.subTest(touched=touched), self.assertRaisesRegex(V["Refused"], "skipped in changed test files"):
+                V["check_suite"]({**suite, "touched_tests": touched})
+        with self.assertRaisesRegex(V["Refused"], "full unit suite must pass"):
+            V["check_suite"](suite)  # evidence without the changed files: every skip counts
+        unnamed = {**suite["counts"], "skipped": []}
+        with self.assertRaisesRegex(V["Refused"], "unnamed skips"):
+            V["check_suite"]({**suite, "counts": unnamed, "touched_tests": []})
+
     def test_edited_receipt_cannot_be_read_as_published_verification(self) -> None:
         receipt = self.receipt()
         self.publish(receipt)

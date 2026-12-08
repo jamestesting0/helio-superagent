@@ -65,7 +65,7 @@ function question(options: string[] | null = ["8 hours", "12 hours"], audience =
     cleared_at INTEGER, pending_by TEXT, pending_at INTEGER)`);
   const id = (sequence++).toString(16).padStart(20, "0");
   db.query(`INSERT INTO questions (id,fingerprint,lane,audience,recipient,question,status,channel_id,message_id,updated,options,components)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, id, "lead", audience, audience === "thread" ? TRUSTED : "1", "How long?",
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, id, "lead", audience, audience === "thread" ? TRUSTED : audience === "conversation" ? "55" : "1", "How long?",
     "awaiting_answer", "100", QUESTION_MESSAGE, now, options && JSON.stringify(options), JSON.stringify([{ type: 1, components: [] }]));
   db.close();
   return id;
@@ -81,6 +81,15 @@ test("thread questions accept only their recipient or the owner", async () => {
   expect(callbacks().at(-1)?.data.content).toBe(`This one's for **[Recipient](<https://discord.com/users/${TRUSTED}?tab=wishlist>)**.`);
 });
 
+
+test("conversation questions turn away strangers but take the requester or trusted staff", async () => {
+  const qid = question(["Run it anyway", "Skip"], "conversation");
+  await handleInteraction(event(`h1:q:${qid}:o0`, STRANGER, { message: { id: QUESTION_MESSAGE } }), deps());
+  expect(callbacks().at(-1)?.data.content).toBe(`This one's for **[Recipient](<https://discord.com/users/55?tab=wishlist>)**.`);
+  expect(questionRow(qid).status).toBe("awaiting_answer");
+  await handleInteraction(event(`h1:q:${qid}:o1`, TRUSTED, { message: { id: QUESTION_MESSAGE } }), deps());
+  expect(questionRow(qid)).toMatchObject({ status: "answered", answer_author: TRUSTED });
+});
 
 test("an answer acknowledged before its public post keeps its text until the post succeeds", async () => {
   const qid = question();

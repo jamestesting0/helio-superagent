@@ -84,16 +84,35 @@ def report(raw: str, structured: bool = False) -> Report:
     if not structured:
         return Report(text(raw, "summary", legacy=True))
     data = json.loads(raw)
-    if not isinstance(data, dict) or set(data) - {"summary", "changes", "verification", "review_notes"}:
-        raise Refused("Report requires summary, optional changes, verification and review_notes")
+    if not isinstance(data, dict) or set(data) - {"summary", "changes", "verification", "live_beta", "review_notes"}:
+        raise Refused("Report requires summary, optional changes, verification, live_beta and review_notes")
     checks = data.get("verification", {})
     if not isinstance(checks, dict):
         raise Refused("verification requires named results")
-    if any(" ".join(name.lower().split()) in ("unit", "unit suite", "unit tests", "full unit suite", "full unit tests") for name in checks):
+    names = {" ".join(name.lower().split()) for name in checks}
+    if names & {"unit", "unit suite", "unit tests", "full unit suite", "full unit tests"}:
         raise Refused("The submission gate owns the unit-suite result; omit it from verification")
+    if names & {"beta", "live beta", "live beta test", "elo beta"}:
+        raise Refused("Give the live beta verdict in live_beta, not in verification")
     return Report(text(data.get("summary"), "summary"), groups(data.get("changes", {}), "changes"),
-                  tuple((cell(text(key, "check")), text(value, "result")) for key, value in checks.items()),
+                  (*((cell(text(key, "check")), text(value, "result")) for key, value in checks.items()),
+                   ("Live beta", live_beta(data.get("live_beta")))),
                   strings(data.get("review_notes", []), "review_notes"))
+
+
+def live_beta(value: object) -> str:
+    """The PR's Live beta row: whether a live run would show anything the offline checks cannot (decided by the
+    worker under discord-qa-workflow.md, "Judging live beta"), and what it showed when one ran."""
+    if (not isinstance(value, dict) or value.get("verdict") not in ("recommended", "not needed")
+            or set(value) - {"verdict", "reason", "result"}):
+        raise Refused('live_beta requires {"verdict": "recommended" or "not needed", "reason": "...", '
+                      'and "result": "..." once a live run happened}')
+    reason = text(value.get("reason"), "live_beta reason")
+    if "result" in value:
+        return f"Run: {text(value['result'], 'live_beta result')}"
+    if value["verdict"] == "not needed":
+        return f"Not needed: {reason}"
+    return f"Recommended, not run yet: {reason}"
 
 
 def issue_draft(raw: str) -> str:

@@ -189,6 +189,11 @@ def snapshot(home: Path, *, runtime_home: Path | None = None, processes: list[di
     attention.extend(health_problems or [])
     if deploy.get("lead_restart_pending") or deploy.get("full_restart_pending"):
         attention.append("Installed changes require a Helio restart")
+    # Helio's own tooling no longer fits Elo Bot's main; only the owner can repair the kit (helio_canary.py).
+    defects = read_json(state / "kit-defects.json", errors, {}).get("open", {})
+    for check, defect in sorted(defects.items()):
+        attention.append(f"Kit defect {check} on main {str(defect.get('main', ''))[:12]}: {defect.get('reason')} "
+                         "(re-run inside Helio: helio beta canary)")
     return {
         "observed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "versions": {key: deploy.get(key) for key in ("version", "lead_version", "deployed_at", "lead_restart_pending", "full_restart_pending")},

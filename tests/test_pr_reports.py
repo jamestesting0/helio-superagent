@@ -19,7 +19,8 @@ class StructuredReportTests(unittest.TestCase):
         self.report = self.task.dir / "report.json"
         self.report.write_text(json.dumps({"summary": "Improve the confirmation window.",
                                          "changes": {"Behavior": ["Use the agreed window."]},
-                                         "verification": {"Live beta": "Not requested."}}))
+                                         "live_beta": {"verdict": "recommended",
+                                                       "reason": "the new button must answer within Discord's 3 s"}}))
 
     def submit(self):
         return self.task.run_cli("pr", "submit", "--issue", "12", "--result-file", str(self.task.dir / "result.json"),
@@ -36,7 +37,7 @@ class StructuredReportTests(unittest.TestCase):
         self.assertIn("### Behavior", body)
         self.assertIn("| Confirmation window | met |", body)
         self.assertEqual(body.count("| Unit suite |"), 1)
-        self.assertIn("Not requested.", body)
+        self.assertIn("| Live beta | Recommended, not run yet: the new button must answer within Discord's 3 s |", body)
         self.assertNotIn("### Issue scope", body)
 
     def test_missing_labels_or_invalid_report_fail_before_any_push_or_pr_write(self):

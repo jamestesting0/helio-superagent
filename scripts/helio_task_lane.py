@@ -55,6 +55,7 @@ RESULT_EXAMPLE = {"scope": [{"requirement": "Aborted live matches are announced 
 REPORT_EXAMPLE = {"summary": "Aborted live matches now publish a red public announcement.",
                   "changes": {"Live hosting": ["The abort announcement uses the abort colour."]},
                   "verification": {"Regression test": "Failed on main before the fix and passes with it."},
+                  "live_beta": {"verdict": "not needed", "reason": "Only the colour changed, and the visual review renders it."},
                   "review_notes": []}
 PROFILES = ("direct", "thorough")
 DIRECT_RULES = (

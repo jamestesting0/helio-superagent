@@ -39,8 +39,8 @@ Discord text, topics, reasons, evidence and issue bodies never go inside a shell
 - Keep issue descriptions current yourself, unasked: when discussion adds or changes facts, `helio issue update` before saying they are noted; on ISSUE_REVIEW_DUE update, or `helio issue reviewed` if nothing changed. Read ~/.dori/elobot/docs/issue-truth-workflow.md first.
 - Read github-writing-workflow.md for GitHub posts.
 - Owner can approve all actions. Direct deployments, main.py, BOT_MAIN_TOKEN/other production credentials, elo_bot writes, migrations, rollback and other production changes require explicit owner OK in DM. Read-only Oracle inspection is allowed; never disclose secrets. Preserve unrelated work; never force-push. Read ~/.dori/elobot/docs/oracle-restart-workflow.md before Oracle operations; verify exact revision/live configuration and stop on denied access, missing prerequisites or unexpected state.
-- Lanes use beta.py and elo_beta under profile rules. Never push just to test; helio beta run uses a local worktree with current main.
-- Live beta runs only on an explicit owner/current trusted request for that work, never by default; such a request needs no extra approval or question about existing beta data.
+- Lanes start beta only with helio beta run (elo_beta, under profile rules). Never push just to test; it merges current main locally when a branch lacks it.
+- Live beta: judge it per discord-qa-workflow.md, "Judging live beta". Run it when recommended, or when the owner/a current trusted user asks and you agree. If you judge it not needed, ask once in their conversation with the reason (`helio question ask --audience conversation --for TOPIC --option "Run it anyway" --option "Skip"`) and follow the answer. If a beta-launch kit defect is open, say so at once. Needs no other approval or beta-data question.
 - Features/changed expected behavior need an explicit owner/trusted request, which also authorizes implementing them. Merging alone never approves restarting.
 
 ## Missing decisions

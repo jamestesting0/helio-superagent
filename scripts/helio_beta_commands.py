@@ -11,7 +11,7 @@ message box, so tests never type `/` or pick between Elo Beta and the production
 Where a command can run is read from Elo Bot's source: a command that compares the current channel (a match
 looked up by its thread, a channel name, ID or parent check) is bound and is refused in the Test thread.
 """
-import ast, difflib, json, os, re, urllib.error, urllib.request
+import ast, difflib, json, os, re, subprocess, urllib.error, urllib.request
 from pathlib import Path
 
 API = 'https://discord.com/api/v10'
@@ -232,16 +232,11 @@ def mentions(commands):
     return dict(sorted(out.items()))
 
 
-# Exceptions reviewed against the code: they apply only while the command's signals are exactly these.
-REVIEWED_ANYWHERE = {
-    'match submit': ("compares getattr(getattr(ctx.channel, 'parent_channel', None), 'id', None) == FINAL_CHANN",),  # refuses inside Final match threads, works everywhere else
-}
-
-
 def source_root():
-    here = Path.cwd()
-    if (here / 'elo_bot').is_dir() and (here / 'main.py').exists():
-        return here
+    """The checkout being tested: the git tree around the current directory when it holds the bot, else the project."""
+    top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    if top and (Path(top) / 'elo_bot').is_dir():
+        return Path(top)
     return Path(os.environ.get('HELIO_PROJECT', Path.home() / 'PythonProjects/elo-bot'))
 
 
@@ -251,7 +246,7 @@ def placement(table, source):
     out = {}
     for path, mention in table.items():
         why = reasons.get(path)
-        where = 'unknown' if why is None else 'anywhere' if not why or tuple(why) == REVIEWED_ANYWHERE.get(path) else 'bound'
+        where = 'unknown' if why is None else 'bound' if why else 'anywhere'
         out[path] = {'mention': mention, 'where': where, **({'why': why[:3]} if where == 'bound' else {})}
     return out
 
@@ -297,9 +292,9 @@ def mention(token, home, table, test_channel, target, channel):
     if entry is None:
         near = difflib.get_close_matches(path, table, n=3)
         raise CommandsError(f'Elo Beta has no /{path} command' + (f"; did you mean {', '.join('/' + n for n in near)}?" if near else ''))
-    if entry['where'] == 'bound' and channel == test_channel:
-        raise CommandsError(f"/{path} only works in the channel it belongs to ({entry['why'][0]}); "
-                            'pass --channel with the match thread (or required channel) ID')
+    # The code reading is a guess (a check may only refuse inside one kind of thread), so it warns instead of refusing.
+    warning = (f"/{path} may only work in the channel it belongs to ({entry['why'][0]}); if Elo Beta refuses it here, "
+               'pass --channel with the match thread (or required channel) ID') if entry['where'] == 'bound' and channel == test_channel else None
     delete_mentions(token, home)
     guild = call(token, 'GET', f'/channels/{channel}').get('guild_id') or '@me'
     message = call(token, 'POST', f'/channels/{channel}/messages', {'content': entry['mention'], 'allowed_mentions': {'parse': []}})
@@ -307,7 +302,8 @@ def mention(token, home, table, test_channel, target, channel):
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps([{'channel': channel, 'message': message['id']}]) + '\n')
     print(json.dumps({'mention': entry['mention'], 'where': entry['where'], 'channel': channel, 'message_id': message['id'],
-                      'link': f"https://discord.com/channels/{guild}/{channel}/{message['id']}"}))
+                      'link': f"https://discord.com/channels/{guild}/{channel}/{message['id']}",
+                      **({'warning': warning} if warning else {})}))
     return 0
 
 

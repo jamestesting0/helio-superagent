@@ -1,16 +1,28 @@
 import hermetic  # noqa: F401  # must precede anything that reads HOME or PATH
-import os,runpy,tempfile,unittest
+import os,runpy,subprocess,tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-M=runpy.run_path(str(__import__('pathlib').Path(__file__).resolve().parent.parent/'scripts'/'helio_beta_run.py'))
+ROOT=Path(__file__).resolve().parent.parent
+M=runpy.run_path(str(ROOT/'scripts'/'helio_beta_run.py'))
+BETA=runpy.run_path(str(ROOT/'scripts'/'helio-beta.py'))
+# What Atlas reports for the real beta login: read-write on elo_beta only.
+BETA_ONLY=[{'resource':{'db':'elo_beta','collection':''},'actions':['find','insert','update','remove','listCollections']}]
+ALSO_PRODUCTION=BETA_ONLY+[{'resource':{'db':'elo_bot','collection':''},'actions':['find']}]
+
+
+def probe_reporting(privileges):
+    """helio-beta.py's own privilege judgement, over what a MongoDB login would report."""
+    return lambda path:BETA['evaluate_privileges']({'authenticatedUsers':[{'user':'beta'}],'authenticatedUserPrivileges':privileges})
+
 
 class BetaRunTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.home=Path(self.tmp.name)
   self.project=self.home/'PythonProjects/elo-bot';self.project.mkdir(parents=True)
-  (self.project/'beta.py').write_text('BETA_SYNC_FROM_MAIN = False\n')
+  # A thin launcher, as Elo Bot has had since its startup moved into elo_bot/app: nothing for Helio to inspect.
+  (self.project/'beta.py').write_text('from elo_bot.app.bootstrap import run\nrun(__file__)\n')
   python=self.project/'.venv/bin/python';python.parent.mkdir(parents=True);python.write_text('#!/bin/sh\n');python.chmod(0o700)
   config=self.home/'.dori/elobot';config.mkdir(parents=True)
   (config/'beta.env').write_text('BOT_BETA_TOKEN=test\nMONGO_DB_URL=mongodb://beta\n')
@@ -20,41 +32,64 @@ class BetaRunTests(unittest.TestCase):
  def prepare(self,**kwargs):
   g=M['prepare'].__globals__
   with patch.dict(g,{'pwd':SimpleNamespace(getpwnam=lambda _:SimpleNamespace(pw_uid=os.getuid()))}):
-   return M['prepare'](self.home,kwargs.get('cwd',self.project),kwargs.get('broker',True),kwargs.get('uid',os.getuid()))
- def test_scoped_environment_removes_unrelated_tokens(self):
+   return M['prepare'](self.home,kwargs.get('cwd',self.project),kwargs.get('broker',True),kwargs.get('uid',os.getuid()),
+                       kwargs.get('entry','beta.py'),kwargs.get('probe',probe_reporting(BETA_ONLY)))
+ def test_a_thin_launcher_starts_with_only_the_beta_identity(self):
   with patch.dict(os.environ,{'BOT_MAIN_TOKEN':'main-secret','DORI_DISCORD_TOKEN':'discord-secret','MONGO_DB_URL':'mongodb://main'}):
    python,script,env=self.prepare()
   self.assertTrue(python.endswith('/.venv/bin/python'));self.assertTrue(script.endswith('/beta.py'))
   self.assertNotIn('BOT_MAIN_TOKEN',env);self.assertNotIn('DORI_DISCORD_TOKEN',env);self.assertEqual(env['MONGO_DB_URL'],'mongodb://beta')
+ def test_the_entry_file_comes_from_the_setting(self):
+  (self.project/'run_beta.py').write_text('')
+  self.assertTrue(self.prepare(entry='run_beta.py')[1].endswith('/run_beta.py'))
+  for entry in ('missing.py','../outside.py'):
+   with self.subTest(entry),self.assertRaisesRegex(M['RunError'],'HELIO_BETA_ENTRY'):self.prepare(entry=entry)
  def test_refuses_wrong_scope_or_disabled_broker(self):
   for kwargs in ({'broker':False},{'uid':os.getuid()+1},{'cwd':self.home}):
    with self.subTest(kwargs=kwargs),self.assertRaises(M['RunError']):self.prepare(**kwargs)
- def test_refuses_main_sync_or_broader_env(self):
-  script=self.project/'beta.py';script.write_text('BETA_SYNC_FROM_MAIN = True\n')
-  with self.assertRaises(M['RunError']):self.prepare()
-  script.write_text('BETA_SYNC_FROM_MAIN = False\n')
-  env=self.home/'.dori/elobot/beta.env';env.write_text('BOT_BETA_TOKEN=test\nBOT_MAIN_TOKEN=secret\nMONGO_DB_URL=mongodb://beta\n')
-  with self.assertRaises(M['RunError']):self.prepare()
-  env.write_text('BOT_BETA_TOKEN=test\nMONGO_DB_URL=mongodb://other\n')
-  with self.assertRaises(M['RunError']):self.prepare()
-
-if __name__=='__main__':unittest.main()
+ def test_a_login_that_reaches_production_or_cannot_be_checked_is_refused(self):
+  with self.assertRaisesRegex(M['RunError'],'not limited to elo_beta'):self.prepare(probe=probe_reporting(ALSO_PRODUCTION))
+  def unreachable(path):raise TimeoutError('no route to the cluster')
+  with self.assertRaisesRegex(M['RunError'],'could not check the beta database login'):self.prepare(probe=unreachable)
+ def test_a_production_token_or_a_different_database_is_refused(self):
+  env=self.home/'.dori/elobot/beta.env'
+  for content in ('BOT_BETA_TOKEN=test\nBOT_MAIN_TOKEN=secret\nMONGO_DB_URL=mongodb://beta\n',
+                  'BOT_BETA_TOKEN=test\nMONGO_DB_URL=mongodb://other\n'):
+   env.write_text(content)
+   with self.subTest(content),self.assertRaises(M['RunError']):self.prepare()
 
 
 class MainCheckTests(unittest.TestCase):
- def git(self,*args):
-  import subprocess
-  return subprocess.run(['git','-C',str(self.repo),'-c','user.name=t','-c','user.email=t@t',*args],check=True,capture_output=True,text=True).stdout.strip()
+ def git(self,*args,cwd=None):
+  return subprocess.run(['git','-C',str(cwd or self.repo),'-c','user.name=t','-c','user.email=t@t',*args],check=True,capture_output=True,text=True).stdout.strip()
  def setUp(self):
-  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.repo=Path(self.tmp.name)
+  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.home=Path(self.tmp.name)
+  self.repo=self.home/'.dori/elobot/state/worktrees/lane';self.repo.mkdir(parents=True)
   self.git('init','-q','-b','main');(self.repo/'a').write_text('1');self.git('add','a');self.git('commit','-qm','base')
   self.git('checkout','-qb','pr');(self.repo/'b').write_text('pr');self.git('add','b');self.git('commit','-qm','pr change')
   self.git('checkout','-q','main');(self.repo/'a').write_text('2');self.git('commit','-qam','guard on main')
-  self.git('checkout','-q','pr')
- def test_a_branch_without_current_main_is_refused_with_the_fix(self):
-  self.assertIn('no origin/main',M['missing_main'](self.repo,fetch=False))
   self.git('update-ref','refs/remotes/origin/main','main')
-  problem=M['missing_main'](self.repo,fetch=False)
-  self.assertIn('does not contain origin/main',problem);self.assertIn('git merge --no-edit origin/main',problem)
+  self.git('checkout','-q','pr')
+ def run_on(self,**kwargs):return M['with_main'](self.home,self.repo,fetch=False,**kwargs)
+ def test_a_branch_behind_main_runs_merged_with_it_locally_without_touching_the_branch(self):
+  pr=self.git('rev-parse','HEAD')
+  checkout=self.run_on()
+  self.assertNotEqual(checkout,self.repo)
+  self.assertEqual(((checkout/'a').read_text(),(checkout/'b').read_text()),('2','pr'))
+  self.assertEqual(self.git('rev-parse','HEAD'),pr)
+  self.assertEqual(self.run_on(),checkout)  # the same branch and main reuse the merge
+ def test_a_branch_that_contains_main_runs_in_place(self):
   self.git('merge','-q','--no-edit','origin/main')
-  self.assertIsNone(M['missing_main'](self.repo,fetch=False))
+  self.assertEqual(self.run_on(),self.repo)
+ def test_a_conflict_with_main_names_the_files_and_leaves_nothing_behind(self):
+  (self.repo/'a').write_text('pr edit');self.git('commit','-qam','conflicting edit')
+  with self.assertRaisesRegex(M['RunError'],'conflicts with current main in a;'):self.run_on()
+  self.assertEqual(list((self.home/'.dori/elobot/state/worktrees/.beta').iterdir()),[])
+ def test_old_merged_checkouts_are_removed(self):
+  old=self.run_on()
+  self.git('checkout','-q','-b','other','main~1');(self.repo/'c').write_text('c');self.git('add','c');self.git('commit','-qm','other')
+  import time
+  self.run_on(clock=lambda:time.time()+M['KEEP_MERGED_S']+60)
+  self.assertFalse(old.exists())
+
+if __name__=='__main__':unittest.main()

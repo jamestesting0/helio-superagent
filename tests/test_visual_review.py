@@ -125,10 +125,12 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(V["Refused"], r"label: ValueError: attachment name"):
             self.review(self.commit())
 
-    def test_only_bot_code_assets_and_screen_fixtures_count_as_touched(self):
+    def test_anything_the_bot_may_load_and_screen_fixtures_count_as_touched(self):
+        """Code moved out of elo_bot/ (a new package, a root module) must still be reviewed."""
         for path, expected in (("elo_bot/x.py", True), ("assets/a.png", True), ("tests/_visual_x.py", True),
-                               ("tests/_fixture.py", True), ("tests/__init__.py", False), ("tests/test_x.py", False),
-                               ("docs/x.md", False)):
+                               ("tests/_fixture.py", True), ("bot/x.py", True), ("beta.py", True),
+                               ("tests/__init__.py", False), ("tests/test_x.py", False), ("docs/x.md", False),
+                               ("README.md", False), (".github/workflows/ci.yml", False)):
             with self.subTest(path=path):
                 self.git("checkout", "-q", "--detach", self.base)
                 self.write(path, path)
@@ -190,7 +192,34 @@ class PostTests(unittest.TestCase):
         self.addCleanup(state.stop)
         screens = (V["Screen"]("a", "A", "/a", self.dir / "a--before.png", self.dir / "a--after.png"),
                    V["Screen"]("b", "B", "/b", None, self.dir / "b--after.png"))
+        for name in ("a--before", "a--after", "b--after"):
+            (self.dir / f"{name}.png").write_bytes(name.encode())
         self.review = V["Review"](screens, "d" * 64, self.dir, {"changed": 1, "new": 1})
+
+    def test_one_section_per_place_shows_an_identical_before_once_and_names_states_apart(self):
+        """PR 77: two states of /player profile shared a title and an identical Before, so the comment repeated both."""
+        where = "/player profile during API maintenance"
+        for name, data in (("cached--before", b"old"), ("unknown--before", b"old"), ("cached--after", b"one"),
+                           ("unknown--after", b"two"), ("help--before", b"h0"), ("help--after", b"h1")):
+            (self.dir / f"{name}.png").write_bytes(data)
+        review = V["Review"]((
+            V["Screen"]("player_profile_cached", "Player profile", where, self.dir / "cached--before.png", self.dir / "cached--after.png"),
+            V["Screen"]("help_page", "Help | page 1", "/help", self.dir / "help--before.png", self.dir / "help--after.png"),
+            V["Screen"]("player_profile_unknown", "Player profile", where, self.dir / "unknown--before.png", self.dir / "unknown--after.png"),
+            V["Screen"]("added", "Added", "/help", None, self.dir / "b--after.png"),
+        ), "d" * 64, self.dir, {"changed": 3, "new": 1})
+        body, images = V["comment"](review)
+        self.assertEqual(body.count(f"### {where}"), 1)
+        self.assertIn("| Player profile cached | ![Player profile cached, before](./cached--before.png) |", body)
+        self.assertIn("| Player profile unknown | Same as above | ![Player profile unknown, after](./unknown--after.png) |", body)
+        self.assertIn("| Added | New |", body)
+        self.assertIn("| Help \\| page 1 |", body)
+        self.assertNotIn("unknown--before", body)
+        self.assertEqual([path.name for path in images], ["cached--before.png", "cached--after.png", "unknown--after.png",
+                                                          "help--before.png", "help--after.png", "b--after.png"])
+        gh = FakeGitHub([])
+        self.post(gh, review)
+        self.assertEqual(gh.comments[-1]["body"].count("](https://github.com/user-attachments/assets/"), 6)
 
     def post(self, gh: FakeGitHub, review=None, authorize=lambda: None):
         V["hold"](BRANCH, HEAD)  # as submit does before publishing the PR

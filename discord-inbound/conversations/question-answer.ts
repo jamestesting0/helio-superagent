@@ -26,6 +26,7 @@ export function recordAnswer(stateDir: string, owner: string, inbound: Answer, b
    if (row.updated + QUESTION_TTL_MS <= Date.now()) return;
    // Staff questions accept the owner or anyone trusted when they answer (role is decided from the current trusted list).
    const allowed = inbound.author_id===owner || (row.audience==="staff" ? inbound.role==="TRUSTED_REQUEST" :
+     row.audience==="conversation" ? inbound.author_id===row.recipient || inbound.role==="TRUSTED_REQUEST" :
      row.audience==="thread" && inbound.author_id===row.recipient);
    if (!allowed) return;
    db.query("UPDATE questions SET status='answered',answer_id=?,answer_author=?,answer_role=?,answer_scope=?,answer_text=?,answer_source='reply',updated=? WHERE id=? AND status='awaiting_answer'")

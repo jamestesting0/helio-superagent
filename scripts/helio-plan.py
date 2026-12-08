@@ -116,8 +116,8 @@ def validate(data: object, revision: int, *, editorial: bool = True) -> list[tup
     if data.get("size") not in SIZES:
         errors.append(("size", "must be Small, Medium or Large"))
     beta = data.get("live_beta")
-    if not isinstance(beta, str) or not (beta == "Not planned" or beta.startswith("Requested by ")):
-        errors.append(("live_beta", 'must be "Not planned" or "Requested by <name>: <what>"'))
+    if not isinstance(beta, str) or not (beta == "Not planned" or beta.startswith(("Requested by ", "Recommended: "))):
+        errors.append(("live_beta", 'must be "Not planned", "Recommended: <why>" or "Requested by <name>: <what>"'))
     else:
         text("live_beta", beta, 120)
     text("in_short", data.get("in_short"), 40, words=True)
@@ -256,7 +256,11 @@ def announcement(issue: int, data: dict, url: str) -> str:
         prefix = f"{head}: "
         changes, decisions = len(data["scope"]["changes"]), len(data["decisions"])
         helio = sum(helio_decided(d) for d in data["decisions"])
-        beta = "not planned" if data["live_beta"] == "Not planned" else "requested (details in plan)"
+        beta = "not planned"
+        if data["live_beta"].startswith("Recommended: "):
+            beta = "recommended (details in plan)"
+        elif data["live_beta"] != "Not planned":
+            beta = "requested (details in plan)"
         facts = [f"{changes} change{'s' * (changes != 1)}",
                  f"{decisions} decision{'s' * (decisions != 1)}" + (f" ({helio} ⚑ Helio's call)" if helio else ""),
                  f"Live beta: {beta}", f"[Read plan](<{url}>)"]

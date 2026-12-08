@@ -174,6 +174,8 @@ def main():
     inspect=sub.add_parser("inspect"); inspect.add_argument("collection"); inspect.add_argument("id_json",help="exact ID encoded as JSON")
     apply_parser=sub.add_parser("apply"); apply_parser.add_argument("file",nargs="?",type=Path)
     run_parser=sub.add_parser("run"); run_parser.add_argument("--check",action="store_true")
+    canary=sub.add_parser("canary",help="check that beta launch and autofix protections still fit current main")
+    canary.add_argument("--record",action="store_true",help="also open or close kit-defect records")
     commands=sub.add_parser("commands"); commands.add_argument("action",choices=("list","mention","delete","paste")); commands.add_argument("target",nargs="?",help="mention: the command, e.g. \"match base submit\"; paste: the text"); commands.add_argument("--channel",help="mention: channel or thread ID (default: the Test thread)")
     import runpy
     qa_module=runpy.run_path(str(Path(__file__).with_name("helio_beta_qa.py"))); qa_module["add_parser"](sub)
@@ -217,6 +219,9 @@ def main():
         mentions=runpy.run_path(str(Path(__file__).with_name("helio_beta_commands.py")))
         try: return mentions["main"](args.action,args.target,args.channel)
         except (mentions["CommandsError"],OSError) as error: raise Blocked(str(error)) from None
+    if args.command == "canary":
+        try: return runpy.run_path(str(Path(__file__).with_name("helio_canary.py")))["report"](args.record)
+        except (RuntimeError,subprocess.SubprocessError) as error: raise Blocked(str(error)) from None
     if args.command == "run":
         import runpy
         runner=runpy.run_path(str(Path(__file__).with_name("helio_beta_run.py")))
