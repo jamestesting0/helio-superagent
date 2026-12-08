@@ -398,9 +398,22 @@ def full_suite(project: Path, head: str) -> Suite:
         finally:
             command(["git", "worktree", "remove", "--force", str(tree)], project)
     base = command(["git", "merge-base", "origin/main", head], project).strip()
+    touched = PROOF["changed_tests"](project, base, head)
+    skipped = counts.get("skipped", [])
+    elsewhere = [test for test in skipped if test not in PROOF["touched_skips"](len(skipped), skipped, touched)]
+    if elsewhere:
+        with tempfile.TemporaryDirectory(prefix="helio-skips-") as temporary:
+            tree = Path(temporary) / "main"
+            command(["git", "worktree", "add", "--detach", str(tree), base], project)
+            try:
+                newly = PROOF["new_skips"](python, tree, elsewhere, Path(temporary) / "skips.json")
+            finally:
+                command(["git", "worktree", "remove", "--force", str(tree)], project)
+        if newly:
+            raise Refused(f"tests that run on main are skipped on this branch: {newly[:5]}")
     # touched_tests: the test files the change touched; check_suite fails a skip only in one of them.
     suite: Suite = {"counts": counts, "inputs": inputs, "started_at": started, "finished_at": time.time(),
-                    "regressions": [], "touched_tests": PROOF["changed_tests"](project, base, head)}
+                    "regressions": [], "touched_tests": touched}
     check_suite(suite)
     if snapshot(project, head, runner, python) != inputs:
         raise Refused("test interpreter or dependencies changed during verification")

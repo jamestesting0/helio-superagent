@@ -63,6 +63,29 @@ def _run(argv: list[str], cwd: Path) -> str:
     return result.stdout.strip()
 
 
+def _test_name(test: str) -> str:
+    """`mod.Class.test` from any skipped-test id, with or without the `tests.` package prefix."""
+    name = re.sub(r"^\w+ \((.*)\)$", r"\1", test).split(" ")[0]
+    return name.removeprefix("tests.")
+
+
+def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> list[str]:
+    """Of these tests skipped on the branch, the ones that do not skip on main in the same interpreter. A skip in an
+    unchanged file can still come from the change (it disabled what the test needs); one main shares is the
+    environment's."""
+    modules = set()
+    for test in ids:
+        parts = _test_name(test).split(".")
+        found = next((f"tests/{'/'.join(parts[:end])}.py" for end in range(len(parts), 0, -1)
+                      if (base_tree / f"tests/{'/'.join(parts[:end])}.py").is_file()), None)
+        if found is None:
+            return list(ids)  # not on main at all: nothing shows the skip is the environment's
+        modules.add(found)
+    _run([str(python), "-I", "-c", RUNNER, str(base_tree), str(output), *sorted(modules)], base_tree)
+    on_main = {_test_name(test) for test in json.loads(output.read_text())["skipped"]}
+    return [test for test in ids if _test_name(test) not in on_main]
+
+
 def changed_tests(tree: Path, base: str, head: str) -> list[str]:
     paths = _run(["git", "diff", "--name-only", "--diff-filter=AM", "-z", base, head], tree).split("\0")
     return [path for path in paths if path.startswith("tests/") and path.endswith(".py")]
@@ -98,6 +121,10 @@ def proof(project: Path, head: str, tests: list[str], *, full: bool = True,
                 raise Failed(f"main must have assertion failures only: {before}")
             if not after.passed() or (whole is not None and not whole.passed(tests)):
                 raise Failed(f"branch tests must pass: changed={after}; full={whole}")
+            elsewhere = [test for test in (whole.skipped if whole else ()) if test not in touched_skips(len(whole.skipped), whole.skipped, tests)]
+            newly = new_skips(python, trees[0], elsewhere, root / "skips.json") if elsewhere else []
+            if newly:
+                raise Failed(f"tests that run on main are skipped on the branch: {newly[:5]}")
             return before, after, whole
         finally:
             for tree in reversed(trees):

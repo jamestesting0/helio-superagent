@@ -371,10 +371,10 @@ def _start(home, profile, channel, entry, sessions, live, mine, opened, created)
         opened = 'already' not in ready.stdout.lower()
         mine = bsk('session', 'start', '--browser', entry['browser'])['session_id']
         created.append(mine)
-        bsk('navigate', '--session', mine, f'https://discord.com/channels/{os.environ['HELIO_ADMIN_GUILD']}/{channel}')
+        bsk('navigate', '--session', mine, discord_url(channel))
     else:
         ctx, observation = sync(mine)
-        bsk('navigate', '--session', mine, '--context', ctx, '--observation', observation, f'https://discord.com/channels/{os.environ['HELIO_ADMIN_GUILD']}/{channel}')
+        bsk('navigate', '--session', mine, '--context', ctx, '--observation', observation, discord_url(channel))
     bsk('wait-for-element', '--session', mine, '--selector', EDITOR, '--timeout', '30s')
     ctx, _ = sync(mine)
     seen = evaluate(mine, ctx, page("""const u=document.querySelector('[aria-label="User area"],section[class*="panels"]');
@@ -392,10 +392,14 @@ return JSON.stringify({path:location.pathname,account:u?u.innerText:''});"""))
 
 def goto(session, ctx, observation, channel, current):
     if current != channel:
-        bsk('navigate', '--session', session, '--context', ctx, '--observation', observation, f'https://discord.com/channels/{os.environ['HELIO_ADMIN_GUILD']}/{channel}')
+        bsk('navigate', '--session', session, '--context', ctx, '--observation', observation, discord_url(channel))
         bsk('wait-for-element', '--session', session, '--selector', EDITOR, '--timeout', '30s')
         return sync(session)[0]
     return ctx
+
+
+def discord_url(channel):
+    return f"https://discord.com/channels/{os.environ['HELIO_ADMIN_GUILD']}/{channel}"
 
 
 def run(home, profile, command, opts, channel, timeout, screenshot):

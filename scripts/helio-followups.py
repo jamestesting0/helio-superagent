@@ -328,6 +328,17 @@ def daily_upkeep(housekeeping: dict) -> None:
               f'age_hours={lane["age_hours"]} unpushed={str(lane["has_unpushed"]).lower()} read="dori show {lane["key"]}" audience=owner'[:1000], flush=True)
 
 
+def canary_cycle(last_warning: str, load=lambda: runpy.run_path(str(Path(__file__).with_name("helio_canary.py")))
+                 ) -> tuple[list[str], str]:
+    """This cycle's kit-canary lines and the failure now standing. The canary is advisory: a bug or missing module in
+    it must not stop the follow-ups watcher, and since it retries every cycle each distinct failure is said once."""
+    try:
+        return [line[:1000] for line in load()["due"](Path.home(), Path(PROJECT), STATE)], ""
+    except Exception as error:
+        warning = f"FOLLOWUP_WARN kit canary unavailable: {type(error).__name__}: {error}"[:500]
+        return ([warning] if warning != last_warning else []), warning
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -422,7 +433,7 @@ def main() -> int:
         housekeeping = runpy.run_path(str(Path(__file__).with_name("helio_housekeeping.py")))
         credential = runpy.run_path(str(Path(__file__).with_name("helio_health.py")))
         doctor = runpy.run_path(str(Path(__file__).with_name("helio_doctor.py")))
-        canary = runpy.run_path(str(Path(__file__).with_name("helio_canary.py")))
+        canary_warning = ""
         while True:
             try:
                 digest = decisions["check"](STATE, REPO)
@@ -451,11 +462,9 @@ def main() -> int:
                     print(incident[:1000], flush=True)
             except OSError as error:
                 print(f"FOLLOWUP_WARN GitHub credential check unavailable: {type(error).__name__}", flush=True)
-            try:
-                for line in canary["due"](Path.home(), Path(PROJECT), STATE):
-                    print(line[:1000], flush=True)
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-                print(f"FOLLOWUP_WARN kit canary unavailable: {type(error).__name__}: {error}"[:500], flush=True)
+            lines, canary_warning = canary_cycle(canary_warning)
+            for line in lines:
+                print(line, flush=True)
             if housekeeping["due"](STATE, time.time()):
                 daily_upkeep(housekeeping)
             else:

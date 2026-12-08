@@ -9,6 +9,7 @@ M=runpy.run_path(str(ROOT/'scripts'/'helio_beta_run.py'))
 BETA=runpy.run_path(str(ROOT/'scripts'/'helio-beta.py'))
 # What Atlas reports for the real beta login: read-write on elo_beta only.
 BETA_ONLY=[{'resource':{'db':'elo_beta','collection':''},'actions':['find','insert','update','remove','listCollections']}]
+ELO_BETA,ELO_BOT='1245032861245898783','1212767017917218876'
 ALSO_PRODUCTION=BETA_ONLY+[{'resource':{'db':'elo_bot','collection':''},'actions':['find']}]
 
 
@@ -28,12 +29,14 @@ class BetaRunTests(unittest.TestCase):
   (config/'beta.env').write_text('BOT_BETA_TOKEN=test\nMONGO_DB_URL=mongodb://beta\n')
   (config/'beta-mongo.env').write_text('MONGO_DB_URL=mongodb://beta\n')
   for name in ('beta.env','beta-mongo.env'):(config/name).chmod(0o600)
+  setting=patch.dict(os.environ,{'HELIO_BETA_BOT_ID':ELO_BETA});setting.start();self.addCleanup(setting.stop)
  def tearDown(self):self.tmp.cleanup()
  def prepare(self,**kwargs):
   g=M['prepare'].__globals__
   with patch.dict(g,{'pwd':SimpleNamespace(getpwnam=lambda _:SimpleNamespace(pw_uid=os.getuid()))}):
    return M['prepare'](self.home,kwargs.get('cwd',self.project),kwargs.get('broker',True),kwargs.get('uid',os.getuid()),
-                       kwargs.get('entry','beta.py'),kwargs.get('probe',probe_reporting(BETA_ONLY)))
+                       kwargs.get('entry','beta.py'),kwargs.get('probe',probe_reporting(BETA_ONLY)),
+                       kwargs.get('identify',lambda token:ELO_BETA))
  def test_a_thin_launcher_starts_with_only_the_beta_identity(self):
   with patch.dict(os.environ,{'BOT_MAIN_TOKEN':'main-secret','DORI_DISCORD_TOKEN':'discord-secret','MONGO_DB_URL':'mongodb://main'}):
    python,script,env=self.prepare()
@@ -57,6 +60,13 @@ class BetaRunTests(unittest.TestCase):
                   'BOT_BETA_TOKEN=test\nMONGO_DB_URL=mongodb://other\n'):
    env.write_text(content)
    with self.subTest(content),self.assertRaises(M['RunError']):self.prepare()
+
+ def test_a_production_token_stored_as_the_beta_token_is_refused(self):
+  """2026-12-08 review: only the variable name was checked, so the live bot's token would have run beta's code."""
+  with self.assertRaisesRegex(M['RunError'],f'belongs to bot {ELO_BOT}, not Elo Beta'):self.prepare(identify=lambda token:ELO_BOT)
+  def offline(token):raise OSError('no route')
+  with self.assertRaisesRegex(M['RunError'],'could not confirm the beta bot token'):self.prepare(identify=offline)
+  with patch.dict(os.environ,{'HELIO_BETA_BOT_ID':''}),self.assertRaisesRegex(M['RunError'],'HELIO_BETA_BOT_ID=unset'):self.prepare()
 
 
 class MainCheckTests(unittest.TestCase):
@@ -84,12 +94,21 @@ class MainCheckTests(unittest.TestCase):
  def test_a_conflict_with_main_names_the_files_and_leaves_nothing_behind(self):
   (self.repo/'a').write_text('pr edit');self.git('commit','-qam','conflicting edit')
   with self.assertRaisesRegex(M['RunError'],'conflicts with current main in a;'):self.run_on()
-  self.assertEqual(list((self.home/'.dori/elobot/state/worktrees/.beta').iterdir()),[])
- def test_old_merged_checkouts_are_removed(self):
+  self.assertEqual([path for path in (self.home/'.dori/elobot/state/worktrees/.beta').iterdir() if path.is_dir()],[])
+ def test_old_merged_checkouts_are_removed_unless_a_beta_still_runs_there(self):
   old=self.run_on()
   self.git('checkout','-q','-b','other','main~1');(self.repo/'c').write_text('c');self.git('add','c');self.git('commit','-qm','other')
   import time
-  self.run_on(clock=lambda:time.time()+M['KEEP_MERGED_S']+60)
+  later=lambda:time.time()+M['KEEP_MERGED_S']+60
+  self.run_on(clock=later,busy=lambda path:path==old)
+  self.assertTrue(old.exists())
+  self.run_on(clock=later)
   self.assertFalse(old.exists())
+ def test_a_branch_main_already_contains_reuses_its_checkout_on_the_next_launch(self):
+  """2026-12-08 review: a fast-forward merge had no second parent, so the retry deleted the checkout and failed."""
+  self.git('checkout','-q','-b','behind','main~1')
+  first=self.run_on()
+  self.assertEqual((first/'a').read_text(),'2')
+  self.assertEqual(self.run_on(),first)
 
 if __name__=='__main__':unittest.main()

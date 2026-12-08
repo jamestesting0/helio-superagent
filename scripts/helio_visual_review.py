@@ -34,6 +34,9 @@ NOT_DEPLOYED: Final = runpy.run_path(str(HERE / "helio_approval.py"))["NOT_DEPLO
 # The screen fixtures and their helpers are tests, but they decide what a screen shows.
 SCREEN_FIXTURE: Final = re.compile(r"tests/_(?!_)[^/]*\.py")
 MARKER: Final = "<!-- helio-visuals:"
+# Part of the comment's identity: a comment posted by an older layout or renderer for the same screens is replaced.
+# Raise it whenever comment() or discord-inbound/visuals changes what is posted.
+LAYOUT: Final = 2
 SHOWN: Final = 20  # screens with images per comment; gh attaches at most 50 files per command
 ATTACHMENT: Final = "](https://github.com/user-attachments/assets/"
 LOCAL_IMAGE: Final = re.compile(r"!\[[^\]]*\]\(\./")
@@ -202,7 +205,7 @@ def review(project: Path, base: str, head: str, python: Path, out: Path,
     screens = tuple(Screen(key, screen["title"], screen["where"],
                            out / f"{key}--before.png" if had_before else None, out / f"{key}--after.png")
                     for key, screen, had_before in shown)
-    identity = [(key, before.get(key, {}).get("digest"), after[key]["digest"]) for key, _, _ in shown]
+    identity = [LAYOUT, *((key, before.get(key, {}).get("digest"), after[key]["digest"]) for key, _, _ in shown)]
     changed = sum(screen.before is not None for screen in screens)
     return Review(screens, hashlib.sha256(json.dumps(identity).encode()).hexdigest() if screens else "", out,
                   {"changed": changed, "new": len(screens) - changed})

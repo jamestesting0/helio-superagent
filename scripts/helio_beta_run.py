@@ -3,7 +3,7 @@
 
 The boundary is what beta is given, not what its code says: the beta bot token without the production one, and a
 database login that MongoDB reports can reach elo_beta only. Elo Bot's source and layout are never inspected."""
-import os,pwd,runpy,shutil,stat,subprocess,time
+import fcntl,json,os,pwd,runpy,shutil,stat,subprocess,time,urllib.request
 from pathlib import Path
 from dotenv import dotenv_values
 
@@ -19,8 +19,13 @@ def in_scope(home: Path, cwd: Path) -> Path:
         raise RunError('start beta only from the isolated checkout or a Helio worktree')
     return cwd
 
-def environment(home: Path, uid: int, probe):
-    """The interpreter and beta-only environment, once the beta files and the database login check out."""
+def discord_bot_id(token: str) -> str:
+    request=urllib.request.Request('https://discord.com/api/v10/users/@me',
+                                   headers={'Authorization':'Bot '+token,'User-Agent':'DiscordBot (https://discord.com, 1.0)'})
+    with urllib.request.urlopen(request,timeout=15) as response:return str(json.load(response).get('id',''))
+
+def environment(home: Path, uid: int, probe, identify=discord_bot_id):
+    """The interpreter and beta-only environment, once the beta files, the bot token and the database login check out."""
     beta=home/'.dori/elobot/beta.env';mongo=home/'.dori/elobot/beta-mongo.env'
     for path in (beta,mongo):
         info=path.lstat()
@@ -28,6 +33,12 @@ def environment(home: Path, uid: int, probe):
     settings=dotenv_values(beta);restricted=dotenv_values(mongo).get('MONGO_DB_URL')
     if not restricted or settings.get('MONGO_DB_URL')!=restricted or not settings.get('BOT_BETA_TOKEN') or settings.get('BOT_MAIN_TOKEN'):
         raise RunError('beta environment does not match the restricted credential or beta identity')
+    # A production token pasted as the beta one would put beta's code on the live bot: ask Discord whose token it is.
+    expected=os.environ.get('HELIO_BETA_BOT_ID','')
+    try:actual=identify(settings['BOT_BETA_TOKEN'])
+    except Exception as error:raise RunError(f'could not confirm the beta bot token with Discord ({type(error).__name__})') from None
+    if not expected or actual!=expected:
+        raise RunError(f"BOT_BETA_TOKEN belongs to bot {actual or 'unknown'}, not Elo Beta (HELIO_BETA_BOT_ID={expected or 'unset'})")
     # The login decides what beta can touch: whatever the code does, it cannot reach production data.
     try:safe,detail=probe(str(mongo))
     except Exception as error:raise RunError(f'could not check the beta database login ({type(error).__name__}: {error})'[:300]) from None
@@ -41,7 +52,7 @@ def environment(home: Path, uid: int, probe):
     env['PYTHONUNBUFFERED']='1'
     return str(python),env
 
-def prepare(home: Path, cwd: Path, broker_ok: bool, uid: int, entry: str, probe):
+def prepare(home: Path, cwd: Path, broker_ok: bool, uid: int, entry: str, probe, identify=discord_bot_id):
     try:agent=pwd.getpwnam('helio-agent')
     except KeyError:raise RunError('isolated account unavailable') from None
     if uid!=agent.pw_uid or not broker_ok:raise RunError('beta launch requires the isolated runtime and protected service')
@@ -49,7 +60,7 @@ def prepare(home: Path, cwd: Path, broker_ok: bool, uid: int, entry: str, probe)
     script=(cwd/entry).resolve()
     if not script.is_relative_to(cwd) or not script.is_file():
         raise RunError(f'the beta entry file {entry} (HELIO_BETA_ENTRY in helio.env) is missing in this checkout')
-    python,env=environment(home,uid,probe)
+    python,env=environment(home,uid,probe,identify)
     return python,str(script),env
 
 def git(cwd: Path, *args, check=True):
@@ -57,7 +68,21 @@ def git(cwd: Path, *args, check=True):
     if check and result.returncode:raise RunError(f"git {args[0]} failed: {(result.stderr or result.stdout).strip()[-300:]}")
     return result
 
-def with_main(home: Path, cwd: Path, fetch=True, clock=time.time) -> Path:
+def in_use(path: Path) -> bool:
+    """Whether a process (a beta still running) works inside this checkout."""
+    for process in Path('/proc').iterdir():
+        if not process.name.isdigit():continue
+        try:
+            if Path(os.readlink(process/'cwd')).is_relative_to(path):return True
+        except OSError:continue
+    return False
+
+def remove_worktree(cwd: Path, path: Path):
+    git(cwd,'worktree','remove','--force',str(path),check=False)
+    shutil.rmtree(path,ignore_errors=True)
+    git(cwd,'worktree','prune',check=False)
+
+def with_main(home: Path, cwd: Path, fetch=True, clock=time.time, busy=in_use) -> Path:
     """The checkout beta runs: this one when it already contains origin/main, otherwise a local merge of it with
     main (never pushed). Main carries the guards that keep beta off production, such as the inactive-thread cleanup
     only the main bot runs, so a branch behind main is not run as it is."""
@@ -67,24 +92,26 @@ def with_main(home: Path, cwd: Path, fetch=True, clock=time.time) -> Path:
     if git(cwd,'merge-base','--is-ancestor','origin/main','HEAD',check=False).returncode==0:return cwd
     head=git(cwd,'rev-parse','HEAD').stdout.strip();main=git(cwd,'rev-parse','origin/main').stdout.strip()
     root=home/'.dori/elobot/state/worktrees/.beta';root.mkdir(parents=True,exist_ok=True)
-    for old in root.iterdir():
-        if old.is_dir() and clock()-old.stat().st_mtime>KEEP_MERGED_S:
-            git(cwd,'worktree','remove','--force',str(old),check=False)
-            shutil.rmtree(old,ignore_errors=True)
-    git(cwd,'worktree','prune',check=False)
-    target=root/f'{head[:12]}-{main[:12]}'
-    if target.is_dir() and git(target,'rev-parse','HEAD^2',check=False).stdout.strip()==main:
-        os.utime(target)
+    # Two launches at once would add and merge the same checkout concurrently.
+    with (root/'.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        for old in root.iterdir():
+            if old.is_dir() and clock()-old.stat().st_mtime>KEEP_MERGED_S and not busy(old):remove_worktree(cwd,old)
+        target=root/f'{head[:12]}-{main[:12]}'
+        # --no-ff below makes every checkout a merge whose second parent is main, even for a branch main contains.
+        if target.is_dir() and git(target,'rev-parse','HEAD^2',check=False).stdout.strip()==main:
+            os.utime(target)
+            return target
+        remove_worktree(cwd,target)
+        git(cwd,'worktree','add','-q','--detach',str(target),head)
+        merged=git(target,'-c','user.name=Helio','-c','user.email=helio@localhost','merge','-q','--no-ff','--no-edit',
+                   'origin/main',check=False)
+        if merged.returncode:
+            conflicts=git(target,'diff','--name-only','--diff-filter=U',check=False).stdout.split()
+            remove_worktree(cwd,target)
+            raise RunError('this branch conflicts with current main'+(f" in {', '.join(conflicts[:8])}" if conflicts else '')
+                           +'; merge origin/main into the branch, resolve it, then run beta again')
         return target
-    shutil.rmtree(target,ignore_errors=True)
-    git(cwd,'worktree','add','-q','--detach',str(target),head)
-    merged=git(target,'-c','user.name=Helio','-c','user.email=helio@localhost','merge','-q','--no-edit','origin/main',check=False)
-    if merged.returncode:
-        conflicts=git(target,'diff','--name-only','--diff-filter=U',check=False).stdout.split()
-        git(cwd,'worktree','remove','--force',str(target),check=False)
-        raise RunError('this branch conflicts with current main'+(f" in {', '.join(conflicts[:8])}" if conflicts else '')
-                       +'; merge origin/main into the branch, resolve it, then run beta again')
-    return target
 
 def sync_environment(home: Path):
     """Beta uses the shared interpreter: bring it to main's reviewed requirements first, as submit does. A beta

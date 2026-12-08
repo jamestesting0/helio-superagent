@@ -99,6 +99,28 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(V["Refused"], "unnamed skips"):
             V["check_suite"]({**suite, "counts": unnamed, "touched_tests": []})
 
+    def test_a_test_the_change_newly_skips_in_an_unchanged_file_is_caught_against_main(self) -> None:
+        """2026-12-08 review: disabling a capability in app code turned an unchanged test into a skip that passed."""
+        import subprocess, sys, tempfile
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            trees = {}
+            for name, enabled in (("main", True), ("branch", False)):
+                tree = trees[name] = Path(directory) / name
+                (tree / "tests").mkdir(parents=True)
+                (tree / "tests/__init__.py").write_text("")
+                (tree / "app.py").write_text(f"ENABLED = {enabled}\n")
+                (tree / "tests/test_cap.py").write_text(
+                    "import unittest, app\nclass Cap(unittest.TestCase):\n"
+                    "    @unittest.skipUnless(app.ENABLED, 'capability off')\n    def test_cap(self): pass\n"
+                    "    @unittest.skip('no bash here')\n    def test_tool(self): pass\n")
+            subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(trees["branch"]), str(Path(directory) / "head.json")],
+                           cwd=trees["branch"], capture_output=True, check=True)
+            skipped = json.loads((Path(directory) / "head.json").read_text())["skipped"]
+            self.assertEqual(len(skipped), 2)
+            newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
+        self.assertEqual(newly, ["test_cap.Cap.test_cap"])
+
     def test_edited_receipt_cannot_be_read_as_published_verification(self) -> None:
         receipt = self.receipt()
         self.publish(receipt)

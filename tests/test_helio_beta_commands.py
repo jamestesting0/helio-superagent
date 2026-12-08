@@ -100,6 +100,8 @@ class ClassifyTests(unittest.TestCase):
         (extensions / 'matches.py').write_text(COG)
         (extensions / 'base/groups.py').write_text(GROUPS)
         (extensions / 'base/mixins.py').write_text(MIXINS)
+        # Newer syntax than the running python3 understands (here simply invalid) must not stop the scan.
+        (extensions / 'newer.py').write_text('type Json = dict[str, "Json"] |\n')
         self.result = m['classify'](Path(self.dir.name))
 
     def tearDown(self):

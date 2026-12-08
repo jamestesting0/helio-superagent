@@ -3,6 +3,7 @@ import json
 import os
 import runpy
 import subprocess
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 M = runpy.run_path(str(ROOT / "scripts/helio_canary.py"))
 BETA_ONLY = lambda path: (True, "Effective data privileges appear limited to elo_beta.")
+ELO_BETA = "1245032861245898783"
 DENY = ["elo_bot/db/**", "elo_bot/features/tokens/**", "main.py", "**/migrations/**", "*.env*"]
 
 
@@ -23,6 +25,9 @@ class Repository(unittest.TestCase):
         self.origin, self.project = self.home / "origin", self.home / "PythonProjects/elo-bot"
         self.state = self.home / ".dori/elobot/state"
         self.state.mkdir(parents=True)
+        setting = patch.dict(os.environ, {"HELIO_BETA_BOT_ID": ELO_BETA})
+        setting.start()
+        self.addCleanup(setting.stop)
         self.git(self.home, "init", "-q", "-b", "main", str(self.origin))
         for name in ("beta.py", "main.py", "elo_bot/db/models.py", "elo_bot/features/tokens/bets.py"):
             path = self.origin / name
@@ -49,7 +54,7 @@ class Repository(unittest.TestCase):
         self.git(self.origin, "commit", "-qm", message)
 
     def checks(self, probe=BETA_ONLY):
-        return M["run_checks"](self.home, self.project, "beta.py", DENY, probe)[1]
+        return M["run_checks"](self.home, self.project, "beta.py", DENY, probe, lambda token: ELO_BETA)[1]
 
 
 class CheckTests(Repository):
@@ -73,13 +78,14 @@ class CheckTests(Repository):
 
 
 class RecordTests(Repository):
-    def test_a_defect_is_announced_once_updated_when_it_changes_and_closed_when_fixed(self):
+    def test_a_defect_is_announced_once_kept_current_quietly_and_closed_when_fixed(self):
+        """A database timeout words itself differently every cycle; each rewording must not message the owner."""
         failing = {"beta-launch": "entry missing", "autofix-paths": None}
         self.assertEqual(len(M["record"](self.state, "a" * 40, failing, 1)), 1)
         self.assertEqual(M["record"](self.state, "b" * 40, failing, 2), [])
-        changed = M["record"](self.state, "c" * 40, {**failing, "beta-launch": "login reaches production"}, 3)
-        self.assertEqual(len(changed), 1)
-        self.assertIn("login reaches production", changed[0])
+        self.assertEqual(M["record"](self.state, "c" * 40, {**failing, "beta-launch": "timed out after 30 s"}, 3), [])
+        self.assertEqual(json.loads((self.state / "kit-defects.json").read_text())["open"]["beta-launch"]["reason"],
+                         "timed out after 30 s")
         closed = M["record"](self.state, "d" * 40, {"beta-launch": None, "autofix-paths": None}, 4)
         self.assertEqual(closed, ["FOLLOWUP_KIT_DEFECT_RESOLVED check=beta-launch main=dddddddddddd"])
         self.assertEqual(json.loads((self.state / "kit-defects.json").read_text())["open"], {})
@@ -88,7 +94,7 @@ class RecordTests(Repository):
         runs = []
         scope = M["due"].__globals__
         original = scope["run_checks"]
-        scope["run_checks"] = lambda *args: runs.append(1) or original(*args[:4], BETA_ONLY)
+        scope["run_checks"] = lambda *args: runs.append(1) or original(*args[:4], BETA_ONLY, lambda token: ELO_BETA)
         self.addCleanup(scope.__setitem__, "run_checks", original)
         os.environ.update({"HELIO_BETA_ENTRY": "beta.py", "HELIO_AUTOFIX_DENY": ",".join(DENY)})
         self.addCleanup(lambda: [os.environ.pop(key, None) for key in ("HELIO_BETA_ENTRY", "HELIO_AUTOFIX_DENY")])
@@ -100,6 +106,11 @@ class RecordTests(Repository):
         lines = M["due"](self.home, self.project, self.state)
         self.assertEqual(len(runs), 2)
         self.assertTrue(lines[0].startswith("FOLLOWUP_KIT_DEFECT check=beta-launch"))
+        # An open defect is checked again every cycle, so fixing it closes the record without waiting for main.
+        scope["run_checks"] = lambda *args: runs.append(1) or ("e" * 40, {"beta-launch": None, "autofix-paths": None})
+        self.assertEqual(M["due"](self.home, self.project, self.state),
+                         ["FOLLOWUP_KIT_DEFECT_RESOLVED check=beta-launch main=eeeeeeeeeeee"])
+        self.assertEqual(len(runs), 3)
 
 
 class DoctorTests(Repository):

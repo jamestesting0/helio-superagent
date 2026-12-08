@@ -169,8 +169,14 @@ def _callees(node):
 def classify(source_root: Path, depth: int = 4):
     """For every slash command in the elo_bot package, the reasons it is bound to a channel (empty: usable anywhere)."""
     functions, commands = {}, {}
-    trees = {_module_name(path, source_root): ast.parse(path.read_text(), str(path))
-             for path in sorted((source_root / 'elo_bot').rglob('*.py'))}
+    trees = {}
+    for path in sorted((source_root / 'elo_bot').rglob('*.py')):
+        # A guess, so it never blocks: Elo Bot may use syntax newer than the python3 running this, and the
+        # commands in a file it cannot read simply have an unknown placement.
+        try:
+            trees[_module_name(path, source_root)] = ast.parse(path.read_text(), str(path))
+        except SyntaxError:
+            continue
     # Groups are declared once (e.g. extensions/match/groups.py) and imported by the mixins that decorate with them.
     local = {module: _command_vars(tree) for module, tree in trees.items()}
     modules = {module: (lambda name, line, resolve=resolve: resolve(ast.Name(id=name), line))

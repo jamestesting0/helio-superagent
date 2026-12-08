@@ -417,3 +417,18 @@ class ClosingNoteTests(unittest.TestCase):
         self.assertEqual(self.followups["closing_note"](67, 1000.0), "")
         self.operation("new", {"note": "Owner closed it: the mapping is intentional."}, completed_at=1200)
         self.assertEqual(self.followups["closing_note"](67, 1000.0), "Owner closed it: the mapping is intentional.")
+
+
+class CanaryCycleTests(unittest.TestCase):
+    """2026-12-08 review: a canary import failure (dotenv missing from the system python) ended the watcher."""
+
+    def test_a_failing_canary_is_reported_once_and_never_stops_the_watcher(self):
+        cycle = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/helio-followups.py"))["canary_cycle"]
+
+        def broken():
+            raise ModuleNotFoundError("No module named 'dotenv'")
+        lines, warning = cycle("", broken)
+        self.assertEqual(lines, ["FOLLOWUP_WARN kit canary unavailable: ModuleNotFoundError: No module named 'dotenv'"])
+        self.assertEqual(cycle(warning, broken), ([], warning))
+        working = {"due": lambda home, project, state: ["FOLLOWUP_KIT_DEFECT_RESOLVED check=beta-launch main=e"]}
+        self.assertEqual(cycle(warning, lambda: working), (["FOLLOWUP_KIT_DEFECT_RESOLVED check=beta-launch main=e"], ""))

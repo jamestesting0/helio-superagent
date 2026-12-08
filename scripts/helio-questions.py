@@ -167,10 +167,14 @@ def channel_for(row):
   link=runpy.run_path(str(Path(__file__).with_name('helio_obligations.py')))['question_link'](STATE,row['id']) or {}
   channel=str(link.get('channel') or '')
   if not ID.fullmatch(channel):raise ValueError('the question has no conversation to post in')
-  meta=request('GET',f'/channels/{channel}') if not allowed_channel(channel) else {}
-  # Outside allowed channels only the requester's own DM with Helio qualifies.
-  if meta and not (meta.get('type')==1 and [str(u.get('id')) for u in meta.get('recipients') or []]==[row['recipient']]):
-   raise ValueError("the conversation is not in an allowed channel or the requester's DM")
+  meta=request('GET',f'/channels/{channel}')
+  ignored=set(filter(None,POLICY['values'](os.environ).get('DORI_DISCORD_IGNORED_CHANNELS','').split(',')))
+  # A DM qualifies only as the requester's own DM with Helio, even when its ID is allowlisted; anything else must
+  # be an allowed channel.
+  if meta.get('type')==1:
+   if [str(u.get('id')) for u in meta.get('recipients') or []]!=[row['recipient']] or channel in ignored:
+    raise ValueError("a direct message conversation must be the requester's own DM with Helio")
+  elif not allowed_channel(channel):raise ValueError('the conversation is not in an allowed channel')
  elif row['audience']=='staff':
   channel=STAFF
   if not ID.fullmatch(channel) or not allowed_channel(channel):raise ValueError('HELIO_STAFF_CHAT is not an allowed channel')

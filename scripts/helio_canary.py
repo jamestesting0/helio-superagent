@@ -31,7 +31,7 @@ def unmatched(patterns: list[str], files: list[str]) -> list[str]:
     return [pattern for pattern in anchored if not any(fnmatch.fnmatch(name, pattern) for name in files)]
 
 
-def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe) -> tuple[str, dict[str, str | None]]:
+def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe, identify=None) -> tuple[str, dict[str, str | None]]:
     """Main's revision and each check's problem (None when it passes)."""
     fetched = git(project, "fetch", "-q", "origin", "main")
     main = git(project, "rev-parse", "--verify", "origin/main").stdout.strip()
@@ -42,7 +42,7 @@ def run_checks(home: Path, project: Path, entry: str, deny: list[str], probe) ->
     beta = runpy.run_path(str(HERE / "helio_beta_run.py"))
     problems = [] if entry in files else [f"the beta entry file {entry} (HELIO_BETA_ENTRY) is not on main"]
     try:
-        beta["environment"](home, os.getuid(), probe)
+        beta["environment"](home, os.getuid(), probe, identify or beta["discord_bot_id"])
     except beta["RunError"] as error:
         problems.append(str(error))
     except OSError as error:
@@ -70,18 +70,22 @@ def save(state: Path, data: dict) -> None:
 
 
 def record(state: Path, main: str, results: dict[str, str | None], now: float) -> list[str]:
-    """Event lines for defects that opened, changed or closed with this result."""
+    """Event lines for defects that opened or closed with this result. A transient failure (a database timeout)
+    words itself differently each time, so a changed reason is recorded for `helio doctor` without a new event."""
     data, lines = load(state), []
     opened = data.setdefault("open", {})
     for check, problem in results.items():
         known = opened.get(check)
-        if problem and (not known or known["reason"] != problem):
+        if problem:
             opened[check] = {"reason": problem, "main": main, "since": (known or {}).get("since", int(now))}
-            lines.append(f'FOLLOWUP_KIT_DEFECT check={check} main={main[:12]} reason="{problem}" audience=owner')
-        elif not problem and known:
+            if not known:
+                lines.append(f'FOLLOWUP_KIT_DEFECT check={check} main={main[:12]} reason="{problem}" audience=owner')
+        elif known:
             del opened[check]
             lines.append(f"FOLLOWUP_KIT_DEFECT_RESOLVED check={check} main={main[:12]}")
-    data["checked_main"] = main
+    # While a defect is open, every cycle checks again: a recovered database or a corrected setting closes it
+    # without waiting for main to move.
+    data["checked_main"] = "" if opened else main
     save(state, data)
     return lines
 
