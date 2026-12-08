@@ -105,6 +105,12 @@ class MainCheckTests(unittest.TestCase):
   newest=self.git('rev-parse','HEAD');self.git('checkout','-q','pr')
   self.assertEqual(M['fetch_main'](self.repo),0)
   self.assertEqual(self.git('rev-parse','origin/main'),newest)
+ def test_a_branch_behind_main_with_uncommitted_changes_is_not_run_without_them(self):
+  """2026-12-08 review: the merged copy is made from the last commit, so a worker's uncommitted fix went untested."""
+  (self.repo/'b').write_text('uncommitted fix')
+  with self.assertRaisesRegex(M['RunError'],'commit it first'):
+   self.run_on()
+  self.assertEqual(self.git('worktree','list').count('\n'),0)
  def test_beta_does_not_start_when_current_main_cannot_be_fetched(self):
   """2026-12-08 review: an older fetched main can lack a guard current main has."""
   self.git('remote','add','origin',str(self.home/'missing'))

@@ -620,10 +620,14 @@ const prompts = new PromptStore(`${stateDir}/discord-prompts.sqlite`, 300);
 const clickDeps: Deps = {
   prompts, questions: () => QuestionStore.open(`${stateDir}/discord-questions.sqlite`, 300),
   ownerId: cfg.ownerId, trusted: () => filterConfig(process.env).trustedIds ?? new Set<string>(), call: discordCall(token),
-  channelAllowed: (id) => requireReplyChannel(id, cfg, rest).then(() => true, (error) => {
-    if (error instanceof RangeError) return false;
-    throw error;
-  }),
+  // After any policy change in progress has applied, like typed replies: a channel just removed must not answer.
+  channelAllowed: async (id) => {
+    await refreshPolicy();
+    return requireReplyChannel(id, cfg, rest).then(() => true, (error) => {
+      if (error instanceof RangeError) return false;
+      throw error;
+    });
+  },
   now: () => Date.now(), emit: (line) => console.log(line), warn,
 };
 const upkeepDeps: Deps = { ...clickDeps, call: discordCall(token, 10_000), carriedOut };

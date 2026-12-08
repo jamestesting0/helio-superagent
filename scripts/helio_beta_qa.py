@@ -327,11 +327,15 @@ def bot_identity(home):
     return {'id': me['id'], 'name': me.get('global_name') or me['username']}
 
 
-def require_beta_message(home, channel, message):
-    """Refuses unless Discord says Elo Beta posted this message. A control on another bot's message, such as
-    production Elo Bot's in a shared channel, would act on that bot."""
+def require_beta_message(home, entry, message):
+    """Refuses unless Elo Beta posted this message. A control on another bot's message, such as production Elo Bot's
+    in a shared channel, would act on that bot. Discord's API confirms the author, except for an ephemeral reply,
+    which it cannot fetch: one a QA action in this session received as Elo Beta's answer counts instead."""
     if not message:
         raise Refused('no message to act on; name it with --message; nothing was done')
+    if message in entry.get('answers', []):
+        return
+    channel = entry['channel']
     m, token = rest(home)
     bot = bot_identity(home)
     try:
@@ -349,15 +353,18 @@ def answer(home, session, ctx, baseline, target, timeout):
                     timeout=f'{timeout + 15}s')
 
 
-def note_modal(home, profile, result):
-    """The mark on the form an Elo Beta command or control just opened. `form` fills only that dialog: any other, even
-    one with the same fields, could be another bot's, such as production Elo Bot's."""
+def note_answer(home, profile, result):
+    """What a QA action received from Elo Beta. A form's mark: `form` fills only that dialog, since any other, even one
+    with the same fields, could be another bot's. Answer messages: their controls may be used, ephemeral ones included."""
     sessions = load_sessions(home)
     if profile in sessions:
+        entry = sessions[profile]
         if result.get('state') == 'modal' and result.get('tag'):
-            sessions[profile]['modal'] = result['tag']
+            entry['modal'] = result['tag']
         else:
-            sessions[profile].pop('modal', None)
+            entry.pop('modal', None)
+        if result.get('state') in ('done', 'failed') and result.get('message_id'):
+            entry['answers'] = (entry.get('answers', []) + [result['message_id'], *result.get('also', [])])[-50:]
         save_sessions(home, sessions)
 
 
@@ -505,14 +512,14 @@ return editorText();"""))
         raise Refused(f'QA_NOT_SENT Discord kept the command in the message box ({hint or left!r})')
     save_sessions(home, {**load_sessions(home), profile: entry})
     result = answer(home, session, ctx, baseline, None, timeout)
-    note_modal(home, profile, result)
+    note_answer(home, profile, result)
     remember(home, profile, result.get('message_id'))
     return finish(home, {**result, **({'warning': warning} if warning else {})}, session, ctx, screenshot)
 
 
 def interact(home, profile, message, kind, label, option, timeout, screenshot):
     entry = session_for(home, profile)
-    require_beta_message(home, entry['channel'], message)
+    require_beta_message(home, entry, message)
     session = entry['session']
     ctx, _ = sync(session)
     baseline = evaluate(session, ctx, baseline_script(message))
@@ -531,7 +538,7 @@ return mark(acc&&[...acc.querySelectorAll('[role=combobox],[aria-haspopup=listbo
 if(o)return mark(o,t);await new Promise(r=>setTimeout(r,150));}}return null;""", f'option {option!r}')
         act('click', session, ctx, tok)
     result = answer(home, session, ctx, baseline, message, timeout)
-    note_modal(home, profile, result)
+    note_answer(home, profile, result)
     return finish(home, result, session, ctx, screenshot)
 
 
@@ -568,7 +575,7 @@ def form(home, profile, fields, submit, timeout, screenshot, message=None):
                f'form button {submit!r}')
     act('click', session, ctx, tok)
     result = answer(home, session, ctx, baseline, target, timeout)
-    note_modal(home, profile, result)
+    note_answer(home, profile, result)
     return finish(home, result, session, ctx, screenshot)
 
 

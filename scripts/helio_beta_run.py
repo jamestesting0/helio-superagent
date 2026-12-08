@@ -128,6 +128,11 @@ def with_main(home: Path, cwd: Path, fetch=True, clock=time.time, busy=in_use) -
     if git(cwd,'rev-parse','-q','--verify','origin/main',check=False).returncode:
         raise RunError('this checkout has no origin/main to compare against, and fetching it failed')
     if git(cwd,'merge-base','--is-ancestor','origin/main','HEAD',check=False).returncode==0:return cwd
+    # The merge is made from the last commit, so changes not yet committed here would not be what beta runs.
+    pending=git(cwd,'status','--porcelain').stdout.splitlines()
+    if pending:
+        raise RunError('this branch is behind main, so beta runs its last commit merged with main, which leaves out '
+                       f"what is not committed here ({', '.join(line[3:] for line in pending[:5])}); commit it first")
     head=git(cwd,'rev-parse','HEAD').stdout.strip();main=git(cwd,'rev-parse','origin/main').stdout.strip()
     root=home/'.dori/elobot/state/worktrees/.beta';root.mkdir(parents=True,exist_ok=True)
     # Two launches at once would add and merge the same checkout concurrently.
