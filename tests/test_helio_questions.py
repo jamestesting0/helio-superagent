@@ -567,7 +567,7 @@ class QuestionChoiceTests(unittest.TestCase):
   self.assertEqual(ack(),0)
   self.assertEqual(self.db.execute('SELECT status FROM questions WHERE id=?',(qid,)).fetchone()[0],'done')
 
- def test_a_conversation_question_goes_to_the_requester_and_only_they_or_staff_may_answer(self):
+ def test_a_conversation_question_goes_to_the_requester_and_only_the_owner_or_trusted_users_may_answer(self):
   """The live-beta "are you sure" prompt is asked in the requester's conversation, which may be a DM."""
   with closing(sqlite3.connect(self.state/'discord-conversations.sqlite')) as db:
    db.execute('CREATE TABLE conversations (channel_id TEXT, user_id TEXT, status TEXT, anchor_message_id TEXT)')
@@ -602,7 +602,8 @@ class QuestionChoiceTests(unittest.TestCase):
   self.assertEqual([rows[q]['status'] for q in (elsewhere,allowlisted_dm,ignored_dm,out_of_scope)],['send_failed']*4)
   self.assertEqual((rows[in_thread]['channel_id'],rows[in_thread]['status']),('305','awaiting_answer'))
   with patch.dict(self.g,{'trusted_now':lambda:{'77'}}):
-   self.assertEqual([self.m['may_answer'](rows[in_channel],who) for who in ('996','99','77','555')],[True,True,True,False])
+   # 996 asked but is not trusted now (2026-12-08 review: a revoked requester could still choose to run beta).
+   self.assertEqual([self.m['may_answer'](rows[in_channel],who) for who in ('996','99','77','555')],[False,True,True,False])
   with patch('sys.argv',['helio-questions','ask','--lane','lead','--audience','conversation','--text','x','--internal','no requester']),redirect_stderr(io.StringIO()),self.assertRaises((SystemExit,ValueError)):
    self.m['main']()
 

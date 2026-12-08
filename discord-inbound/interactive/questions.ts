@@ -6,8 +6,9 @@ import { githubReferences, referenceLink } from "../messages/references.ts";
 function mayAnswer(deps: Deps, question: Question, user: string): boolean {
   if (user === deps.ownerId) return true;
   if (question.audience === "staff") return deps.trusted().has(user);
-  // Asked in the requester's own conversation: the requester or anyone trusted may settle it.
-  if (question.audience === "conversation") return user === question.recipient || deps.trusted().has(user);
+  // Asked in the requester's own conversation, for a choice only the owner or a trusted user may make (live beta):
+  // anyone trusted now settles it, the requester included while they still are.
+  if (question.audience === "conversation") return deps.trusted().has(user);
   return question.audience === "thread" && user === question.recipient;
 }
 
@@ -35,8 +36,9 @@ export async function onQuestion(deps: Deps, click: Click, store: QuestionStore)
   }
   // A conversation question lives in a user's channel, whose policy can change while it is open; answer only while
   // intake would still accept a message there. Checked first: who may answer is then read after the wait.
-  if (question.audience === "conversation" && !await deps.channelAllowed(click.channelId)) {
-    await notice(deps, click, NOTICE.inactive); return;
+  if (question.audience === "conversation") {
+    const allowed = await deps.channelAllowed(click.channelId);
+    if (allowed !== true) { await notice(deps, click, allowed === undefined ? NOTICE.busy : NOTICE.inactive); return; }
   }
   if (!mayAnswer(deps, question, click.userId)) {
     await notice(deps, click, NOTICE.forUser(referenceLink({ kind: "user",

@@ -18,16 +18,7 @@ import json, pathlib, sys, unittest
 root, output, *paths = sys.argv[1:]
 sys.path.insert(0, root)
 loader = unittest.TestLoader()
-if paths[:1] == ['--as-discovered']:
-    # Discovered exactly as the full run discovers them, so every module's imports and what they set up are the same;
-    # then only the tests of the named modules run.
-    wanted = set(paths[1:])
-    def flat(tests):
-        for test in tests:
-            yield from flat(test) if isinstance(test, unittest.TestSuite) else (test,)
-    suite = unittest.TestSuite(test for test in flat(loader.discover('tests')) if test.id().rsplit('.', 2)[0] in wanted)
-else:
-    suite = unittest.TestSuite(loader.loadTestsFromName(p[:-3].replace('/', '.')) for p in paths) if paths else loader.discover('tests')
+suite = unittest.TestSuite(loader.loadTestsFromName(p[:-3].replace('/', '.')) for p in paths) if paths else loader.discover('tests')
 result = unittest.TextTestRunner(verbosity=2, stream=sys.stderr).run(suite)
 pathlib.Path(output).write_text(json.dumps(dict(run=result.testsRun, failures=len(result.failures),
     errors=len(result.errors), skips=len(result.skipped), unexpected=len(result.unexpectedSuccesses),
@@ -80,20 +71,10 @@ def _test_name(test: str) -> str:
 
 
 def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> list[str]:
-    """Of these tests skipped on the branch, the ones that do not skip on main in the same interpreter. A skip in an
-    unchanged file can still come from the change (it disabled what the test needs); one main shares is the
-    environment's."""
-    modules = set()
-    for test in ids:
-        parts = _test_name(test).split(" ")[0].split(".")
-        found = next((".".join(parts[:end]) for end in range(len(parts), 0, -1)
-                      if (base_tree / f"tests/{'/'.join(parts[:end])}.py").is_file()), None)
-        if found is None:
-            return list(ids)  # not on main at all: nothing shows the skip is the environment's
-        modules.add(found)
-    # The branch's skips come from discovering tests/; main's must be loaded the same way to compare.
-    _run([str(python), "-I", "-c", RUNNER, str(base_tree), str(output), "--as-discovered", *sorted(modules)], base_tree)
-    # Counted, not a set: subtests can repeat an id, and one more skip of it on the branch is still a new one.
+    """Of these tests skipped on the branch, the skips main's full suite does not also have, run exactly as the branch's
+    was. A skip in an unchanged file can still come from the change (it disabled what the test needs); one main shares
+    is the environment's. Counted, not a set: subtests can repeat an id."""
+    _run([str(python), "-I", "-c", RUNNER, str(base_tree), str(output)], base_tree)
     on_main = Counter(_test_name(test) for test in json.loads(output.read_text())["skipped"])
     newly = []
     for test in ids:

@@ -364,8 +364,10 @@ def note_answer(home, profile, result):
             entry['modal'] = result['tag']
         else:
             entry.pop('modal', None)
-        if result.get('state') in ('done', 'failed') and result.get('message_id'):
-            entry['answers'] = (entry.get('answers', []) + [result['message_id'], *result.get('also', [])])[-50:]
+        # Only an ephemeral reply: it answers an interaction of this QA account, which acts only on Elo Beta's commands
+        # and messages. Any other message can be, and is, checked with Discord.
+        if result.get('state') in ('done', 'failed') and result.get('ephemeral') and result.get('message_id'):
+            entry['answers'] = (entry.get('answers', []) + [result['message_id']])[-50:]
         save_sessions(home, sessions)
 
 

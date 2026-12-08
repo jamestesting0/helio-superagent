@@ -83,11 +83,13 @@ test("thread questions accept only their recipient or the owner", async () => {
 });
 
 
-test("conversation questions turn away strangers but take the requester or trusted staff", async () => {
+test("conversation questions take only users trusted now, the requester included only while trusted", async () => {
   const qid = question(["Run it anyway", "Skip"], "conversation");
-  await handleInteraction(event(`h1:q:${qid}:o0`, STRANGER, { message: { id: QUESTION_MESSAGE } }), deps());
-  expect(callbacks().at(-1)?.data.content).toBe(`This one's for **[Recipient](<https://discord.com/users/55?tab=wishlist>)**.`);
-  expect(questionRow(qid).status).toBe("awaiting_answer");
+  for (const user of [STRANGER, "55"]) {
+    await handleInteraction(event(`h1:q:${qid}:o0`, user, { message: { id: QUESTION_MESSAGE } }), deps());
+    expect(callbacks().at(-1)?.data.content).toBe(`This one's for **[Recipient](<https://discord.com/users/55?tab=wishlist>)**.`);
+    expect(questionRow(qid).status).toBe("awaiting_answer");
+  }
   outOfScope = new Set(["100"]);
   try {
     await handleInteraction(event(`h1:q:${qid}:o0`, TRUSTED, { message: { id: QUESTION_MESSAGE } }), deps());
@@ -95,6 +97,14 @@ test("conversation questions turn away strangers but take the requester or trust
   expect(questionRow(qid).status).toBe("awaiting_answer");
   await handleInteraction(event(`h1:q:${qid}:o1`, TRUSTED, { message: { id: QUESTION_MESSAGE } }), deps());
   expect(questionRow(qid)).toMatchObject({ status: "answered", answer_author: TRUSTED });
+});
+
+test("a channel check too slow to answer in time turns the click away unrecorded", async () => {
+  const qid = question(["Run it anyway", "Skip"], "conversation");
+  await handleInteraction(event(`h1:q:${qid}:o0`, TRUSTED, { message: { id: QUESTION_MESSAGE } }),
+    { ...deps(), channelAllowed: async () => undefined });
+  expect(callbacks().at(-1)?.data.content).toBe("Busy, try again.");
+  expect(questionRow(qid).status).toBe("awaiting_answer");
 });
 
 test("trust is read after the channel check, so trust revoked while it ran turns the click away", async () => {

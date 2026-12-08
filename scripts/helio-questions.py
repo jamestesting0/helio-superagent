@@ -21,8 +21,9 @@ def trusted_now():
 def may_answer(row,author):
  # Staff questions accept the owner or anyone trusted at the moment they answer.
  if row['audience']=='staff':return author==OWNER or author in trusted_now()
- # A question in the requester's own conversation: the requester, the owner or anyone trusted may settle it.
- if row['audience']=='conversation':return author in (OWNER,row['recipient']) or author in trusted_now()
+ # Asked in the requester's conversation, for a choice only the owner or a trusted user may make (live beta): anyone
+ # trusted now settles it, the requester included while they still are.
+ if row['audience']=='conversation':return author==OWNER or author in trusted_now()
  return author==OWNER or (row['audience']=='thread' and author==row['recipient'])
 
 def clear_blockers(id,lane):

@@ -17,11 +17,11 @@
 import { DiscordBotClient, DiscordBotListener, DiscordIntent } from "agent-messenger/discordbot";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fetchBacklog, PAGE_SIZE, skippedThrough, type Caps, type FetchPage, type RestMessage } from "./intake/catchup.ts";
-import { countsTowardCatchUp, classify, insideAllowed, insideCategory, opensIntakeWindow, type FilterConfig, type Inbound, type IncomingMessage } from "./intake/filter.ts";
+import { countsTowardCatchUp, classify, guildChannelAllowed, insideAllowed, insideCategory, opensIntakeWindow, type FilterConfig, type Inbound, type IncomingMessage } from "./intake/filter.ts";
 import { LastSeen } from "./intake/lastseen.ts";
 import { RecentIds } from "./intake/recent-ids.ts";
 import { Delivery, REQUEST_MAX_AGE_MS, requestTimestamp } from "./delivery/delivery.ts";
-import { authorizationMetadata, filterConfig, reauthorize, requireReplyChannel, validateChannelPolicy, type OriginalMetadata } from "./intake/authorization.ts";
+import { authorizationMetadata, filterConfig, reauthorize, validateChannelPolicy, type OriginalMetadata } from "./intake/authorization.ts";
 import { sweepExpired, sweepOrphanAttachments } from "./delivery/expiry.ts";
 import { cleanupIgnored } from "./delivery/ignored-cleanup.ts";
 import { watchedChannels } from "./intake/watched-channels.ts";
@@ -621,13 +621,14 @@ const clickDeps: Deps = {
   prompts, questions: () => QuestionStore.open(`${stateDir}/discord-questions.sqlite`, 300),
   ownerId: cfg.ownerId, trusted: () => filterConfig(process.env).trustedIds ?? new Set<string>(), call: discordCall(token),
   // After any policy change in progress has applied, like typed replies: a channel just removed must not answer.
-  channelAllowed: async (id) => {
+  // Intake's cached channel lookups keep this inside Discord's three seconds; past two, the click is turned away
+  // unrecorded rather than recorded after Discord shows it failed.
+  channelAllowed: (id) => Promise.race([(async () => {
     await refreshPolicy();
-    return requireReplyChannel(id, cfg, rest).then(() => true, (error) => {
-      if (error instanceof RangeError) return false;
-      throw error;
-    });
-  },
+    const channel = await channelInfo(id);
+    if (!channel || cfg.ignoredChannels?.has(id) || cfg.blockedChannels?.has(id)) return false;
+    return channel.type === 1 || channel.type === 3 || guildChannelAllowed(id, cfg, channelInfo);
+  })(), Bun.sleep(2000).then(() => undefined)]),
   now: () => Date.now(), emit: (line) => console.log(line), warn,
 };
 const upkeepDeps: Deps = { ...clickDeps, call: discordCall(token, 10_000), carriedOut };

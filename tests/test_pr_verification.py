@@ -168,6 +168,31 @@ class VerificationTests(unittest.TestCase):
             newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
         self.assertEqual(newly, ["test_b.B.test_it"])
 
+    def test_main_runs_its_full_suite_as_the_branch_did_so_a_suites_own_setup_counts(self) -> None:
+        """2026-12-08 review: flattening main's discovered suite skipped a load_tests suite's own setup, so a test that
+        ran on main skipped in the comparison as on the branch."""
+        import subprocess, sys, tempfile
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            trees = {}
+            for name, ready in (("main", True), ("branch", False)):
+                tree = trees[name] = Path(directory) / name
+                (tree / "tests").mkdir(parents=True)
+                (tree / "tests/__init__.py").write_text("")
+                (tree / "app.py").write_text(f"READY = {ready}\n")
+                (tree / "tests/test_lt.py").write_text(
+                    "import unittest, app\nSTATE = {'ready': False}\n"
+                    "class Ready(unittest.TestSuite):\n    def run(self, result, debug=False):\n"
+                    "        STATE['ready'] = app.READY\n        return super().run(result, debug)\n"
+                    "class T(unittest.TestCase):\n    def test_it(self):\n"
+                    "        if not STATE['ready']: self.skipTest('not ready')\n"
+                    "def load_tests(loader, tests, pattern):\n    return Ready(tests)\n")
+            subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(trees["branch"]), str(Path(directory) / "head.json")],
+                           cwd=trees["branch"], capture_output=True, check=True)
+            skipped = json.loads((Path(directory) / "head.json").read_text())["skipped"]
+            newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
+        self.assertEqual(newly, ["test_lt.T.test_it"])
+
     def test_main_is_loaded_as_discovery_loads_the_branch_so_a_sibling_helper_resolves_on_both(self) -> None:
         """2026-12-08 review: main's rerun imported modules by dotted name, where a sibling `import caps` fails and
         skips the test, so a skip the branch caused looked like main's own."""

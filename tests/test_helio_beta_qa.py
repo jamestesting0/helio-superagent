@@ -313,14 +313,18 @@ class BrowserSkillContractTests(unittest.TestCase):
                 self.assertIn('not Elo Beta', out['error'])
             # 2026-12-08 review: an ephemeral reply cannot be fetched, so the controls of one Elo Beta sent in answer to
             # a QA action may be used; another unfetchable message may not.
-            ephemeral = {'state': 'done', 'message_id': '77', 'author': 'Elo Beta', 'embeds': []}
+            ephemeral = {'state': 'done', 'message_id': '77', 'author': 'Elo Beta', 'embeds': [], 'ephemeral': True}
             code, out, _ = drive(args('click', message='9', button='Preview'), answer=ephemeral, **api)
             self.assertEqual(out['message_id'], '77', out)
             code, out, browser = drive(args('click', message='77', button='Confirm'), **api)
             self.assertEqual((code, browser.calls.count('click')), (0, 1), out)
-            code, out, browser = drive(args('click', message='76', button='Confirm'), **api)
-            self.assertEqual((code, browser.calls), (2, []), out)
-            self.assertIn('could not confirm', out['error'])
+            # A public answer is not remembered: Discord can confirm its author, so it must (here it cannot).
+            public = {'state': 'done', 'message_id': '78', 'author': 'Elo Beta', 'embeds': []}
+            drive(args('click', message='9', button='Next'), answer=public, **api)
+            for unconfirmed in ('76', '78'):
+                code, out, browser = drive(args('click', message=unconfirmed, button='Confirm'), **api)
+                self.assertEqual((code, browser.calls), (2, []), out)
+                self.assertIn('could not confirm', out['error'])
             # 2026-12-08 review: a form is filled only while the very dialog Elo Beta's control opened is open. Any
             # other, even one with the same fields, could be another bot's. The click above answered with a message.
             tab = {}
