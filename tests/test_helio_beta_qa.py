@@ -173,8 +173,9 @@ class StrictBrowser:
     """BrowserSkill's cooperation rules: scripts and navigation need an unused observation from the latest sync,
     input invalidates observations, and the first script after navigating meets Discord's still-loading media."""
 
-    def __init__(self, qa, account_path, detected=True, clicks_to_fill=1, cover=None):
+    def __init__(self, qa, account_path, detected=True, clicks_to_fill=1, cover=None, answer=None, dialog=('Page number',)):
         self.qa, self.path, self.issued, self.calls, self.syncs, self.media_loading = qa, account_path, set(), [], 0, False
+        self.answer, self.dialog = answer or {'state': 'done', 'message_id': '9', 'author': 'Elo Beta', 'embeds': []}, list(dialog)
         self.filled = self.sent = False
         self.scripts, self.detected, self.clicks, self.clicks_to_fill, self.cover = [], detected, 0, clicks_to_fill, cover
 
@@ -217,13 +218,13 @@ class StrictBrowser:
         if 'const t="' in script:
             return {'ok': True, 'result': script.split('const t="', 1)[1].split('"', 1)[0]}
         if 'const base=new Set' in script:
-            return {'ok': True, 'result': json.dumps({'state': 'done', 'message_id': '9', 'author': 'Elo Beta', 'embeds': []})}
+            return {'ok': True, 'result': json.dumps(self.answer)}
         if 'ids:lis()' in script:
             return {'ok': True, 'result': json.dumps({'ids': [], 'before': 'old'})}
         if 'elementFromPoint' in script:
             return {'ok': True, 'result': json.dumps({'covered_by': self.cover, 'inside': ''})}
         if 'map(fieldName)' in script:
-            return {'ok': True, 'result': json.dumps(['Page number'])}
+            return {'ok': True, 'result': json.dumps(self.dialog)}
         if 'DataTransfer' in script:
             return {'ok': True, 'result': 'PASTED'}
         if 'if(o)return o.innerText.trim()' in script:
@@ -239,7 +240,8 @@ class StrictBrowser:
 class BrowserSkillContractTests(unittest.TestCase):
     def drive(self, home, namespace, **patches):
         qa = runpy.run_path(str(SCRIPT))
-        browser = StrictBrowser(qa, '/channels/1033924790513311756/100', patches.pop('detected', True), patches.pop('clicks_to_fill', 1), patches.pop('cover', None))
+        browser = StrictBrowser(qa, '/channels/1033924790513311756/100', patches.pop('detected', True), patches.pop('clicks_to_fill', 1),
+                                patches.pop('cover', None), patches.pop('answer', None), patches.pop('dialog', ('Page number',)))
         qa['main'].__globals__.update(_bsk_once=browser, bot_identity=lambda _home: {'id': '88', 'name': 'Elo Beta'}, subprocess=mock.Mock(
             run=mock.Mock(return_value=mock.Mock(returncode=0, stdout='ready', stderr=''))), **patches)
         out = io.StringIO()
@@ -297,11 +299,21 @@ class BrowserSkillContractTests(unittest.TestCase):
             self.assertEqual((code, out['state'], out['message_id']), (0, 'done', '9'), out)
             self.assertEqual(browser.calls.count('click'), 1)
             # 2026-12-08 review: a control on another bot's message (8, posted by 66) would act on that bot.
-            for action, options in (('click', {'button': 'Next'}), ('select', {'menu': 'Season', 'option': '13'}),
-                                    ('form', {'field': ['Page=5']})):
+            for action, options in (('click', {'button': 'Next'}), ('select', {'menu': 'Season', 'option': '13'})):
                 code, out, browser = drive(args(action, message='8', **options), **api)
                 self.assertEqual((code, browser.calls), (2, []), out)
                 self.assertIn('not Elo Beta', out['error'])
+            # A form is filled only while the one Elo Beta's control opened is open: any other dialog could be another
+            # bot's. The click above answered with a message, so no form is recorded.
+            code, out, browser = drive(args('form', field=['Page=5']), **api)
+            self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
+            self.assertIn('no form opened', out['error'])
+            modal = {'state': 'modal', 'title': 'Jump', 'fields': ['Page number']}
+            code, out, _ = drive(args('click', message='9', button='Jump'), answer=modal, **api)
+            self.assertEqual(out['state'], 'modal', out)
+            code, out, browser = drive(args('form', field=['Reason=x']), dialog=('Reason',), **api)
+            self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
+            self.assertIn('not the', out['error'])
             code, out, _ = drive(args('click', message='9', button='Next'), cover="DIV What's new", **api)
             self.assertEqual(code, 2, out)
             self.assertIn("What's new", out['error'])
@@ -310,6 +322,7 @@ class BrowserSkillContractTests(unittest.TestCase):
             # The form edits the message whose button opened it, and that message's text was taken before submitting.
             self.assertIn('target="9"', [x for x in browser.scripts if 'const base=new Set' in x][-1])
             self.assertIn('const target="9"', [x for x in browser.scripts if 'ids:lis()' in x][-1])
+            drive(args('click', message='9', button='Jump'), answer=modal, **api)
             code, out, browser = drive(args('form', field=['Season=13']), **api)
             self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
             self.assertIn('Page number', out['error'])

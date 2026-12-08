@@ -121,6 +121,28 @@ class VerificationTests(unittest.TestCase):
             newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
         self.assertEqual(newly, ["test_cap.Cap.test_cap"])
 
+    def test_a_subtest_the_change_newly_skips_is_caught_even_when_main_skips_another_case_of_it(self) -> None:
+        """2026-12-08 review: subtest ids were shortened to their method, so main's skip of case a hid case b."""
+        import subprocess, sys, tempfile
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            trees = {}
+            for name, off in (("main", "{'a'}"), ("branch", "{'a', 'b'}")):
+                tree = trees[name] = Path(directory) / name
+                (tree / "tests").mkdir(parents=True)
+                (tree / "tests/__init__.py").write_text("")
+                (tree / "app.py").write_text(f"OFF = {off}\n")
+                (tree / "tests/test_sub.py").write_text(
+                    "import unittest, app\nclass Sub(unittest.TestCase):\n    def test_it(self):\n"
+                    "        for case in 'abc':\n            with self.subTest(case=case):\n"
+                    "                if case in app.OFF: self.skipTest('off')\n")
+            subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(trees["branch"]), str(Path(directory) / "head.json")],
+                           cwd=trees["branch"], capture_output=True, check=True)
+            skipped = json.loads((Path(directory) / "head.json").read_text())["skipped"]
+            self.assertEqual(len(skipped), 2)
+            newly = proof["new_skips"](Path(sys.executable), trees["main"], skipped, Path(directory) / "main.json")
+        self.assertEqual(newly, ["test_sub.Sub.test_it (case='b')"])
+
     def test_main_is_loaded_as_discovery_loads_the_branch_so_a_sibling_helper_resolves_on_both(self) -> None:
         """2026-12-08 review: main's rerun imported modules by dotted name, where a sibling `import caps` fails and
         skips the test, so a skip the branch caused looked like main's own."""

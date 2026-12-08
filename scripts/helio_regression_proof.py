@@ -69,9 +69,9 @@ def _run(argv: list[str], cwd: Path) -> str:
 
 
 def _test_name(test: str) -> str:
-    """`mod.Class.test` from any skipped-test id, with or without the `tests.` package prefix."""
-    name = re.sub(r"^\w+ \((.*)\)$", r"\1", test).split(" ")[0]
-    return name.removeprefix("tests.")
+    """`mod.Class.test` from any skipped-test id, with or without the `tests.` package prefix. A subtest keeps its
+    description (`mod.Class.test (case='b')`): each case skips on its own."""
+    return re.sub(r"^\w+ \((.*)\)$", r"\1", test).removeprefix("tests.")
 
 
 def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> list[str]:
@@ -80,7 +80,7 @@ def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> li
     environment's."""
     modules = set()
     for test in ids:
-        parts = _test_name(test).split(".")
+        parts = _test_name(test).split(" ")[0].split(".")
         found = next((".".join(parts[:end]) for end in range(len(parts), 0, -1)
                       if (base_tree / f"tests/{'/'.join(parts[:end])}.py").is_file()), None)
         if found is None:

@@ -83,6 +83,7 @@ class QuestionTests(unittest.TestCase):
   self.db.commit()
   cases=[
    ('owner dm',{}, {},'99',True,'OWNER_REQUEST','may-request-work'),
+   ('ignored owner dm',{}, {'DORI_DISCORD_IGNORED_CHANNELS':'200'},'99',False,None,None),
    ('trusted dm',{}, {'DORI_DISCORD_TRUSTED_IDS':'77'},'77',True,'TRUSTED_REQUEST','trusted-pr-merge-restart'),
    ('untrusted dm',{}, {},'77',False,None,None),
    ('normal owner non-ping',{'guild_id':'900'}, {},'99',False,None,None),

@@ -1447,7 +1447,10 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
     visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
     verified = suite(project, head)
     VERIFICATION["check_suite"](verified)
-    passed = verified["counts"]["run"]
+    # unittest counts a skipped test as run. Verification lets through only skips main shares (a tool missing here).
+    passed = verified["counts"]["run"] - verified["counts"]["skips"]
+    if verified["counts"]["skips"]:
+        visual_rows = (*visual_rows, ("Skipped tests", f"{verified['counts']['skips']}, also skipped on main"))
     if authorization and authorization.kind == "bug-report":
         try:
             verified = VERIFICATION["regression"](project, head, PROOF["changed_tests"](tree, base, head), verified, base=base)

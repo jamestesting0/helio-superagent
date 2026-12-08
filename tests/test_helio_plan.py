@@ -846,6 +846,17 @@ class SubmitTests(PlanCase):
         self.assertEqual(self.git(self.dir / "origin.git", "rev-parse", "helio/issue-12"),
                          self.git(self.work, "rev-parse", "HEAD"))
 
+    def test_a_skip_main_shares_is_not_reported_as_passed(self):
+        """2026-12-08 review: unittest counts a skipped test as run, and the PR said all of them passed."""
+        self.approved_plan()
+        suite = verified_suite()
+        suite["counts"].update(skips=1, skipped=["test_tool.Tool.test_bash"])
+        code, out = self.submit(suite=lambda project, head: {**suite, "touched_tests": []})
+        self.assertEqual(code, 0, out)
+        body = self.gh_fake.created_bodies[0]
+        self.assertIn("| Unit suite | 4 tests passed |", body)
+        self.assertIn("| Skipped tests | 1, also skipped on main |", body)
+
     def test_advancing_main_is_merged_in_the_owned_tree_before_verification(self):
         self.approved_plan()
         shared = self.dir / "shared"

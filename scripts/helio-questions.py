@@ -251,6 +251,8 @@ def reconcile_pending(db):
    if channel.get('guild_id')!=origin['guild_id']:
     continue
    ancestors={origin['channel_id']}
+   if origin['channel_id'] in ignored:  # a DM too: the ignore list is the one channel rule DMs share
+    continue
    if origin['guild_id'] is None:
     if channel.get('type') not in (1,3) or (author!=OWNER and author not in trusted_ids):
      continue

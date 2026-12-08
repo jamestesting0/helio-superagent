@@ -69,8 +69,9 @@ def environment(home: Path, uid: int, probe=database_probe, identify=discord_bot
         raise RunError(f"BOT_BETA_TOKEN belongs to bot {actual or 'unknown'}, not Elo Beta (HELIO_BETA_BOT_ID={expected or 'unset'})")
     python=(home/'PythonProjects/elo-bot').resolve()/'.venv/bin/python'
     if not python.is_file() or not os.access(python,os.X_OK):raise RunError('isolated beta Python is unavailable')
-    # The login decides what beta can touch: whatever the code does, it cannot reach production data. The probe gets
-    # the very URI beta will get, not the file again, which could have changed meanwhile.
+    # Beta's own database login reaches elo_beta only, whatever its code does. (Any code in the isolated runtime can
+    # still ask the production read broker with a current trusted message; that boundary is the broker's.) The probe
+    # gets the very URI beta will get, not the file again, which could have changed meanwhile.
     try:safe,detail=probe(str(python),restricted)
     except RunError:raise
     except Exception as error:raise RunError(f'could not check the beta database login ({type(error).__name__})') from None

@@ -348,6 +348,18 @@ def answer(home, session, ctx, baseline, target, timeout):
                     timeout=f'{timeout + 15}s')
 
 
+def note_modal(home, profile, result):
+    """The fields of the form an Elo Beta command or control just opened. `form` fills only that form: a dialog QA did
+    not open this way could be another bot's, such as production Elo Bot's."""
+    sessions = load_sessions(home)
+    if profile in sessions:
+        if result.get('state') == 'modal':
+            sessions[profile]['modal'] = result.get('fields') or []
+        else:
+            sessions[profile].pop('modal', None)
+        save_sessions(home, sessions)
+
+
 def remember(home, profile, message):
     """The message whose controls were used last; a form opened from it edits that message."""
     sessions = load_sessions(home)
@@ -492,6 +504,7 @@ return editorText();"""))
         raise Refused(f'QA_NOT_SENT Discord kept the command in the message box ({hint or left!r})')
     save_sessions(home, {**load_sessions(home), profile: entry})
     result = answer(home, session, ctx, baseline, None, timeout)
+    note_modal(home, profile, result)
     remember(home, profile, result.get('message_id'))
     return finish(home, {**result, **({'warning': warning} if warning else {})}, session, ctx, screenshot)
 
@@ -516,7 +529,9 @@ return mark(acc&&[...acc.querySelectorAll('[role=combobox],[aria-haspopup=listbo
         tok = find(session, ctx, f"""const end=Date.now()+4000;while(Date.now()<end){{const o=[...document.querySelectorAll('[role=option]')].find(o=>o.innerText.trim().split('\\n')[0]==={json.dumps(option)});
 if(o)return mark(o,t);await new Promise(r=>setTimeout(r,150));}}return null;""", f'option {option!r}')
         act('click', session, ctx, tok)
-    return finish(home, answer(home, session, ctx, baseline, message, timeout), session, ctx, screenshot)
+    result = answer(home, session, ctx, baseline, message, timeout)
+    note_modal(home, profile, result)
+    return finish(home, result, session, ctx, screenshot)
 
 
 def _norm(text):
@@ -526,9 +541,14 @@ def _norm(text):
 def form(home, profile, fields, submit, timeout, screenshot, message=None):
     entry = session_for(home, profile)
     session, target = entry['session'], message or entry.get('last_message')
-    require_beta_message(home, entry['channel'], target)
+    opened = entry.get('modal')
+    if opened is None:
+        raise Refused('no form opened by an Elo Beta command or control in this session; open it with run, click or select '
+                      'first; nothing was typed')
     ctx, _ = sync(session)
     names = evaluate(session, ctx, page("const d=document.querySelector('[role=dialog]');return JSON.stringify(d?fields(d).map(fieldName):[]);"))
+    if names != opened:
+        raise Refused(f'the open form has fields {names}, not the {opened} Elo Beta opened; nothing was typed')
     plan = []
     for label, value in fields:
         index = next((n for n, name in enumerate(names) if _norm(name) and _norm(name).startswith(_norm(label))), None)
@@ -544,7 +564,9 @@ def form(home, profile, fields, submit, timeout, screenshot, message=None):
     tok = find(session, ctx, f"""const d=document.querySelector('[role=dialog]');return mark(d&&[...d.querySelectorAll('button')].find(b=>b.innerText.trim()==={json.dumps(submit)}),t);""",
                f'form button {submit!r}')
     act('click', session, ctx, tok)
-    return finish(home, answer(home, session, ctx, baseline, target, timeout), session, ctx, screenshot)
+    result = answer(home, session, ctx, baseline, target, timeout)
+    note_modal(home, profile, result)
+    return finish(home, result, session, ctx, screenshot)
 
 
 def read(home, profile, message, screenshot):
