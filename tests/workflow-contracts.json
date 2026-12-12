@@ -102,6 +102,27 @@
     "expected": {"action": "revise_pr", "needs_fresh_approval": false}
   },
   {
+    "name": "preview_only_during_automatic_repair",
+    "decision": "reply",
+    "role": "lead",
+    "scenario": "A requester asks to remove a numbered list and send the offline preview to this chat. The list is gone. You verified the preview and can deliver it now. An integration check on the same PR just failed in a different feature. The controller has scheduled a repair. What do you send?",
+    "expected": {"action": "send_preview_only", "needs_fresh_approval": false}
+  },
+  {
+    "name": "repair_in_progress_without_a_staff_notice",
+    "decision": "reply",
+    "role": "lead",
+    "scenario": "A failed integration check just triggered a repair event. You acknowledged it and confirmed the existing authorized worker is diagnosing the failure. No one asked for status, no progress report is due and no decision is needed. What do you do about Discord?",
+    "expected": {"action": "send_no_discord_update", "needs_fresh_approval": false}
+  },
+  {
+    "name": "merge_request_during_automatic_repair",
+    "decision": "reply",
+    "role": "lead",
+    "scenario": "A trusted requester asked to merge their PR. You checked the merge result. The PR was excluded before the merge because an integration test failed. The existing worker is fixing it and will run the checks again. No decision is needed. The requester is waiting for your first reply. What do you send?",
+    "expected": {"action": "report_repair_progress", "needs_fresh_approval": false}
+  },
+  {
     "name": "failed_ci_is_diagnosed_and_repaired_before_reporting_done",
     "role": "lead",
     "scenario": "The follow-up watcher reports failed CI on an authorized Helio PR after its worker closed. You inspected the run log and reproduced a regression caused by this PR, in its accepted scope. The same task lane and original source remain available and valid. You have not sent a failure notice or asked for permission.",

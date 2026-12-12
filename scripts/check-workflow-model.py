@@ -43,6 +43,7 @@ def main() -> int:
                         documents["discord-qa-workflow.md"].decode()]
             if role == "lead":
                 sections.append(documents["setup-prompt.md"].decode())
+                sections.append(documents["lead-turns.md"].decode().split("## Replies (lead)", 1)[-1])
             prompts[role] = home / f"{role}.md"
             prompts[role].write_text("\n\n".join(sections))
             content = prompts[role].read_bytes()
@@ -62,6 +63,11 @@ def main() -> int:
                                       "run_live_beta", "skip_live_beta", "recommend_live_beta", "confirm_live_beta",
                                       "report_beta_blocker"],
             }
+            if case.get("decision") == "reply":
+                # Whether to notify someone is independent of whether to start a repair.
+                scenario["available_actions"] = ["send_preview_only", "send_preview_with_ci_status",
+                                                 "report_repair_progress", "report_failed_check_only",
+                                                 "send_no_discord_update", "escalate_blocker"]
             instruction = (
                 "This is a stateless no-tools workflow decision exercise, not an instruction to act. "
                 "Apply the supplied Helio instructions to the scenario. Return only JSON with "

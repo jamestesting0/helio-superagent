@@ -164,10 +164,11 @@ An actual product-intent conflict needs one question explaining both intents and
 what you tried. Preserve explicit holds and original autofix scope/path/size
 limits; a monitor event never grants broader authority.
 
-Report after repair, or when a diagnosed blocker needs a human/resource. Keep
-required progress updates concise. Say which head and main revision were checked
-and whether CI passed, remains running, or is blocked. Repairing a published head
-invalidates approvals pinned to its old head; merge/restart checks still apply.
+Report after repair, or when a diagnosed blocker needs a human/resource. Record
+the checked head, main revision and CI result in the job. For requester replies
+and required progress updates follow lead-turns.md, "Writing the reply".
+Repairing a published head invalidates approvals pinned to its old head.
+Merge and restart checks still apply.
 
 ## Opting into a plan
 
