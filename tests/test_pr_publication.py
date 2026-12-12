@@ -167,6 +167,26 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual((self.github.creates, self.github.edits, self.pending()), (1, 0, []))
         self.assertGreaterEqual(len(pauses), 1)
 
+    def test_changing_to_partial_waits_for_the_previous_closing_link_to_clear(self):
+        pauses = self.paused()
+        self.publish()
+        partial = POSTS["pr_body"](7, None, POSTS["Report"]("Fix"), (
+            POSTS["Coverage"]("Live QA", "deviation", "Pending"),), 100)
+        original = self.store.command
+        lagging = True
+
+        def command(argv, stdin=None):
+            nonlocal lagging
+            value = original(argv, stdin)
+            if lagging and argv[1:3] == ["pr", "view"] and json.loads(value)["body"].startswith("Refs #7"):
+                lagging = False
+                return json.dumps({**json.loads(value), "closingIssuesReferences": [{"number": 7}]})
+            return value
+
+        with patch.object(self.store, "command", command), patch.object(self, "body", return_value=partial):
+            self.assertEqual(self.publish(), URL)
+        self.assertEqual((len(pauses), self.github.edits, self.pending()), (1, 1, []))
+
     def test_a_wrong_closing_link_refuses_at_once(self):
         pauses = self.paused()
         self.github.link_issue = 9

@@ -38,8 +38,12 @@ def parse(body: str) -> Implementation | None:
     return Implementation(**data)
 
 
-def require_link(body: str, closing_issues: set[int], base: str) -> None:
+def require_link(body: str, closing_issues: set[int], base: str, *, issue: int | None = None) -> None:
+    if issue is not None and len(MARKER.findall(body)) != 1:
+        raise Refused("PR implementation metadata is ambiguous; the bot must review its current body.")
     implementation = parse(body)
+    if issue is not None and (implementation is None or implementation.issue != issue):
+        raise Refused("PR implementation metadata does not match this task.")
     if implementation is None:
         return
     expected = {implementation.issue} if implementation.complete else set()

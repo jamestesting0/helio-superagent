@@ -167,6 +167,26 @@ esac
 
 
 class LaneLifecycleTests(LifecycleCase):
+    def test_pending_live_qa_can_hand_off_and_resume_without_closing_the_issue(self):
+        posts = fixture.publication.POSTS
+        body = posts["pr_body"](7, None, posts["Report"]("Fix"), (
+            posts["Coverage"]("Live QA", "deviation", "Waiting for the requested run"),), 100)
+        with patch.object(self.custody.publication, "body", return_value=body):
+            self.custody.publish()
+        pull = self.custody.pull()
+        with patch.object(self.custody, "pull", return_value=pull):
+            for invalid in (pull, {**pull, "body": "", "closingIssuesReferences": []},
+                            {**pull, "body": body + body, "closingIssuesReferences": []},
+                            {**pull, "body": posts["LINK"]["marker"](8, None, False), "closingIssuesReferences": []}):
+                self.custody.pull.return_value = invalid
+                with self.subTest(invalid=invalid["closingIssuesReferences"]):
+                    self.assertEqual(self.hand_off(self.custody.verification)[0], 2)
+                    self.assertIsNone(self.wait().data["receipt"])
+            self.custody.pull.return_value = {**pull, "closingIssuesReferences": []}
+            code, line = self.hand_off(self.custody.verification)
+            self.assertEqual((code, line.split()[0]), (0, "PR_CUSTODY_ACK"), line)
+            fixture.C["wake_ready"](self.custody.store, self.wait(), self.custody.run)
+
     def test_issue_clarified_before_submit_hands_off_with_the_scope_submit_verified(self):
         self.edit_issue("Confirmed requirements\n- Round to whole seconds.", "Owner answered: whole seconds.")
         code, line = self.hand_off(self.custody.submit())

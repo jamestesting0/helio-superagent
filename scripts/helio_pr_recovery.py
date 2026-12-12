@@ -25,7 +25,6 @@ P = runpy.run_path(str(HERE / "helio_pr_phase.py"))
 CI = runpy.run_path(str(HERE / "helio_pr_recovery_ci.py"))
 A = runpy.run_path(str(HERE / "helio_pr_recovery_actions.py"))
 READINESS = runpy.run_path(str(HERE / "helio_pr_readiness.py"))
-LINK = runpy.run_path(str(HERE / "helio_issue_link.py"))
 SYNC = runpy.run_path(str(HERE / "helio_issue_sync.py"))
 E = runpy.run_path(str(HERE / "helio_pr_escalation.py"))
 POLICY = runpy.run_path(str(HERE / "helio_runtime_policy.py"))
@@ -45,10 +44,7 @@ def exact_pull(store: Store, wait: Wait, run: Runner) -> DetailedPull:
     if (pull.get("url"), pull.get("headRefName"), pull.get("baseRefName"), pull.get("isCrossRepository")) != (
             wait.data["pr"], wait.data["branch"], "main", False):
         raise S["Refused"]("canonical PR identity changed; reconcile its authorized publication")
-    marker = LINK["parse"](pull.get("body") or "")
-    if marker is None or marker.issue != wait.issue or wait.issue not in {
-            item["number"] for item in pull.get("closingIssuesReferences", [])}:
-        raise S["Refused"]("canonical PR relationship changed")
+    P["require_relationship"](pull, wait.issue)
     candidates = json.loads(run(["gh", "pr", "list", "--repo", store.repo, "--state", "open", "--base", "main",
                                   "--limit", "10000", "--json",
                                   "number,url,headRefName,isCrossRepository,closingIssuesReferences"]))

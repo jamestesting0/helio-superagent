@@ -52,16 +52,16 @@ pause = time.sleep
 
 
 def settle_link(store: Store, change: dict, pull: dict) -> dict:
-    """GitHub fills closingIssuesReferences after creating the PR. Wait only while the marker is complete and
-    correct and the set is still empty; every reread rechecks identity and body. Anything else is decided at once."""
+    """GitHub can lag when adding or removing this task's closing link. Never wait on a different issue."""
     body = pull.get("body") or ""
     for _ in range(LINK_READS):
         try:
             marker = LINK["parse"](body)
         except LINK["Refused"]:
             return pull
-        if (len(LINK["MARKER"].findall(body)) != 1 or marker is None or not marker.complete
-                or marker.issue != change["issue"] or pull.get("closingIssuesReferences")):
+        links = {item["number"] for item in pull.get("closingIssuesReferences") or []}
+        if (len(LINK["MARKER"].findall(body)) != 1 or marker is None or marker.issue != change["issue"]
+                or links != (set() if marker.complete else {marker.issue})):
             return pull
         pause(LINK_DELAY)
         pull = view(store, change["url"])
@@ -72,13 +72,9 @@ def settle_link(store: Store, change: dict, pull: dict) -> dict:
 
 
 def relationship(pull: dict, issue: int) -> None:
-    if len(LINK["MARKER"].findall(pull.get("body") or "")) != 1:
-        raise Refused("PR implementation metadata is ambiguous; the bot must review its current body.")
     try:
-        marker = LINK["parse"](pull.get("body") or "")
-        if marker is None or marker.issue != issue:
-            raise Refused("PR implementation metadata does not match this task.")
-        LINK["require_link"](pull["body"], {item["number"] for item in pull.get("closingIssuesReferences", [])}, "main")
+        LINK["require_link"](pull.get("body") or "", {item["number"] for item in pull["closingIssuesReferences"]},
+                            "main", issue=issue)
     except LINK["Refused"] as error:
         raise Refused(str(error), "pr_relationship", True) from error
 

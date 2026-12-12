@@ -25,6 +25,7 @@ S = runpy.run_path(str(HERE / "helio_pr_recovery_store.py"))
 V = runpy.run_path(str(HERE / "helio_pr_verification.py"))
 AUTH = runpy.run_path(str(HERE / "helio_pr_authority.py"))
 WORK = runpy.run_path(str(HERE / "helio-work.py"))
+LINK = runpy.run_path(str(HERE / "helio_issue_link.py"))
 FORMAT = runpy.run_path(str(HERE / "helio_issue_format.py"))
 Runner = Callable[[list[str]], str]
 
@@ -205,6 +206,14 @@ def start(store: Store, wait: Wait, run: Runner) -> Wait:
     }))
 
 
+def require_relationship(pull: dict, issue: int) -> None:
+    try:
+        LINK["require_link"](pull.get("body") or "", {item["number"] for item in pull["closingIssuesReferences"]},
+                            pull["baseRefName"], issue=issue)
+    except LINK["Refused"] as error:
+        raise S["Refused"](str(error)) from error
+
+
 def handoff(store: Store, wait: Wait, identity: str, run: Runner) -> Wait:
     if wait.data["started_session"] is None:
         raise S["Refused"]("phase start has not been acknowledged")
@@ -227,11 +236,11 @@ def handoff(store: Store, wait: Wait, identity: str, run: Runner) -> Wait:
                                   "verification": identity})
     access(store, updated, run)
     pull = json.loads(run(["gh", "pr", "view", pr, "--repo", store.repo, "--json",
-                           "state,headRefOid,headRefName,baseRefName,isCrossRepository,closingIssuesReferences"]))
+                           "state,headRefOid,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences"]))
     if (pull["state"], pull["headRefOid"], pull["headRefName"], pull["baseRefName"], pull["isCrossRepository"]) != (
-            "OPEN", context["head"], context["branch"], "main", False) or wait.issue not in {
-                item["number"] for item in pull.get("closingIssuesReferences", [])}:
+            "OPEN", context["head"], context["branch"], "main", False):
         raise S["Refused"]("canonical PR no longer represents this verified task")
+    require_relationship(pull, wait.issue)
     current = lane(store, wait)
     tree = current["cwd"]
     dirty = run(["git", "-C", tree, "status", "--porcelain", "--untracked-files=all"])
