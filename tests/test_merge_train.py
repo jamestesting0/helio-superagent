@@ -348,6 +348,35 @@ class MergeTrainTests(Case):
         self.binds.clear()
         self.assertTrue(TRAIN["run"](self.world, first["id"])[-1].startswith("MERGE_TRAIN_DONE"))
 
+    def test_failed_pr_checks_before_planning_follow_the_existing_repair(self):
+        self.gh.open_pr(84, "a.py", "x = 1\n")
+        self.failing.add(84)
+        blocked = self.plan(84, restart=False)
+        self.assertEqual(blocked["members"], [])
+        self.assertEqual(blocked["next"], "helio followups check")
+        with self.assertRaises(TRAIN["TrainError"]):
+            TRAIN["drop"](self.world, blocked["id"], 84)
+        self.assertEqual(self.gh.runs, [])
+        self.assertEqual(TRAIN["followups"](self.state, REPO, lambda n: "FOLLOWUP_PR_REPAIR {}"), [])
+        self.failing.clear()
+        [notice] = TRAIN["followups"](self.state, REPO, lambda n: "FOLLOWUP_PR_READY {}")
+        self.assertEqual(json.loads(notice.split(" ", 1)[1])["next"],
+                         "helio merge plan --pr 84 --request 400 --channel 300")
+        self.assertEqual(TRAIN["followups"](self.state, REPO, lambda n: "FOLLOWUP_PR_READY {}"), [])
+
+    def test_single_candidate_test_failure_hands_off_without_planning_an_empty_train(self):
+        self.gh.open_pr(84, "a.py", "x = 1\n")
+        self.gh.ci_conclusions = ["failure"]
+        blocked = self.plan(84, restart=False)
+        self.assertEqual(blocked["members"], [84])
+        lines = TRAIN["drop"](self.world, blocked["id"], 84)
+        self.assertTrue(any(line.startswith("MERGE_TRAIN_REPAIR ") for line in lines))
+        self.assertEqual(len(self.gh.runs), 1)
+        self.assertEqual(self.gh.merges, [])
+        self.assertEqual(TRAIN["followups"](self.state, REPO, lambda n: "FOLLOWUP_PR_REPAIR {}"), [])
+        [notice] = TRAIN["followups"](self.state, REPO, lambda n: "FOLLOWUP_PR_READY {}")
+        self.assertIn('"pr":84', notice)
+
     def test_a_combined_ci_failure_blocks_and_dropping_the_breaking_pr_replans_the_rest(self):
         self.gh.open_pr(18, "a.py", "x = 1\n")
         self.gh.open_pr(20, "b.py", "y = 1\n")
@@ -399,6 +428,8 @@ class MergeTrainTests(Case):
         blocked = self.plan(18)
         self.assertIn("CI did not run Integration tests", blocked["reason"])
         self.assertTrue(blocked["next"].startswith(f"helio merge retry --train {blocked['id']}"))
+        with self.assertRaises(TRAIN["TrainError"]):
+            TRAIN["drop"](self.world, blocked["id"], 18)
         self.gh.jobs = ("Unit tests", "Integration tests")
         lines = TRAIN["retry"](self.world, blocked["id"])
         ready = json.loads(next(line for line in lines if line.startswith("MERGE_TRAIN_READY")).split(" ", 1)[1])

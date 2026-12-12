@@ -405,8 +405,13 @@ def finish_blocked(world: World, train: dict, reason: str) -> list[str]:
     # Only a failing test implicates a PR. CI that never ran a kind of test, never started or ran out of time says
     # nothing about the PRs, so the same train is re-planned once its cause is fixed instead of dropping anyone.
     tests_failed = bool((train.get("ci") or {}).get("tests_failed"))
-    next_step = (f"helio merge drop --train {train['id']} --pr N  (after reading the failed log)" if tests_failed or
-                 not train["members"] else f"helio merge retry --train {train['id']}  (no test failed; once the cause is fixed)")
+    if not train["members"]:
+        # Already excluded during screening. Followups track readiness and resume the original request.
+        next_step = "helio followups check"
+    elif tests_failed:
+        next_step = f"helio merge drop --train {train['id']} --pr N  (after reading the failed log)"
+    else:
+        next_step = f"helio merge retry --train {train['id']}  (no test failed; once the cause is fixed)"
     return [line("MERGE_TRAIN_BLOCKED", {"id": train["id"], "reason": reason, "excluded": train["excluded"],
                                          "members": [m["pr"] for m in train["members"]], "run": train.get("run"),
                                          "next": next_step})]
@@ -889,16 +894,22 @@ def drop(world: World, train_id: str, number: int) -> list[str]:
     train = load(world, train_id)
     if train["status"] != "blocked":
         raise TrainError(f"merge train {train_id} is {train['status']}; only a blocked train is re-planned")
+    member = next((m for m in train["members"] if m["pr"] == number), None)
+    if member is None or not (train.get("ci") or {}).get("tests_failed"):
+        raise TrainError(f"PR #{number} was not part of a failed combined test run")
     rest = [m["pr"] for m in train["members"] if m["pr"] != number]
-    if not rest:
-        raise TrainError("nothing would be left to merge")
-    head = next(m["head"] for m in train["members"] if m["pr"] == number)
-    item = {"pr": number, "head": head, "kind": "ci", "reason": f"broke the combined tests ({train.get('ci_failure') or 'CI failed'})"}
+    item = {"pr": number, "head": member["head"], "kind": "ci", "reason": f"broke the combined tests ({train.get('ci_failure') or 'CI failed'})"}
     count, evidence = excluded_again(world, train["request"], number, item["reason"])
     lines = [line("MERGE_TRAIN_DROPPED", {"id": train_id, "pr": number, "times": count}), hand_off(world, train, item)]
     if count == 2:
         lines.append(line("MERGE_TRAIN_OWNER", {"pr": number, "evidence": evidence,
                                                 "reason": "it broke the combined tests twice; tell the owner once with both runs"}))
+    if not rest:
+        # Keep the last PR eligible for the same readiness follow-up as every other exclusion.
+        train["members"] = []
+        train["excluded"].append(item)
+        save(world, train)
+        return lines
     retry = {**train, "id": uuid.uuid4().hex[:20], "created_at": world.now(), "carried": [*train["excluded"], item]}
     return lines + plan(world, rest, None, train["restart"], train["request"], train["channel"], train["reply_to"], retry)
 
@@ -938,6 +949,7 @@ def hand_off(world: World, train: dict, item: dict) -> str:
         wait = recovery["S"]["load"](store, issue)
         if wait is None or wait.data.get("terminal") or wait.data.get("pr") != url:
             continue
+        item["repair_issue"] = issue
         key = hashlib.sha256(json.dumps([train["request"], item["pr"], item.get("head"), train.get("candidate"),
                                          item["reason"]]).encode()).hexdigest()
         detail = f"Merge train {train['id']} left this PR out: it {item['reason']}. Fix it on its branch and verify again"
@@ -975,6 +987,7 @@ def followups(state: Path, repo: str, readiness: Callable[[int], str]) -> list[s
             verb = "reask" if "ships" not in train else "run"
             lines.append(line("MERGE_TRAIN_RESUME", {"id": train["id"], "reason": "the release broker is now up to date",
                                                      "next": f"helio merge {verb} --train {train['id']}"}))
+    issues = None
     for train in trains(world, ("done", "stopped", "blocked")):
         for item in train["excluded"]:
             key = (train["request"], item["pr"])
@@ -987,6 +1000,16 @@ def followups(state: Path, repo: str, readiness: Callable[[int], str]) -> list[s
             if row and (row["followed"] or row["count"] >= 2):
                 continue
             try:
+                # The PR's own checks can be green throughout a failed combined run.
+                # Wait for the worker's verified handoff before consuming the one follow-up.
+                if "repair_issue" in item:
+                    if issues is None:
+                        issues = runpy.run_path(str(HERE / "helio_issues.py"))
+                    wait = issues["PR_RECOVERY_STORE"]["load"](issues["Issues"](repo, state), item["repair_issue"])
+                    if (not wait or wait.data.get("pr") != f"https://github.com/{repo}/pull/{item['pr']}"
+                            or wait.data.get("acknowledgment") != wait.generation
+                            or wait.data["status"] not in ("ready", "settled")):
+                        continue
                 ready = readiness(item["pr"]).startswith(("FOLLOWUP_PR_READY", "PR_MERGED"))
             except (RuntimeError, OSError, ValueError, TrainError):
                 continue

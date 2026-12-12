@@ -286,6 +286,16 @@ class CustodyTests(unittest.TestCase):
         self.assertEqual(wait.data["pending"], json.loads(result.split(" ", 1)[1])["repair"])
         self.assertTrue(any("Merge train t1 left this PR out" in n["detail"] for n in wait.data["notices"]))
 
+        # A PR's own checks can still be green while the combined candidate is being repaired.
+        train["save"](world, {"id": "t1", "repo": world.repo, "status": "blocked", "request": "400",
+                              "channel": "300", "restart": False, "excluded": [item]})
+        ready = lambda _: "FOLLOWUP_PR_READY {}"
+        self.assertEqual(train["followups"](world.state, world.repo, ready), [])
+        S["save"](self.world.store, replace(wait, data={**wait.data, "status": "ready", "pending": None,
+                                                       "intent": None, "acknowledgment": wait.generation}))
+        [notice] = train["followups"](world.state, world.repo, ready)
+        self.assertTrue(notice.startswith("MERGE_TRAIN_FOLLOWUP "), notice)
+
     def test_a_repair_queued_for_a_slot_is_an_owner_only_incident_never_an_owner_question(self) -> None:
         """Gate review 2026-11-13: a real queued launch still asked the owner after 91 minutes."""
         self.world.mode = "assertion"
