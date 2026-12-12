@@ -9,8 +9,8 @@ Helio session starts in that checkout, so the lead and all lanes pick it up.
 | `memory.enabled` | `true` | Helio keeps long-term memory |
 | `memory.agent` | `EloBot` | The memory identity Helio shares with the EloBot assistant. `agent/helpers/knowledge-setup.py` refuses to start unless this is set, and links it to `~/.omo/memory/agents/elobot-ec289b4c` |
 | `memory.sync.enabled` | `false` | Memory stays local; the repo's `memory/` snapshot is the deliberate export |
-| `[native].categories.deep-low` | `chatgpt-subscription/gpt-6.1-terra`, reasoning high | Model for routine delegated work inside a session |
-| `[native].categories.deep-high` | `chatgpt-subscription/gpt-6.1-sol`, reasoning high | Model for hard delegated decisions |
+| `[native].categories.deep-low` | `chatgpt-subscription/gpt-6.3-astra`, reasoning medium | Model for routine delegated work inside a session |
+| `[native].categories.deep-high` | `chatgpt-subscription/gpt-6.3-astra`, reasoning high | Model for hard delegated decisions |
 
 ## settings.json: keep Helio's monitors awake
 
@@ -23,6 +23,8 @@ messages. Helio raises them to the maximum (3600 wakes an hour, budget 100)
 and its lead re-arms any monitor omo still pauses.
 
 ## Where each model is chosen
+
+The lead and workers default to `chatgpt-subscription/gpt-6.3-astra` with low reasoning.
 
 | Session | Set in |
 |---|---|

@@ -12,21 +12,21 @@
   "[native]": {
     "categories": {
       "deep-low": {
-        "model": "chatgpt-subscription/gpt-6.1-terra",
-        "reasoning": "high",
+        "model": "chatgpt-subscription/gpt-6.3-astra",
+        "reasoning": "medium",
         "models": [
           {
-            "model": "chatgpt-subscription/gpt-6.1-terra",
-            "reasoning": "high"
+            "model": "chatgpt-subscription/gpt-6.3-astra",
+            "reasoning": "medium"
           }
         ]
       },
       "deep-high": {
-        "model": "chatgpt-subscription/gpt-6.1-sol",
+        "model": "chatgpt-subscription/gpt-6.3-astra",
         "reasoning": "high",
         "models": [
           {
-            "model": "chatgpt-subscription/gpt-6.1-sol",
+            "model": "chatgpt-subscription/gpt-6.3-astra",
             "reasoning": "high"
           }
         ]
