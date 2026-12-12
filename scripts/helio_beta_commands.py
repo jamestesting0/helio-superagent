@@ -15,6 +15,8 @@ import ast, difflib, json, os, re, subprocess, urllib.error, urllib.request
 from pathlib import Path
 
 API = 'https://discord.com/api/v10'
+EDITOR = '[role=textbox][data-slate-editor][aria-label^="Message "]'
+COMPOSER = f"(()=>{{const boxes=document.querySelectorAll('{EDITOR}');return boxes.length===1?boxes[0]:null;}})()"
 
 
 class CommandsError(Exception): pass
@@ -227,24 +229,21 @@ def classify(source_root: Path, depth: int = 4):
     return result
 
 
-def mentions(commands):
-    out = {}
-    for command in commands:
-        if command.get('type', 1) != 1:
-            continue
-        name, cid = command['name'], command['id']
-        nested = [o for o in command.get('options') or [] if o.get('type') in (1, 2)]
-        if not nested:
-            out[name] = f'</{name}:{cid}>'
-        for option in nested:
-            if option['type'] == 1:
-                out[f"{name} {option['name']}"] = f"</{name} {option['name']}:{cid}>"
-            else:
-                for sub in option.get('options') or []:
-                    if sub.get('type') == 1:
-                        path = f"{name} {option['name']} {sub['name']}"
-                        out[path] = f'</{path}:{cid}>'
-    return dict(sorted(out.items()))
+def command_paths(command):
+    """Each slash command path and its options, including grouped subcommands."""
+    name = command['name']
+    options = command.get('options') or []
+    nested = [o for o in options if o.get('type') in (1, 2)]
+    if not nested:
+        yield name, options
+    for option in nested:
+        path = f"{name} {option['name']}"
+        if option['type'] == 1:
+            yield path, option.get('options') or []
+        else:
+            for sub in option.get('options') or []:
+                if sub.get('type') == 1:
+                    yield f"{path} {sub['name']}", sub.get('options') or []
 
 
 def source_root():
@@ -269,10 +268,16 @@ def placement(table, source):
 def collect(token, channel):
     app = call(token, 'GET', '/oauth2/applications/@me')['id']
     guild = call(token, 'GET', f'/channels/{channel}').get('guild_id')
-    commands = {c['name']: c for c in call(token, 'GET', f'/applications/{app}/commands')}
+    registered = call(token, 'GET', f'/applications/{app}/commands')
     if guild:
-        commands.update({c['name']: c for c in call(token, 'GET', f'/applications/{app}/guilds/{guild}/commands')})
-    return guild, mentions(commands.values())
+        registered += call(token, 'GET', f'/applications/{app}/guilds/{guild}/commands')
+    commands = {c['name']: c for c in registered if c.get('type', 1) == 1}
+    mentions, options = {}, {}
+    for command in commands.values():
+        for path, fields in command_paths(command):
+            mentions[path] = f"</{path}:{command['id']}>"
+            options[path] = fields
+    return dict(sorted(mentions.items())), options
 
 
 def _state(home, name):
@@ -324,7 +329,7 @@ def mention(token, home, table, test_channel, target, channel):
 
 def paste_expression(text):
     """A paste event into Discord's editor: it goes through the editor's own model, so options and pickers update."""
-    return ("(()=>{const t=document.querySelector('[role=textbox][data-slate-editor]');if(!t)return 'NO_EDITOR';"
+    return (f"(()=>{{const t={COMPOSER};if(!t)return 'NO_EDITOR';"
             f"const d=new DataTransfer();d.setData('text/plain',{json.dumps(text)});"
             "const e=new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true});t.dispatchEvent(e);"
             "return e.defaultPrevented?'PASTED':'NOT_HANDLED';})()")
@@ -346,7 +351,7 @@ def main(action, target=None, channel=None, home=Path.home()):
     if action == 'delete':
         print(f'Deleted {delete_mentions(token, home)} command mention message(s).')
         return 0
-    _, mentions_by_path = collect(token, test_channel)
+    mentions_by_path, _ = collect(token, channel)
     table = placement(mentions_by_path, source_root())
     if action == 'list':
         print(json.dumps(table, indent=2))

@@ -137,6 +137,26 @@ class ClassifyTests(unittest.TestCase):
         self.assertIn('may only work in the channel it belongs to (compares x)', json.loads(out.getvalue())['warning'])
 
 
+class RegistrationTests(unittest.TestCase):
+    def test_grouped_options_and_mentions_use_the_same_guild_override(self):
+        option = {'name': 'player', 'type': 6, 'required': True}
+        responses = {
+            '/oauth2/applications/@me': {'id': '1'},
+            '/channels/10': {'guild_id': '2'},
+            '/applications/1/commands': [{'id': '3', 'name': 'match'}, {'id': '4', 'name': 'help'}],
+            '/applications/1/guilds/2/commands': [
+                {'id': '5', 'name': 'match', 'options': [
+                    {'type': 2, 'name': 'base', 'options': [{'type': 1, 'name': 'scout', 'options': [option]}]},
+                    {'type': 1, 'name': 'queue'}]},
+                {'id': '6', 'name': 'help', 'type': 2}],
+        }
+        with patch.dict(m['collect'].__globals__, {'call': lambda token, method, path: responses.pop(path)}):
+            mentions, fields = m['collect']('t', '10')
+        self.assertEqual(mentions, {'help': '</help:4>', 'match base scout': '</match base scout:5>',
+                                    'match queue': '</match queue:5>'})
+        self.assertEqual(fields, {'help': [], 'match base scout': [option], 'match queue': []})
+
+
 class TokenTests(unittest.TestCase):
     def test_a_token_that_is_not_elo_betas_is_refused_before_any_command_is_posted(self):
         """2026-12-08 review: QA read BOT_BETA_TOKEN without the launcher's identity check."""

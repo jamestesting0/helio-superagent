@@ -16,7 +16,8 @@ Exit 3: input may have been sent without an observed answer; never resend, follo
 import contextlib, io, json, os, re, runpy, secrets, subprocess, time, traceback
 from pathlib import Path
 
-EDITOR = '[role=textbox][data-slate-editor]'
+COMMANDS = runpy.run_path(str(Path(__file__).with_name('helio_beta_commands.py')))
+EDITOR = COMMANDS['EDITOR']
 QA = ('qa-a', 'qa-b', 'qa-c')
 CHOICE_TYPES = {3, 4, 10}
 ID_TYPES = {6, 7, 8, 9}
@@ -32,10 +33,6 @@ class Refused(Exception):
 
 class Uncertain(Exception): code = 3
 class HumanHold(Exception): code = 4
-
-
-def _commands():
-    return runpy.run_path(str(Path(__file__).with_name('helio_beta_commands.py')))
 
 
 CONTEXTS, OBSERVATIONS = {}, {}
@@ -105,7 +102,7 @@ def evaluate(session, ctx, expression, timeout='60s'):
 
 
 # In-page helpers shared by every script: stable Discord hooks only (ids and roles, never hashed classes).
-PAGE = r"""
+PAGE = "const composer=()=>" + COMMANDS['COMPOSER'] + ";" + r"""
 const lis=()=>[...document.querySelectorAll('li[id^="chat-messages-"]')];
 const li=id=>lis().find(l=>l.id.endsWith('-'+id));
 const mid=l=>l.id.split('-').pop();
@@ -126,7 +123,7 @@ const view=l=>{const acc=l.querySelector('[id^="message-accessories-"]')||l;
   embeds:[...l.querySelectorAll('article')].map(a=>a.innerText),
   components:[...acc.querySelectorAll('button,[role=combobox],[aria-haspopup=listbox]')].map(b=>({type:b.getAttribute('aria-haspopup')||b.getAttribute('role')==='combobox'?'select':'button',label:(b.innerText||b.getAttribute('aria-label')||'').trim(),disabled:b.disabled||b.getAttribute('aria-disabled')==='true'}))};};
 const mark=(el,t)=>{if(!el)return null;el.scrollIntoView({block:'center'});el.setAttribute('data-helio-qa',t);return t;};
-const editorText=()=>{const e=document.querySelector('[role=textbox][data-slate-editor]');return e?e.innerText.replace(/\uFEFF/g,'').trim():null;};
+const editorText=()=>{const e=composer();return e?e.innerText.replace(/\uFEFF/g,'').trim():null;};
 """
 
 
@@ -223,7 +220,7 @@ def find(session, ctx, body, what):
 
 
 def rest(home):
-    m = _commands()
+    m = COMMANDS
     try:
         token = m['beta_token'](home)
     except m['CommandsError'] as error:  # before any input: a refusal, not an uncertain outcome
@@ -258,26 +255,6 @@ def in_scope(home, channel):
     m, token = rest(home)
     if where(m['call'], token, [channel], category).get(channel) != 'inside':
         raise Refused(f'channel {channel} is not verified inside the test category; nothing was done')
-
-
-def schema(m, token, channel):
-    """Registered option lists by command path, from Elo Beta's own command JSON."""
-    app = m['call'](token, 'GET', '/oauth2/applications/@me')['id']
-    guild = m['call'](token, 'GET', f'/channels/{channel}').get('guild_id')
-    commands = m['call'](token, 'GET', f'/applications/{app}/commands') + (
-        m['call'](token, 'GET', f'/applications/{app}/guilds/{guild}/commands') if guild else [])
-    out = {}
-    for command in commands:
-        options = command.get('options') or []
-        nested = [o for o in options if o.get('type') in (1, 2)]
-        if not nested:
-            out[command['name']] = options
-        for o in nested:
-            if o['type'] == 1:
-                out[f"{command['name']} {o['name']}"] = o.get('options') or []
-            for sub in (o.get('options') or []) if o['type'] == 2 else []:
-                out[f"{command['name']} {o['name']} {sub['name']}"] = sub.get('options') or []
-    return out
 
 
 def option_plan(options, given):
@@ -474,21 +451,37 @@ def discord_url(channel):
     return f"https://discord.com/channels/{os.environ['HELIO_ADMIN_GUILD']}/{channel}"
 
 
+def mention_finder(posted, path):
+    """Discord can paint the command's outer span over its text. Stay inside the one mention we posted."""
+    return rf"""const box=document.querySelector('li[id$="-{posted}"] [id^="message-content-"]');
+const spans=box?[...box.querySelectorAll('span,div')].filter(e=>!e.children.length&&e.innerText.trim().endsWith({json.dumps(path.split()[-1])})):[];
+const leaf=spans.at(-1);if(!leaf)return null;
+leaf.scrollIntoView({{block:'center'}});const r=leaf.getBoundingClientRect();
+const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+if(!hit||!box.contains(hit))return null;
+const label=hit.innerText.trim().replace(/^\//,'');
+return hit===leaf||label==={json.dumps(path)}?mark(hit,t):null;"""
+
+
 def run(home, profile, command, opts, channel, timeout, screenshot):
     entry = session_for(home, profile)
     channel = channel or entry['channel']
     in_scope(home, channel)
     m, token = rest(home)
     path = ' '.join(command.removeprefix('/').split())
-    plan = option_plan(schema(m, token, channel).get(path, []), opts)
+    mentions, options = m['collect'](token, channel)
+    plan = option_plan(options.get(path, []), opts)
     session = entry['session']
     ctx, observation = sync(session)
     ctx = goto(session, ctx, observation, channel, entry['channel'])
     entry['channel'] = channel
     present(session, ctx)
-    if evaluate(session, ctx, page("return editorText();")):
+    draft = evaluate(session, ctx, page("return editorText();"))
+    if draft is None:
+        raise Refused('could not identify a single Discord message box; nothing was sent')
+    if draft:
         raise Refused('the message box already holds a draft; clear it or send it before running another command')
-    table = m['placement'](m['collect'](token, os.environ['HELIO_TEST_CHANNEL'])[1], m['source_root']())
+    table = m['placement'](mentions, m['source_root']())
     posted_output = io.StringIO()
     try:
         with contextlib.redirect_stdout(posted_output):
@@ -497,15 +490,12 @@ def run(home, profile, command, opts, channel, timeout, screenshot):
         raise Refused(f'QA_MENTION_FAILED {error}') from None
     posted_line = json.loads(posted_output.getvalue())
     posted, warning = posted_line['message_id'], posted_line.get('warning')
-    bsk('wait-for-element', '--session', session, '--selector', f'li[id$="-{posted}"] [id^="message-content-"]', '--timeout', '20s')
-    last = path.split()[-1]
-    finder = f"""const box=document.querySelector('li[id$="-{posted}"] [id^="message-content-"]');
-const spans=box?[...box.querySelectorAll('span,div')].filter(e=>!e.children.length&&e.innerText.trim().endsWith({json.dumps(last)})):[];
-return mark(spans[spans.length-1],t);"""
     filling = page(f"""const end=Date.now()+4000;while(Date.now()<end){{const x=editorText();
 if(x&&x.includes({json.dumps('/' + path)}))return x;await new Promise(r=>setTimeout(r,150));}}return editorText()||'';""")
     filled = ''
     try:
+        bsk('wait-for-element', '--session', session, '--selector', f'li[id$="-{posted}"] [id^="message-content-"]', '--timeout', '20s')
+        finder = mention_finder(posted, path)
         # A mention click only fills this browser's message box; Discord can ignore a click made before it has
         # loaded the command, so up to three clicks are safe and nothing is sent.
         for _ in range(3):
@@ -534,6 +524,8 @@ if(o)return o.innerText.trim();await new Promise(r=>setTimeout(r,150));}return '
                 raise Refused(f"QA_OPTION_MISMATCH {step['name']}: top suggestion is {top!r}, not {step['value']!r}; nothing was sent")
         bsk('press', 'Tab', '--session', session, '--context', ctx, '--selector', EDITOR)
     readback = evaluate(session, ctx, page("return editorText();")) or ''
+    if f'/{path}' not in readback:
+        raise Refused(f'the message box no longer shows /{path}; nothing was sent')
     for step in plan:
         if step['name'] not in readback or (not step['value'].isdigit() and step['value'] not in readback):
             raise Refused(f"message box does not show {step['name']}={step['value']} ({readback!r}); nothing was sent")
@@ -641,7 +633,7 @@ def doctor(home, profile):
     history = m['call'](token, 'GET', f"/channels/{entry['channel']}/messages?limit=20") or []
     truth = {message['id']: message['author']['id'] == bot['id'] for message in history}
     got = evaluate(session, ctx, page(f"""const truth={json.dumps(truth)},bot={json.dumps(bot)};const l=lis();
-return JSON.stringify({{composer:!!document.querySelector('[role=textbox][data-slate-editor]'),messages:l.length,
+return JSON.stringify({{composer:!!composer(),messages:l.length,
 account:!!document.querySelector('[aria-label="User area"],section[class*="panels"]'),
 identity:Object.keys(truth).filter(id=>li(id)).map(id=>({{id,expected:truth[id],detected:isBot(li(id),bot),author:author(li(id)),author_id:authorId(li(id))}}))}});"""))
     wrong = [row for row in got['identity'] if row['expected'] != row['detected']]

@@ -245,6 +245,8 @@ class StrictBrowser:
             if argv[0] == 'evaluate' and self.media_loading:
                 self.media_loading = False
                 raise self.qa['Refused']('The media source changed; synchronize and replan', unexecuted=True)
+        if argv[0] == 'wait-for-element' and self.send_failure == 'mention timeout':
+            raise self.qa['Refused']('timed out waiting for mention')
         if argv[0] == 'screenshot' and '--context' in argv:
             raise self.qa['Refused']('invalid_params action conditions (--context, --depends-on, --observation, --expect) '
                                      'apply only to guarded browser actions and read (--context)', unexecuted=True)
@@ -322,6 +324,24 @@ class BrowserSkillContractTests(unittest.TestCase):
             code = qa['main'](namespace, home=home)
         return code, json.loads(out.getvalue().strip().splitlines()[-1]), browser
 
+    def test_mention_timeout_cleans_up_without_sending_the_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            qa = runpy.run_path(str(SCRIPT))
+            qa['save_sessions'](home, {'qa-a': {'session': 's1', 'channel': '100'}})
+            posted = []
+            def mention(*_args):
+                posted.append('555')
+                print('{"message_id":"555"}')
+
+            discord = {'collect': lambda *_a: ({'help': '</help:1>'}, {'help': []}),
+                       'placement': lambda *_a: {}, 'source_root': lambda: None,
+                       'mention': mention, 'delete_mentions': lambda *_a: posted.clear()}
+            code, out, browser = self.drive(home, args('run', 'help'), send_failure='mention timeout',
+                                            rest=lambda _home: (discord, 't'))
+            self.assertEqual((code, posted, browser.sent), (2, [], False), out)
+            self.assertIn('timed out', out['error'])
+
     def test_start_doctor_run_and_click_follow_browser_and_discord_rules(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -343,7 +363,7 @@ class BrowserSkillContractTests(unittest.TestCase):
                     return [{'id': '9', 'author': {'id': '88'}}, {'id': '8', 'author': {'id': '66'}}]
                 return {'id': '88', 'username': '.Elo Beta'}
 
-            discord = {'call': call, 'collect': lambda *_a: (None, {}), 'placement': lambda *_a: {}, 'source_root': lambda: None,
+            discord = {'call': call, 'collect': lambda *_a: ({'leaderboard': '</leaderboard:1>'}, {'leaderboard': LEADERBOARD}), 'placement': lambda *_a: {}, 'source_root': lambda: None,
                        'mention': mention, 'CommandsError': RuntimeError, 'delete_mentions': lambda *_a: 1,
                        'paste_expression': commands['paste_expression']}
             api = {'rest': lambda _home: (discord, 't')}
@@ -367,11 +387,10 @@ class BrowserSkillContractTests(unittest.TestCase):
             # Elo Beta's message not recognised on the page is caught before any command is sent.
             code, out, _ = drive(args('doctor'), detected=False, **api)
             self.assertEqual((code, out['state'], [row['id'] for row in out['wrong']]), (2, 'drift', ['9']), out)
-            leaderboard = {'schema': lambda *_a: {'leaderboard': LEADERBOARD}, **api}
             # Discord ignored the first mention click; the second fills the box and the command is sent once.
             shot = str(home / 'answer.png')
             code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate'], screenshot=shot), clicks_to_fill=2,
-                                       older=True, **leaderboard)
+                                       older=True, **api)
             self.assertEqual((code, out['state'], out['message_id'], browser.jumps), (0, 'done', '9', 1), out)
             # 2026-12-08 live QA: BrowserSkill 0.6 refuses a context on screenshots, so evidence was never captured.
             self.assertEqual((out.get('screenshot'), out.get('screenshot_error')), (shot, None), out)
@@ -380,11 +399,11 @@ class BrowserSkillContractTests(unittest.TestCase):
             for failure, expected in (('composer check', (0, 'done')), ('press transport', (3, 'uncertain'))):
                 with self.subTest(failure=failure):
                     code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']),
-                                               send_failure=failure, **leaderboard)
+                                               send_failure=failure, **api)
                     self.assertTrue(browser.sent)
                     self.assertEqual(browser.calls.count('press'), 2)  # one Tab, one Enter
                     self.assertEqual((code, out['state']), expected, out)
-            code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=9, **leaderboard)
+            code, out, browser = drive(args('run', 'leaderboard', opt=['lb_type=Hitrate']), clicks_to_fill=9, **api)
             self.assertEqual((code, browser.calls.count('click'), browser.calls.count('press')), (2, 3, 0), out)
             self.assertIn('after 3 clicks', out['error'])
             code, out, browser = drive(args('click', message='9', button='Next'), **api)
@@ -501,6 +520,45 @@ class WaitScriptBehaviourTests(unittest.TestCase):
 
 
 class PageScriptTests(unittest.TestCase):
+    def test_search_editor_does_not_hide_a_message_draft_or_receive_the_paste(self):
+        qa = runpy.run_path(str(SCRIPT))
+        commands = runpy.run_path(str(SCRIPT.with_name('helio_beta_commands.py')))
+        source = """
+const search = {innerText:'',dispatchEvent(){throw Error('pasted into search')}};
+const composer = {innerText:'draft',dispatchEvent(e){e.defaultPrevented=true}};
+globalThis.DataTransfer=class {setData(){}};
+globalThis.ClipboardEvent=class {};
+const matches = sel=>sel.includes('Message')?[composer]:[search,composer];
+globalThis.document={querySelector:s=>matches(s)[0],querySelectorAll:matches};
+const [read,paste]=JSON.parse(await Bun.stdin.text());
+console.log(JSON.stringify([await eval(read),eval(paste)]));
+"""
+        scripts = [qa['page']('return editorText();'), commands['paste_expression']('option')]
+        result = subprocess.run(['bun', '-e', source], input=json.dumps(scripts), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), ['draft', 'PASTED'])
+
+    def test_mention_targets_the_visible_command_span_only_in_its_own_message(self):
+        qa = runpy.run_path(str(SCRIPT))
+        script = qa['page']('const t="test";' + qa['mention_finder']('555', 'match base scout'))
+        source = """
+let marked=null;
+const span=name=>({children:[],innerText:'match base scout',scrollIntoView(){},
+  getBoundingClientRect:()=>({x:0,y:0,width:20,height:10}),setAttribute(){marked=name}});
+const leaf=span('covered'),visible=span('visible'),other=span('unrelated');
+const box={querySelectorAll:()=>[leaf],contains:e=>e===leaf||e===visible};
+const script=await Bun.stdin.text();
+for(const hit of [visible,other]){
+  marked=null;
+  globalThis.document={querySelector:()=>box,elementFromPoint:()=>hit};
+  await eval(script);
+  console.log(marked);
+}
+"""
+        result = subprocess.run(['bun', '-e', source], input=script, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['visible', 'null'])
+
     def test_generated_page_scripts_parse(self):
         qa = runpy.run_path(str(SCRIPT))
         scripts = [qa['baseline_script'](), qa['wait_script'](['a'], '9', {'id': '88', 'name': 'Elo Beta'}, 1000)]
