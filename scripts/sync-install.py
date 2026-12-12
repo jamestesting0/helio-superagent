@@ -26,6 +26,44 @@ def atomic(p, data):
   os.chmod(tmp,p.stat().st_mode & 0o777 if p.exists() else 0o600); os.replace(tmp,p)
  finally:
   if os.path.exists(tmp): os.unlink(tmp)
+
+def legacy_categories():
+ # Before categories were recorded, these were the two shipped defaults.
+ result={}
+ for name,model in (('deep-low','gpt-6.1-terra'),('deep-high','gpt-6.1-sol')):
+  entry={'model':'chatgpt-subscription/'+model,'reasoning':'high'}
+  result[name]={**entry,'models':[entry]}
+ return result
+
+def project_models(path,baseline):
+ if path.is_symlink() or (path.exists() and not path.is_file()):
+  raise SystemExit(f'Unsafe project model file: {path}')
+ if not path.exists():
+  print(f'No project model file, skipping category update: {path}')
+  return None
+ try:
+  project=json.loads(path.read_text())
+  categories=project.get('[native]',{}).get('categories',{})
+ except (json.JSONDecodeError,AttributeError):
+  raise SystemExit(f'Expected a JSON project configuration with a native object: {path}') from None
+ if not isinstance(categories,dict):
+  raise SystemExit(f'Expected project categories to be an object: {path}')
+ previous=baseline.get('_omoCategories') or legacy_categories()
+ shipped=PAYLOAD['omo_categories']()
+ changed=[]
+ for name,target in shipped.items():
+  if categories.get(name)==target: continue
+  if name not in categories or categories[name]!=previous.get(name):
+   print(f'Keeping local project category: {name}')
+   continue
+  categories[name]=target
+  changed.append(name)
+ baseline['_omoCategories']=shipped
+ if changed:
+  print('Project categories: '+', '.join(changed))
+  return (json.dumps(project,indent=2)+'\n').encode()
+ return None
+
 def run(home, action, update_launcher=False, profile=None):
  dst=home/'.dori/elobot'; manifest=dst/'.sync-manifest.json'
  if not dst.is_dir() or dst.is_symlink(): raise SystemExit('Helio install missing or unsafe')
@@ -141,7 +179,10 @@ def run(home, action, update_launcher=False, profile=None):
  terminal=project_settings.setdefault('terminal',{})
  settings_changed=terminal.get('monitorMaxCharsPerInjection')!=16384
  terminal['monitorMaxCharsPerInjection']=16384
- print('Managed updates: '+(', '.join(changes) if changes else 'none'))
+ models_path=settings.with_name('omo.jsonc')
+ models_data=project_models(models_path,baseline)
+ reported=changes+(['omo/omo.jsonc'] if models_data else [])
+ print('Managed updates: '+(', '.join(reported) if reported else 'none'))
  if bootstrap_limits: print('Worker settings: initialize the legacy installation projection')
  print(f'Project terminal.monitorMaxCharsPerInjection: {"set to 16384" if settings_changed else "unchanged (16384)"}')
  if retired: print('Retired (no longer used, will be removed): '+', '.join(retired))
@@ -151,6 +192,7 @@ def run(home, action, update_launcher=False, profile=None):
    lane_settings.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
    data,mode=CONFIG['generate'](mapping,home)['policy/lane-settings.json']
    atomic(lane_settings,data);lane_settings.chmod(mode)
+  if models_data: atomic(models_path,models_data)
   if settings_changed:
    settings.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
    atomic(settings,(json.dumps(project_settings,indent=2)+'\n').encode())

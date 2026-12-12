@@ -40,6 +40,7 @@ INSTALLED_RULES = (
     ("setup-prompt.md", LEAD),
     ("work-policy.md", LEAD),
     ("config.json", LEAD),
+    ("omo/omo.jsonc", LEAD),
     ("start", LEAD),
     ("browser-env", LEAD),
     ("knowledge-setup.py", LEAD),

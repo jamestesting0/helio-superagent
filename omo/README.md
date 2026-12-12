@@ -36,11 +36,43 @@ The lead and workers default to `chatgpt-subscription/gpt-6.3-astra` with low re
 Keep everything on OpenAI (`chatgpt-subscription/` or `openai/`): the work
 policy forbids other providers.
 
-## Changing it
+## Changing models
 
-Edit `omo.jsonc` here. The installer copies it only into a fresh checkout and
-`helio update` doesn't overwrite it, so after a change copy it yourself:
+Run `helio deploy` from the host to update both installations. The running
+lead keeps its current model until the next start. Use `helio deploy --restart`
+to restart it immediately.
 
-```sh
-cp omo/omo.jsonc "$HELIO_PROJECT/.omo/omo.jsonc"
+- Set lead and worker overrides in `~/.config/helio/helio.env`. Explicit
+  values stay pinned. New configurations created by `helio_config.py init`
+  leave these three settings commented so they inherit the kit defaults.
+- Edit `deep-low` and `deep-high` in this folder's `omo.jsonc`. Keep each
+  category's model and reasoning in sync with its `models` list.
+  The updater replaces each category only if it matches the last shipped
+  value. On the first upgrade it recognizes the earlier Terra and Sol defaults.
+  It preserves local overrides, unrelated categories and memory settings.
+
+Use `helio update --preview` to see pending owner changes. To resume tracking
+a customized category, set that entry to the current kit value in the
+corresponding project's `.omo/omo.jsonc`.
+
+## Checking model availability
+
+In each home, run `omo --offline --list-models gpt-6.3-astra` and check for
+the `chatgpt-subscription` provider. If missing, try `omo update --models`.
+Some older catalogs need this entry in the `providers.chatgpt-subscription.models`
+array in `~/.omo/agent/models.json` until the catalog includes Astra 6.3.
+
+```json
+{
+  "id": "gpt-6.3-astra",
+  "name": "GPT-6.3 Astra",
+  "api": "openai-codex-responses",
+  "reasoning": true,
+  "input": ["text", "image"],
+  "contextWindow": 272000,
+  "maxTokens": 128000
+}
 ```
+
+This registration is local to Omo. Deploy leaves the provider catalog alone.
+Remove the custom entry once the built-in catalog supports the model.

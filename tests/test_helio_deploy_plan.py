@@ -41,6 +41,7 @@ class DeployPlanTests(unittest.TestCase):
 
     def test_instructions_settings_and_dori_need_a_lead_restart(self):
         for kit, installed, env in (([], ["work-policy.md"], False), ([], ["config.json"], False),
+                                    ([], ["omo/omo.jsonc"], False),
                                     (["vendor/dori-mode/scripts/src/cli.ts"], [], False), ([], [], True)):
             with self.subTest(kit=kit, installed=installed, env=env):
                 self.assertEqual(self.needs(kit, installed, env)["needs"], "lead")

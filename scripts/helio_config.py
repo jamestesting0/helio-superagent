@@ -468,6 +468,8 @@ def init(home: Path, migrate: bool) -> None:
         key = raw.partition("=")[0]
         if KEY.fullmatch(key) and "=" in raw and key in values:
             raw = f"{key}={values[key]}"
+        elif key in ("HELIO_LEAD_MODEL", "HELIO_LEAD_THINKING", "HELIO_WORKER_MODEL"):
+            raw = "# " + raw
         lines.append(raw)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     atomic(path, ("\n".join(lines) + "\n").encode(), 0o600)

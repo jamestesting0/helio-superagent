@@ -63,7 +63,7 @@ def update_baseline(home: Path, files: list[tuple[Path, bytes, int]], profile: s
                  for name in PAYLOAD["MESSENGER"]})
     keys.update({base / "vendor/dori-mode" / name: "@vendor/" + name for name in PAYLOAD["VENDOR_MANAGED"]})
     recorded = {keys[path]: hashlib.sha256(data).hexdigest() for path, data, _ in files if path in keys}
-    recorded.update(_configLeadPane="", _profile=profile)
+    recorded.update(_configLeadPane="", _profile=profile, _omoCategories=PAYLOAD["omo_categories"]())
     return (json.dumps(recorded, indent=2) + "\n").encode()
 
 

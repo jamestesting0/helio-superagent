@@ -42,6 +42,40 @@ class SyncTests(unittest.TestCase):
    with patch.dict(os.environ,{'DEPENDENCY_FAIL':'17'}), redirect_stdout(StringIO()), self.assertRaisesRegex(SystemExit,'dependency'):
     SYNC['run'](self.home,'apply')
    self.assertEqual(state.read_text(),'keep accepted work')
+ def test_category_upgrade_preserves_local_overrides_and_other_project_settings(self):
+  quiet(SYNC['run'],self.home,'adopt')
+  path=self.home/'project/.omo/omo.jsonc'
+  project=json.loads(path.read_text())
+  categories=project['[native]']['categories']
+  old={'model':'chatgpt-subscription/gpt-6.1-terra','reasoning':'high'}
+  categories['deep-low']={**old,'models':[old]}
+  categories['deep-high']={'model':'custom'}
+  project['memory']['extra']='local'
+  path.write_text(json.dumps(project))
+  before=path.read_bytes()
+  quiet(SYNC['run'],self.home,'preview')
+  self.assertEqual(path.read_bytes(),before)
+  quiet(SYNC['run'],self.home,'apply')
+  categories['deep-low']=json.loads((ROOT/'omo/omo.jsonc').read_text())['[native]']['categories']['deep-low']
+  self.assertEqual(json.loads(path.read_text()),project)
+  self.assertIn('deep-high',quiet(SYNC['run'],self.home,'preview'))
+ def test_category_update_refuses_a_link_to_another_project(self):
+  quiet(SYNC['run'],self.home,'adopt')
+  path=self.home/'project/.omo/omo.jsonc'
+  other=path.rename(self.home/'other.json')
+  path.symlink_to(other)
+  with self.assertRaisesRegex(SystemExit,'Unsafe project model file'):
+   quiet(SYNC['run'],self.home,'apply')
+ def test_fresh_baseline_tracks_future_category_changes(self):
+  home=self.home/'fresh'
+  quiet(INSTALL['install'],home,True,home/'project')
+  (home/'.dori/elobot/report-channels').write_text('456')
+  path=home/'project/.omo/omo.jsonc'
+  future={'model':'future','reasoning':'medium'}
+  with patch.dict(PAYLOAD,{'omo_categories':lambda: {'deep-low':future}}):
+   quiet(SYNC['run'],home,'apply')
+   self.assertEqual(json.loads(path.read_text())['[native]']['categories']['deep-low'],future)
+   self.assertIn('Managed updates: none',quiet(SYNC['run'],home,'preview'))
  def test_update_applies_worker_cap_and_hibernation_from_helio_env(self):
   settings=self.home/'.config/helio/helio.env'; settings.parent.mkdir(parents=True,exist_ok=True)
   settings.write_text('HELIO_MAX_WORKERS=2\nHELIO_HIBERNATE_AFTER_MIN=45\n'); settings.chmod(0o600)

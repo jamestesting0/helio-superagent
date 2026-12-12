@@ -212,6 +212,15 @@ class HelioConfigTests(unittest.TestCase):
             CONFIG["render"](self.home, True)
         self.assertFalse((self.home / ".dori").exists())
 
+    def test_new_config_inherits_model_defaults_until_explicitly_pinned(self):
+        with redirect_stdout(StringIO()):
+            CONFIG["init"](self.home, False)
+        values = CONFIG["load"](self.home)
+        for key in ("HELIO_LEAD_MODEL", "HELIO_LEAD_THINKING", "HELIO_WORKER_MODEL"):
+            self.assertNotIn(key, values)
+        values["HELIO_LEAD_THINKING"] = "high"
+        self.assertIn(b"export HELIO_LEAD_THINKING=high", CONFIG["generate"](values, self.home)["env"][0])
+
     def test_init_from_installed_uses_the_values_the_wrappers_used(self):
         base = self.home / ".dori/elobot"
         base.mkdir(parents=True)

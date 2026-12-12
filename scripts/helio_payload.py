@@ -153,6 +153,11 @@ INBOUND_FILES += visual_fonts(ROOT / "discord-inbound")
 PLACEHOLDER = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
 
 
+def omo_categories() -> dict:
+    categories = json.loads((ROOT / "omo/omo.jsonc").read_text())["[native]"]["categories"]
+    return {name: categories[name] for name in ("deep-low", "deep-high")}
+
+
 def installed_values(home: Path) -> dict[str, str]:
     for source in (CONFIG["config_path"](home), home / ".dori/elobot/env"):
         if source.is_file() and not source.is_symlink():
