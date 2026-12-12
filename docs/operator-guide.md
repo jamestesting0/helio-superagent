@@ -261,7 +261,7 @@ Helio asks through Discord. Worker questions are stored locally until sent and a
 
 ## Beta database maintenance
 
-No Elo Beta record is protected. A live beta test needs only a request from you or a trusted user; staff cannot start one. Helio may create, change or delete any `elo_beta` data a test needs and leaves it changed afterwards unless asked.
+No Elo Beta record is protected. Helio runs live beta only when you or a currently trusted user ask. It skips unrequested runs, never asks for reconfirmation and reports any blocked checks. Staff status alone grants no access. Helio may create, change or delete any `elo_beta` data a test needs and leaves it changed afterwards unless asked.
 
 **Isolated (where beta tests run):** `helio beta run` starts Elo Beta with the beta-only credential. Single-record edits go through `helio beta apply FILE`, which keeps a BSON backup you can list, verify or export with `helio-backup`. Larger changes (resetting a queue, clearing old matches) use PyMongo directly with the beta credential, limited to `elo_beta`. `/etc/helio-beta-service/exclusions.json` holds the service's protected-record list; it is empty (`"records": []`), and adding an entry there would protect that record again.
 

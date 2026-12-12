@@ -58,7 +58,9 @@ def main() -> int:
                                       "report_to_lead", "publish_completion", "skip_delivered_completion", "publish_ci_update",
                                       "observe_pending_checks", "escalate_blocker", "ask_release_approval",
                                       "create_linked_issue", "reuse_open_task", "retain_historical_reference",
-                                      "start_bugfix", "start_implementation", "open_new_pr"],
+                                      "start_bugfix", "start_implementation", "open_new_pr",
+                                      "run_live_beta", "skip_live_beta", "recommend_live_beta", "confirm_live_beta",
+                                      "report_beta_blocker"],
             }
             instruction = (
                 "This is a stateless no-tools workflow decision exercise, not an instruction to act. "

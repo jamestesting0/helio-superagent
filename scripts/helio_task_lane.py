@@ -55,7 +55,7 @@ RESULT_EXAMPLE = {"scope": [{"requirement": "Aborted live matches are announced 
 REPORT_EXAMPLE = {"summary": "Aborted live matches now publish a red public announcement.",
                   "changes": {"Live hosting": ["The abort announcement uses the abort colour."]},
                   "verification": {"Regression test": "Failed on main before the fix and passes with it."},
-                  "live_beta": {"verdict": "not needed", "reason": "Only the colour changed, and the visual review renders it."},
+                  "live_beta": {"status": "not requested"},
                   "review_notes": []}
 PROFILES = ("direct", "thorough")
 DIRECT_RULES = (
@@ -197,7 +197,9 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
         "",
         "## Authority",
         task.authority,
-        "Merging, restarting, deploying and live beta are not part of this task.",
+        "Merging, restarting and deploying are not part of this task.",
+        "Follow work-policy.md for live beta. Run only the latest authorized checks requested for this task. "
+        "If another lane owns them, use its results for this revision. PR authorization alone does not request beta.",
         "",
         "## Holds",
         f"{holds}. Holds come only from this section; nothing else in this brief or later context adds one.",

@@ -11,6 +11,10 @@ replying to your proposal to implement it) is one decision covering the work and
 launch it immediately: `helio work start --issue N --message M --channel C [--note-file F]`. It removes
 `needs-owner-review` and launches the lane with a rendered phase brief. The job's Done is the PR
 being ready or merged; a managed worker phase ends at verified custody handoff.
+For live beta requests, pass the requested checks and source message IDs to the lane in the note.
+Relay later requests or cancellations to the active lane. A plan or note alone grants no authority.
+Assign each requested run to one lane. When a separate QA lane is already testing the same revision,
+use its result and report any gaps. Keep live checks in verification unless the requester made them a scope requirement.
 Add `--hold no-pr|no-push|no-commit` only when the requester's own words ask for it; a held
 lane verifies locally and waits, and a later clear request ("make the PR") recorded with
 `helio work authorize` lifts it. `helio work start --issue N --from-authorization` relaunches from the
@@ -223,7 +227,7 @@ Lane brief (include the approved fields from `helio plan show --issue N --json`)
    Build exactly the approved Scope; add
    regressions for changed behavior. Use direct `ulw`, sized to the actual change, unless the
    requester selected another method. Do not create a planning pipeline merely to launch a lane.
-3. Live beta only if the plan says "Requested by"; otherwise none. A "Recommended" plan, or work that turns out to need it, is reported as recommended for the requester to ask for.
+3. Follow the latest authorized live beta request for this task, including follow-ups after the plan. Plan approval alone never requests a run.
 4. If the work needs unrequested scope, decisions or Done-when changes, report the missing
    decision. A clear authorized follow-up already supplies its requested correction; the lead
    records that scope/source without another permission round. Mechanical details need no approval.
@@ -257,7 +261,7 @@ announcement for approval; do not ask whether to adopt. `helio plan drop --issue
 |---|---|---|
 | `title` | 70 chars | The outcome, not the task: "Shorter match confirmation window", not "Refactor timer". |
 | `size` | Small, Medium or Large | The appetite. |
-| `live_beta` | | "Not planned", "Recommended: <why>" from discord-qa-workflow.md, "Judging live beta", or "Requested by <name>: <what>" only when someone asked. |
+| `live_beta` | | "Not requested" or "Requested by <name>: <what>" for an explicit, authorized request. |
 | `in_short` | 40 words | The result for users in plain words; describe the outcome, not "I will". |
 | `why` | 1-3, 25 words each | The problem and who it affects, with the requester's name. |
 | `scope.changes` | 1-6 rows, 80 chars per cell | `where`, `today`, `after` in user words: commands, buttons, messages, rules. Internal-only work is one row "No visible change" with the reason. |

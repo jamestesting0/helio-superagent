@@ -93,7 +93,7 @@ def report(raw: str, structured: bool = False) -> Report:
     if names & {"unit", "unit suite", "unit tests", "full unit suite", "full unit tests"}:
         raise Refused("The submission gate owns the unit-suite result; omit it from verification")
     if names & {"beta", "live beta", "live beta test", "elo beta"}:
-        raise Refused("Give the live beta verdict in live_beta, not in verification")
+        raise Refused("Give the live beta status in live_beta, not in verification")
     return Report(text(data.get("summary"), "summary"), groups(data.get("changes", {}), "changes"),
                   (*((cell(text(key, "check")), text(value, "result")) for key, value in checks.items()),
                    ("Live beta", live_beta(data.get("live_beta")))),
@@ -101,18 +101,14 @@ def report(raw: str, structured: bool = False) -> Report:
 
 
 def live_beta(value: object) -> str:
-    """The PR's Live beta row: whether a live run would show anything the offline checks cannot (decided by the
-    worker under discord-qa-workflow.md, "Judging live beta"), and what it showed when one ran."""
-    if (not isinstance(value, dict) or value.get("verdict") not in ("recommended", "not needed")
-            or set(value) - {"verdict", "reason", "result"}):
-        raise Refused('live_beta requires {"verdict": "recommended" or "not needed", "reason": "...", '
-                      'and "result": "..." once a live run happened}')
-    reason = text(value.get("reason"), "live_beta reason")
-    if "result" in value:
-        return f"Run: {text(value['result'], 'live_beta result')}"
-    if value["verdict"] == "not needed":
-        return f"Not needed: {reason}"
-    return f"Recommended, not run yet: {reason}"
+    if value == {"status": "not requested"}:
+        return "Not requested"
+    if isinstance(value, dict):
+        if value.get("status") == "run" and set(value) == {"status", "result"}:
+            return f"Run: {text(value['result'], 'live_beta result')}"
+        if value.get("status") == "blocked" and set(value) == {"status", "reason"}:
+            return f"Blocked: {text(value['reason'], 'live_beta reason')}"
+    raise Refused('live_beta requires status "not requested", "run" with result, or "blocked" with reason')
 
 
 def issue_draft(raw: str) -> str:

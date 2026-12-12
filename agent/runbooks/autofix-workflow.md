@@ -13,8 +13,7 @@ Read the applicable section when needed; reuse it until relevant instructions ch
    Stay within `HELIO_AUTOFIX_MAX_LINES` and `HELIO_AUTOFIX_MAX_FILES` for
    non-test changes. Avoid every `HELIO_AUTOFIX_DENY` path. Do not delete or
    rename files. Review the diff and commit the test and fix on this branch.
-4. Prove the fix with unit tests only. Run no live beta unless the owner or a
-   trusted user asked for one for this issue.
+4. Prove the fix with unit tests. Also run any live beta checks requested under work-policy.md.
 5. Write a structured report using [GitHub writing](github-writing-workflow.md), describing the root cause and fix. Keep report text
    out of shell strings; pass argv lists and files.
 6. Run `helio autofix check --issue N --worktree PATH`. It checks the open bug issue, branch,

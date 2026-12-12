@@ -16,7 +16,7 @@ class Reports:
             "summary": "Show a clear result.",
             "changes": {"Behavior": ["Show separate private prediction states."]},
             "verification": {"Focused regressions": "12 prediction checks passed."},
-            "live_beta": {"verdict": "not needed", "reason": "only embed text changed; the visual review shows it"},
+            "live_beta": {"status": "not requested"},
             "review_notes": ["Unknown historical timestamps remain absent."],
         }), structured=True)
 
@@ -32,7 +32,7 @@ class CompositionTests(Reports, unittest.TestCase):
         self.assertEqual(body.count("1736"), 1)
         self.assertEqual(body.count("helio-implementation:"), 1)
         self.assertIn("| Readable predictions | met | tests/test_predictions.py:42 |", body)
-        self.assertIn("| Live beta | Not needed: only embed text changed; the visual review shows it |", body)
+        self.assertIn("| Live beta | Not requested |", body)
         self.assertNotIn("helio-status", body)
         self.assertEqual(B["merge"](body, body), body)
 
@@ -79,23 +79,26 @@ class CompositionTests(Reports, unittest.TestCase):
                         "```python\nunclosed"]:
             with self.subTest(summary=summary), self.assertRaises(P["Refused"]):
                 P["report"](json.dumps({"summary": summary}), structured=True)
-        beta = {"verdict": "not needed", "reason": "text only"}
+        beta = {"status": "not requested"}
         for data in [{"summary": "Fine", "verification": {"Unit suite": "100 passed"}, "live_beta": beta},
                      {"summary": "Fine", "verification": {"Live beta": "Not run"}, "live_beta": beta},
-                     {"summary": "Fine"}, {"summary": "Fine", "live_beta": {"verdict": "maybe", "reason": "x"}},
-                     {"summary": "Fine", "live_beta": {"verdict": "recommended"}},
+                     {"summary": "Fine"},
                      {"summary": "Fine", "changes": ["not named"]}, {"summary": "Fine", "unexpected": "field"}]:
             with self.subTest(data=data), self.assertRaises(P["Refused"]):
                 P["report"](json.dumps(data), structured=True)
 
-    def test_the_live_beta_row_says_whether_it_was_needed_and_what_a_run_showed(self):
-        def row(beta):
-            body = P["pr_body"](15, None, P["report"](json.dumps({"summary": "Fine", "live_beta": beta}), structured=True), (), 1)
-            return next(line for line in body.splitlines() if line.startswith("| Live beta |"))
-        self.assertEqual(row({"verdict": "recommended", "reason": "a modal flow"}),
-                         "| Live beta | Recommended, not run yet: a modal flow |")
-        self.assertEqual(row({"verdict": "recommended", "reason": "a modal flow", "result": "submitted twice in the test thread"}),
-                         "| Live beta | Run: submitted twice in the test thread |")
+    def test_live_beta_requires_an_outcome_instead_of_a_judgment(self):
+        for beta in ({"verdict": "recommended", "reason": "a modal flow"},
+                     {"verdict": "not needed", "reason": "text only"},
+                     {"status": "run"}, {"status": "blocked", "reason": " "},
+                     {"status": "not requested", "result": "passed"}):
+            with self.subTest(beta=beta), self.assertRaises(P["Refused"]):
+                P["report"](json.dumps({"summary": "Fine", "live_beta": beta}), structured=True)
+
+    def test_live_beta_reports_a_failed_check_as_a_run(self):
+        beta = {"status": "run", "result": "The modal timed out on submit."}
+        report = P["report"](json.dumps({"summary": "Fine", "live_beta": beta}), structured=True)
+        self.assertIn("| Live beta | Run: The modal timed out on submit. |", P["pr_body"](15, None, report, (), 1))
 
     def test_large_draft_is_refused_without_truncating_the_authors_evidence(self):
         raw = json.dumps({"summary": "a" * 66000, "requirements": {"Behavior": ["Keep all evidence."]}})

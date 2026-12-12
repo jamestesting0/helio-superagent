@@ -55,15 +55,16 @@ Direct, planned and automatic fixes use the same report fields:
   "verification": {
     "Focused regressions": "What was checked and the observed result."
   },
-  "live_beta": {"verdict": "not needed", "reason": "The change is pure logic the focused tests exercise."},
+  "live_beta": {"status": "not requested"},
   "review_notes": ["A material limitation, deviation or deployment requirement."]
 }
 ```
 
-`live_beta` is required and becomes the Verification table's "Live beta" row; see
-discord-qa-workflow.md, "Judging live beta". Add `"result"` with what the run showed, or
-leave it out for a recommended run that has not happened yet. Never list live beta under
-`verification`.
+Keep `live_beta` separate from `verification`. It supplies the required Live beta row.
+Use the example above when nobody requested a run. For a requested test, use
+`{"status": "run", "result": "What passed or failed"}` or
+`{"status": "blocked", "reason": "What prevented testing"}`. For a partial run,
+include the observed results and what remains unverified in the reason.
 
 Omit empty groups and irrelevant review notes. Do not repeat the unit-suite
 count: the submission gate owns that result. Distinguish focused, integration,

@@ -155,7 +155,7 @@ helio beta qa stop --all                              # in your cleanup path
 - A second account is `--profile qa-b` (its own `start`); nothing logs out.
 - Results: `state` is `done`, `failed` (Discord: the application did not respond), `modal` (fill it with `form`) or `pending`. Printed text is trimmed; `full` is the path of the complete extraction for exact checks and evidence. `screenshot_error` means the action finished but its screenshot failed; take it with `read --screenshot`, never by repeating the action.
 - Exit 2 means the command or control was refused before submission. Fix the cause and run again. Exit 3 means input may have been sent and needs inspection with `read`. Never resend after exit 3. Exit 4 means a person is using the tab. Wait for them to finish. Run `helio beta qa doctor` first in a session. If it reports `drift`, or a step is refused with exit 2 because Discord's page changed, handle the interaction through BrowserSkill using the manual procedure below and tell the owner once that the QA helper needs updating.
-- If `run` reports `QA_MENTION_FAILED`, focus the empty composer and paste `/<command>` once with `bsk evaluate … "$(helio beta commands paste '/<command>')"`. Choose the **Elo Beta** entry in the picker, fill its options, verify the draft and submit once. Carry the entire interaction through BrowserSkill, including private replies and modals. Use fresh state for each action and verify the reply belongs to Elo Beta or that the dialog opened directly after the verified command or control. Stop if you cannot confirm where a reply or dialog came from. The QA helper has no session record of replies or modals opened by hand.
+- If `run` reports `QA_MENTION_FAILED` or the mention click was refused before submission, check for a covering dialog and preserve any draft. In the verified channel, focus the empty message box (check its label to exclude search) and paste `/<command>` once with `bsk evaluate … "$(helio beta commands paste '/<command>')"`. Verify the selected row shows the exact command and **Elo Beta**, then press Tab, fill options, verify the draft and submit once. Carry the entire interaction through BrowserSkill, including private replies and modals. Use fresh state for each action and verify the reply belongs to Elo Beta or that the dialog opened directly after the verified command or control. Stop if you cannot confirm where a reply or dialog came from. The QA helper has no session record of replies or modals opened by hand.
 
 For anything the helper does not cover, use BrowserSkill directly and keep reads small: `bsk step --action … --until-visible <selector>` (act and wait in one call), `bsk wait-for-element --selector … --timeout 10s`, `bsk cooperate sync --max-tokens 2000`, `bsk view <saved.json> --find <text>` instead of re-syncing, and `bsk get-html --ref @eN`.
 
@@ -272,7 +272,15 @@ Save current screenshots, a short test matrix, scoped runtime logs, and before/a
 
 Capture private previews from their owning account. For UI changes include before/after screenshots and the relevant desktop/narrow views. Inspect images for unrelated content, secrets, personal data, and local desktop chrome before sending. Live beta screenshots are evidence for the requester only: never attach them to a pull request, which is public and shows real names. PRs get offline fixture renders (github-writing-workflow.md, "Visual review").
 
-Workers return results and evidence paths privately to the lead. The lead sends the completion:
+Workers return results and evidence paths privately to the lead. If `dori report` returns
+`REPORT_UNCONFIRMED`, the lead may already be busy. Check receipt before repeating the report.
+When a separate lane runs QA,
+the lead relays the result and tested commit to the implementation lane before its report.
+Use evidence from the current revision only. For a standalone QA lane, choose an independent
+Done check tied to the tested revision and evidence. PR readiness alone proves no live checks.
+If the lane requires a completion file, the worker runs `dori completion KEY` after the checks
+pass and before claiming done. Repeat this for a new revision. Managed issue phases follow their brief.
+The lead sends the completion:
 `bun ~/.dori/elobot/evidence.ts <request channel_id> <current request message_id> --event completion
 --text-file <summary> [--owner-only] <screenshot>...`. Use the current request ID, including when
 reusing an older lane. Do not also announce it from the worker or another claim/report callback.
@@ -302,15 +310,6 @@ The owner authorized choosing a configured default; the QA default is Balloon Mo
 ## Browser lifecycle
 
 Use section 3 for readiness and profile/session connection, section 4 for accounts and section 9 for cleanup. Do not follow macOS launch recipes.
-
-## Judging live beta
-
-Live beta is slow and shares real Discord channels, so it runs when it can show something the offline checks cannot.
-
-- **Recommended:** a new or changed slash command, option or registration; buttons, selects, modals or multi-step flows; anything with two users, permissions or roles; timers, scheduled jobs and match lifecycles; Discord behaviour offline tests fake (threads, DMs, webhooks, embed and component limits); state that one command writes and another reads; a report that works in tests but fails live.
-- **Not needed:** logic the focused tests exercise directly; wording or layout the visual review already renders; refactors with unchanged behaviour; tests, docs or CI only; data handling with no Discord surface.
-
-Decide from the diff and the report, not the size of the change. Record the decision in the PR report's `live_beta` field (github-writing-workflow.md): `{"verdict": "recommended", "reason": ..., "result": ...}` after a run, without `result` when nobody asked for it yet or it could not run, or `{"verdict": "not needed", "reason": ...}`.
 
 ## Live beta testing
 

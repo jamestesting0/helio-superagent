@@ -24,7 +24,7 @@ REPO = "jamestesting0/elo-bot"
 OWNER, TRUSTED, STRANGER, BOT = "100", "200", "300", "999"
 POSTED = datetime.datetime(2026, 11, 4, 12, 0, tzinfo=datetime.timezone.utc)
 PLAN = {
-    "title": "Shorter match confirmation window", "size": "Small", "live_beta": "Not planned",
+    "title": "Shorter match confirmation window", "size": "Small", "live_beta": "Not requested",
     "in_short": "Players get 8 hours instead of 24 to confirm a match, with one reminder before it expires.",
     "why": ["Unconfirmed matches hold up ratings for a whole day (reported by Spyke and F)."],
     "scope": {"changes": [{"where": "Match confirmation", "today": "24-hour window", "after": "8-hour window"},
@@ -329,15 +329,22 @@ class PostTests(PlanCase):
         text = (self.dir / "announce.txt").read_text().strip()
         self.assertLessEqual(len(text), 500)
         self.assertTrue(text.startswith(f"📋 Plan for [Issue #12](<https://github.com/{REPO}/issues/12>) (r1)"))
-        self.assertIn("2 changes · 2 decisions (1 ⚑ Helio's call) · Live beta: not planned", text)
+        self.assertIn("2 changes · 2 decisions (1 ⚑ Helio's call) · Live beta: not requested", text)
         self.assertEqual(self.run_cli("check", "--issue", "12"), (1, f"PLAN_AWAITING issue=12 revision=1 url={self.gh_fake.comments[0]['url']}"))
 
-    def test_a_plan_may_recommend_live_beta_and_the_announcement_says_so(self):
-        code, out = self.post(plan={**PLAN, "live_beta": "Recommended: the queue timer only shows in a real match"})
+    def test_only_a_request_can_put_live_beta_in_the_plan(self):
+        for beta in ("Recommended: a real timer", "Maybe later", "Requested by ", "Requested by James: "):
+            with self.subTest(beta=beta):
+                code, out = self.post(plan={**PLAN, "live_beta": beta})
+                self.assertIn("PLAN_INVALID field=live_beta", out)
+        self.assertEqual(self.gh_fake.comments, [])
+        code, out = self.post(plan={**PLAN, "live_beta": "Requested by James: check the queue timer"})
         self.assertEqual(code, 0, out)
-        self.assertIn("Live beta: recommended (details in plan)", (self.dir / "announce.txt").read_text())
-        code, out = self.post(plan={**PLAN, "live_beta": "Maybe later"})
-        self.assertIn("PLAN_INVALID field=live_beta", out)
+        self.assertIn("Live beta: requested (details in plan)", (self.dir / "announce.txt").read_text())
+
+    def test_an_old_recommendation_is_never_announced_as_a_request(self):
+        data = {**PLAN, "revision": 1, "open_questions": [], "live_beta": "Recommended: a real timer"}
+        self.assertIn("Live beta: not requested", P["announcement"](12, data, "plan-url"))
 
     def test_an_open_automatic_fix_blocks_plan_mode(self):
         self.gh_fake.prs["helio/autofix-12"] = "https://github.com/x/pull/9"
