@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { Delivery } from "../delivery/delivery.ts";
 import { authorizationMetadata } from "../intake/authorization.ts";
 
-const linkModes = ["long-message", "revoked", "channel", "mention", "untrusted", "untrusted-channel", "widen", "trusted-channel", "linked", "foreign", "spoof", "private", "ignored", "edited", "dm", "missing", "denied", "mismatch",
+const replyModes = ["reply-trusted", "reply-no-flag", "reply-channel", "reply-message", "reply-changed", "reply-blocked", "reply-missing",
+  "reply-untrusted", "reply-foreign", "reply-forward", "reply-ancestor", "reply-edited"] as const;
+const linkModes = [...replyModes, "long-message", "revoked", "channel", "mention", "untrusted", "untrusted-channel", "widen", "trusted-channel", "linked", "foreign", "spoof", "private", "ignored", "edited", "dm", "missing", "denied", "mismatch",
   "thread", "own-dm", "wrong-dm", "untrusted-dm", "group-dm", "other-dm", "dm-guild", "private-thread", "public-thread"] as const;
 type LinkMode = typeof linkModes[number];
 async function readContext(mode: LinkMode | "bounds" | "policy" | "deleted" | "handled" | "timeout" | "missing-parent" | "blocked") {
@@ -23,8 +25,12 @@ async function readContext(mode: LinkMode | "bounds" | "policy" | "deleted" | "h
     const browse = ["channel", "mention", "untrusted-channel", "widen", "trusted-channel"].includes(mode);
     if (browse && mode !== "widen") root.content = "<@88> explain this " +
       (mode === "mention" ? "<#200>" : "https://discord.com/channels/300/200");
-    const values = { HELIO_ADMIN_GUILD: "300", DORI_DISCORD_OWNER_ID: direct || mode.startsWith("untrusted") || mode === "trusted-channel" ? "98" : "99",
-      HELIO_TRUSTED_USERS: mode === "trusted-channel" || direct && mode !== "untrusted-dm" ? "99" : "", DORI_DISCORD_ALLOWED: "100,200",
+    const reply = replyModes.some(name => name === mode);
+    const parent = { ...root, id: "499", author: { id: "66", username: "staff" },
+      content: mode === "reply-channel" ? "<#200>" : "https://discord.com/channels/300/200/777" };
+    if (reply) root.content = "<@88> check the reference in this message";
+    const values = { HELIO_ADMIN_GUILD: "300", DORI_DISCORD_OWNER_ID: direct || mode === "reply-trusted" || mode === "reply-untrusted" || mode.startsWith("untrusted") || mode === "trusted-channel" ? "98" : "99",
+      HELIO_TRUSTED_USERS: mode === "reply-trusted" || mode === "trusted-channel" || direct && mode !== "untrusted-dm" ? "99" : "", DORI_DISCORD_ALLOWED: "100,200",
       DORI_DISCORD_TRUSTED_CHANNELS: "", DORI_DISCORD_NORMAL_CHANNELS: "", DORI_DISCORD_IGNORED_CHANNELS: mode === "ignored" ? "200" : "" };
     const policy = join(dir, "policy");
     await mkdir(policy);
@@ -34,11 +40,14 @@ async function readContext(mode: LinkMode | "bounds" | "policy" | "deleted" | "h
     const payload = JSON.stringify({
       channel_policy: direct ? "trusted" : "normal", role: direct ? "TRUSTED_REQUEST" : "OWNER_REQUEST", scope: "may-request-work", attention: "direct", pinged: true,
       message_id: "500", channel_id: "100", author_id: "99", author: "owner", content: root.content,
+      ...(reply && mode !== "reply-missing" ? { reply_context: { messages: [{
+        message_id: mode === "reply-ancestor" ? "498" : "499", author_id: "66", channel_id: "100", content: parent.content,
+      }] } } : {}),
       sent_at: now, reply_to: "499", preparation_complete: true, discord_origin: authorizationMetadata(root),
     });
     queue.stage("inbound", "500", payload);
     if (mode === "handled") queue.acknowledge("inbound", "500");
-    if (mode === "blocked") queue.block("66", { source: "owner", by: "99", reason: "Fixture sender" }, new Set(["99"]));
+    if (mode === "blocked" || mode === "reply-blocked") queue.block("66", { source: "owner", by: "99", reason: "Fixture sender" }, new Set(["99"]));
     const before = queue.pending("inbound");
     queue.close();
     const script = `
@@ -66,6 +75,14 @@ async function readContext(mode: LinkMode | "bounds" | "policy" | "deleted" | "h
             JSON.stringify({version:1,revision:"b".repeat(64),values:${JSON.stringify(values)}}));
         if(path.endsWith('/channels/200/messages/777'))return Response.json({...root,channel_id:"200",
           id:mode==="mismatch"?"778":"777",content:mode==="long-message"?"x".repeat(2000):"linked evidence https://external.test",author:{id:"66",username:"Alex"}});
+        if(path.endsWith('/messages/499') && ${reply}){
+          const parent=${JSON.stringify(parent)};
+          if(mode==="reply-changed")parent.content="different";
+          if(mode==="reply-foreign")parent.channel_id="999";
+          if(mode==="reply-edited")parent.edited_timestamp=new Date(Date.now()+30000).toISOString();
+          return Response.json(parent);
+        }
+        if(mode==="reply-forward")root.message_reference.type=1;
         if(path.endsWith('/messages/500') && mode==="edited")return Response.json({...root,content:root.content+" edited"});
         if(path.endsWith('/messages/500'))return mode==="deleted"?new Response("",{status:404}):Response.json(root);
         if(path.endsWith('/channels/200/messages') && url.search==="?limit=20")return Response.json([
@@ -88,7 +105,8 @@ async function readContext(mode: LinkMode | "bounds" | "policy" | "deleted" | "h
       },{preconnect:()=>undefined});
       process.on("exit",()=>console.log("CONTEXT_READ_PROBE "+JSON.stringify(reads)));
       process.argv=[process.execPath,"ack.ts","context","inbound","500"];
-      if(${linked})process.argv.push(${browse}?"200":"777");
+      if(${linked})process.argv.push(${browse}||mode==="reply-channel"?"200":"777");
+      if(${reply} && mode!=="reply-no-flag")process.argv.push("--reply");
       await import(${JSON.stringify(join(import.meta.dir, "../ack.ts"))});
     `;
     const child = Bun.spawn([process.execPath, "--eval", script], {
@@ -200,3 +218,18 @@ test("linked messages keep longer text and withhold the result on a policy chang
   expect(revoked.evidence.messages).toEqual([]);
   expect(revoked.evidence.status).toBe("policy_changed");
 });
+
+for (const mode of replyModes) {
+  test("trusted endorsement of a direct parent reference: " + mode, async () => {
+    const { code, evidence, reads } = await readContext(mode);
+    if (mode === "reply-channel" || mode === "reply-message" || mode === "reply-trusted") {
+      expect(code).toBe(0);
+      expect(evidence.messages.map((m: { message_id: string }) => m.message_id))
+        .toEqual(mode === "reply-channel" ? ["777", "778"] : ["777"]);
+      expect(evidence.reference_source_id).toBe("499");
+    } else {
+      expect(evidence.messages).toEqual([]);
+      expect(reads.some(path => path.includes("/channels/200"))).toBe(false);
+    }
+  });
+}

@@ -12,8 +12,7 @@ import { evidence, id, type EvidenceMessage } from "../messages/channel-since.ts
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-// Bind the target to a top-level link in the unchanged request, never to a
-// forwarded message, embed, reply ancestor or agent-supplied channel.
+// A message link grants only its message ID, never a history lookup for its channel.
 function reference(content: string, target: string, configured: string | undefined) {
   for (const [token] of content.matchAll(/<#\d+>|\bhttps?:\/\/[^\s<>"`]+/gi)) {
     if (token === `<#${target}>` && configured) return { guild: configured, channel: target, history: true };
@@ -23,6 +22,32 @@ function reference(content: string, target: string, configured: string | undefin
       return { guild: match[1]!, channel: match[2]!, history: !match[3] };
     }
   }
+}
+
+// A trusted reply may select a reference seen in the direct parent at intake.
+// Match it again live so edits and deleted messages cannot redirect a read.
+async function replyReference(rest: Rest, saved: Record<string, unknown>, root: EvidenceMessage,
+  channel: string, guild: unknown, target: string, blocked: (author: string) => boolean) {
+  const denied = new RangeError("Direct reply reference unavailable or changed");
+  const parentId = root.reply_to;
+  if (!saved.reply_context) throw denied;
+  const chain = object(saved.reply_context).messages;
+  if (!Array.isArray(chain) || !chain.length) throw denied;
+  const parent = object(chain.at(-1));
+  if (!id(parentId) || parentId !== object(saved.discord_origin).reply_to ||
+      parent.message_id !== parentId || parent.channel_id !== channel || !id(parent.author_id) ||
+      blocked(parent.author_id) || typeof parent.content !== "string") throw denied;
+  const configured = policyValues().HELIO_ADMIN_GUILD;
+  const seen = reference(parent.content, target, configured);
+  if (!seen) throw denied;
+  const live = object(await rest<unknown>(`/channels/${channel}/messages/${parentId}`));
+  const edited = live.edited_timestamp;
+  if (live.id !== parentId || live.channel_id !== channel || (live.guild_id != null && live.guild_id !== guild) ||
+      object(live.author).id !== parent.author_id || typeof live.content !== "string" ||
+      (edited != null && !(typeof edited === "string" && Date.parse(edited) <= Date.parse(root.sent_at)))) throw denied;
+  const current = reference(live.content, target, configured);
+  if (!current || current.guild !== seen.guild || current.channel !== seen.channel || current.history !== seen.history) throw denied;
+  return { content: live.content, author: parent.author_id, id: parentId };
 }
 
 async function linkedContext(rest: Rest, content: string, target: string, actor: string,
@@ -69,8 +94,10 @@ export async function contextCommand(args: readonly string[]): Promise<number> {
   const state = process.env.DORI_STATE_DIR, token = process.env.DORI_DISCORD_TOKEN;
   const rootId = args[2];
   const targetId = args[3];
-  if ((args.length !== 3 && (args.length !== 4 || !id(targetId))) || args[0] !== "context" || args[1] !== "inbound" || !id(rootId) || !state) {
-    console.error("Usage: ack context inbound ID [LINKED_MESSAGE_OR_CHANNEL_ID]; requires DORI_STATE_DIR");
+  const fromReply = args.length === 5 && args[4] === "--reply";
+  const valid = args.length === 3 || ((args.length === 4 || fromReply) && id(targetId));
+  if (!valid || args[0] !== "context" || args[1] !== "inbound" || !id(rootId) || !state) {
+    console.error("Usage: ack context inbound ID [LINKED_MESSAGE_OR_CHANNEL_ID [--reply]]; requires DORI_STATE_DIR");
     return 2;
   }
   if (!token || !existsSync(join(state, "discord-delivery.sqlite"))) {
@@ -87,6 +114,7 @@ export async function contextCommand(args: readonly string[]): Promise<number> {
   let status = "complete";
   let source_status = "unchanged";
   let withheld = false;
+  let parent: Awaited<ReturnType<typeof replyReference>> | undefined;
   const output = () => {
     const entries: Record<string, unknown>[] = [];
     let text = 0;
@@ -104,7 +132,7 @@ export async function contextCommand(args: readonly string[]): Promise<number> {
     // Budget the newest messages first, then show the retained conversation in reading order.
     if (targetId) entries.reverse();
     console.log(`ACK_EVIDENCE ${JSON.stringify({ context_evidence: {
-      root_id: rootId, provenance: "live_refetch", observed_at: new Date().toISOString(),
+      root_id: rootId, ...(parent ? { reference_source_id: parent.id } : {}), provenance: "live_refetch", observed_at: new Date().toISOString(),
       policy_revision: revision, status, source_status, messages: entries, omitted_count: messages.size - entries.length,
     } })}`);
   };
@@ -134,7 +162,15 @@ export async function contextCommand(args: readonly string[]): Promise<number> {
       if (typeof origin.content_sha256 !== "string" || source_status !== "unchanged") {
         throw new RangeError("Message reference requires an unchanged human request");
       }
-      const linked = await linkedContext(rest, String(object(live).content), targetId, root.author_id, channel, origin.guild_id, cfg);
+      if (fromReply) {
+        const ref = object(object(live).message_reference);
+        if (ref.channel_id !== channel || (ref.guild_id != null && ref.guild_id !== origin.guild_id)) {
+          throw new RangeError("Reply is outside the request channel");
+        }
+        parent = await replyReference(rest, saved, root, channel, origin.guild_id, targetId, user => queue.moderation.isBlocked(user));
+      }
+      const linked = await linkedContext(rest, parent?.content ?? String(object(live).content),
+        targetId, root.author_id, channel, origin.guild_id, cfg);
       for (const entry of linked) messages.set(entry.message_id, entry);
       if (linked.length === 20) status = "page_limit";
     } else {
@@ -171,6 +207,7 @@ export async function contextCommand(args: readonly string[]): Promise<number> {
     signal.throwIfAborted();
     if (runtimePolicy()?.revision !== revision) throw new IgnoredChannelError(channel);
     queue.check(rootId);
+    if (parent && queue.moderation.isBlocked(parent.author)) throw new RangeError("Reply author is now blocked");
     if (queue.moderation.isBlocked(authorized.author_id)) throw new RangeError("Source author is now blocked");
     if (queue.pending("inbound").find(item => item.id === rootId)?.payload !== source.payload) {
       throw new RangeError("Source changed while context was read");
