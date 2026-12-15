@@ -58,14 +58,31 @@ use EloBot’s own message builders and sample data. On unchanged retries, Helio
 can reuse passing unit results and screen captures for up to 30 minutes.
 It renders the images again and rechecks authorization before publication.
 
-### Approve a release
+### Test a change on Elo Beta
 
-Merging a pull request leaves the running bot unchanged. For PR #91, the
-owner also requested a restart. Helio listed both actions and recorded who
-approved them.
+On request, Helio [runs the command in Discord](agent/runbooks/discord-qa-workflow.md#live-beta-testing)
+using a QA account and reports the revision it tested. For PR #91, Helio
+checked `/base view` on commit `13d7f99`. All three star rates fit on one
+line, and the Elo rating appeared as `1462` without a thousands separator.
+
+<details>
+<summary>View the live beta test for /base view</summary>
 
 <p align="center">
-  <a href="docs/images/restart-approval.png"><img src="docs/images/restart-approval.png" width="680" alt="Helio identifies PR #91 and commit 0369c35, reports passing tests and records approval to merge and restart EloBot."></a>
+  <a href="docs/images/live-beta.svg"><img src="docs/images/live-beta.svg" width="720" alt="Helio reports a live test of /base view on Elo Beta at 13d7f99. The performance panel shows Elo 1462 and three star rates on one line."></a>
+</p>
+
+</details>
+
+### Approve a merge and restart
+
+PR #91 changed after the beta test. Helio reported passing unit and integration
+tests for `0369c35` and asked the owner to approve both the merge and the
+production restart. After approval, Helio merged the PR and confirmed that
+EloBot was back online on `ee10ddc`.
+
+<p align="center">
+  <a href="docs/images/merge-and-restart.svg"><img src="docs/images/merge-and-restart.svg" width="720" alt="Discord thread showing the release request, owner approval and confirmation that PR #91 was merged and EloBot restarted on ee10ddc."></a>
 </p>
 
 ### Ask a follow-up question
