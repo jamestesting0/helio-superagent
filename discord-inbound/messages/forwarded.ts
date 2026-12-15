@@ -51,15 +51,15 @@ function readable(message: Snapshot) {
   return { ...(embeds.length ? { embed_text: embeds } : {}), ...(components.length ? { component_text: components } : {}) };
 }
 
-// Links become files only in trusted chats; elsewhere every link stays omitted.
-function linked(content: string, embeds: readonly Embed[] | undefined, policy: "normal" | "trusted") {
-  return policy === "trusted" ? linkedFiles(content, embeds) : { attachments: [], content: omitLinks(content) };
+// Links become files only in trusted chats; private jump links stay in the originating DM.
+function linked(content: string, embeds: readonly Embed[] | undefined, policy: "normal" | "trusted", ownDm?: string) {
+  return policy === "trusted" ? linkedFiles(content, embeds, ownDm) : { attachments: [], content: omitLinks(content) };
 }
 
 export async function prepareMessageBody(
-  message: MessageBody, attachmentRoot: string, includeEmbeds = false, policy: "normal" | "trusted" = "normal",
+  message: MessageBody, attachmentRoot: string, includeEmbeds = false, policy: "normal" | "trusted" = "normal", ownDm?: string,
 ) {
-  const own = linked(message.content, message.embeds, policy);
+  const own = linked(message.content, message.embeds, policy, ownDm);
   const prepared = await prepareAttachments(
     [...(message.attachments ?? []), ...embedImages(message.embeds), ...own.attachments], message.id, attachmentRoot);
   const snapshots = message.message_reference?.type === 1 ? message.message_snapshots ?? [] : [];

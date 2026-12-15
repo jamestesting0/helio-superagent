@@ -1,5 +1,5 @@
 /** Evidence keeps its identity and useful text when a section is compacted. */
-export function contextExcerpt(entry: Readonly<Record<string, unknown>>, budget: number): Record<string, unknown> | undefined {
+export function contextExcerpt(entry: Readonly<Record<string, unknown>>, budget: number, maxText = 500): Record<string, unknown> | undefined {
   const extra = [entry.embed_text, entry.component_text].flatMap(value =>
     Array.isArray(value) ? value.filter((text): text is string => typeof text === "string") : []);
   const text = [typeof entry.content === "string" ? entry.content : "", ...extra].filter(Boolean).join("\n");
@@ -15,7 +15,7 @@ export function contextExcerpt(entry: Readonly<Record<string, unknown>>, budget:
   if (JSON.stringify(result).length > budget && typeof result.author === "string") result.author = result.author.slice(0, 20);
   if (JSON.stringify(result).length > budget) delete result.author;
   if (JSON.stringify(result).length > budget) return undefined;
-  let kept = text.slice(0, 500);
+  let kept = text.slice(0, maxText);
   result.content = kept;
   let size = JSON.stringify(result).length;
   while (size > budget && kept.length > minimum) {

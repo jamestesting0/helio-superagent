@@ -54,12 +54,30 @@ function omitAllLinks(text: string): string {
   return text.replace(/(?:\b(?:https?|ftp|file|data|javascript):[^\s<>"`]*|\bwww\.[^\s<>"`]*)/gi, "[link omitted]");
 }
 
-/** Links into the configured repository stay readable (PRs and issues as `repo#N` references); all others are omitted. */
-export function omitLinks(text: string): string {
+// Keep only navigational IDs. Match the raw path before any URL normalization and
+// leave closing Markdown delimiters outside the URL, including on a second pass.
+export function discordLink(url: string): string | undefined {
+  const match = /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/(channels\/(?:@me|\d{1,20})\/\d{1,20}(?:\/\d{1,20})?|users\/\d{1,20})\/?/i.exec(url);
+  if (!match) return undefined;
+  let end = url.length;
+  while (end > match[0].length && ".,!?;:)]*~|".includes(url.charAt(end - 1))) end--;
+  const tail = url.slice(match[0].length, end);
+  if (tail && !tail.startsWith("?") && !tail.startsWith("#")) return undefined;
+  const path = match[1]!.toLowerCase();
+  const tab = path.startsWith("users/") && tail === "?tab=wishlist" ? tail : "";
+  return `https://discord.com/${path}${tab}${url.slice(end)}`;
+}
+
+/** Keep Discord references and links into the configured repository as text only. */
+export function omitLinks(text: string, ownDm?: string): string {
   const repo = process.env.HELIO_GITHUB_REPO;
-  if (!repo || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repo)) return omitAllLinks(text);
+  const configured = repo && /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repo) ? repo : undefined;
   return text.replace(/(<?)(\b(?:https?|ftp|file|data|javascript):[^\s<>"`]*|\bwww\.[^\s<>"`]*)(>?)/gi, (_, open: string, url: string, close: string) => {
-    const kept = repositoryLink(url, repo);
+    const discord = discordLink(url);
+    if (discord?.startsWith("https://discord.com/channels/@me/") &&
+        (!ownDm || discord.split("/")[5]?.match(/^\d+/)?.[0] !== ownDm)) return `${open}[link omitted]${close}`;
+    if (discord) return `${open}${discord}${close}`;
+    const kept = configured ? repositoryLink(url, configured) : undefined;
     if (kept === undefined) return `${open}[link omitted]${close}`;
     return kept === url ? `${open}${url}${close}` : kept;
   });

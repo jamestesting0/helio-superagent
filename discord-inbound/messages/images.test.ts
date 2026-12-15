@@ -416,3 +416,25 @@ test("omitLinks keeps every link into the configured repository and nothing else
     else process.env.HELIO_GITHUB_REPO = previous;
   }
 });
+
+test("Discord jump links work independently of repository settings and discard tracking data", () => {
+  const previous = process.env.HELIO_GITHUB_REPO;
+  delete process.env.HELIO_GITHUB_REPO;
+  try {
+    expect(omitLinks("https://discord.com/channels/@me/42/99")).toBe("[link omitted]");
+    expect(omitLinks("https://discord.com/channels/@me/42/99", "43")).toBe("[link omitted]");
+    expect(omitLinks("<https://ptb.discord.com/channels/@me/42/99?x=secret#extra>", "42"))
+      .toBe("<https://discord.com/channels/@me/42/99>");
+    expect(omitLinks("https://discordapp.com/channels/12/34, https://canary.discord.com/users/56."))
+      .toBe("https://discord.com/channels/12/34, https://discord.com/users/56.");
+    for (const url of [
+      "https://discord.com.evil.test/users/1", "https://discord.com@evil.test/users/1",
+      "http://discord.com/users/1", "https://discord.com/api/webhooks/1/secret",
+      "https://discord.gg/example", "https://discord.com/invite/example",
+      "https://discord.com/channels/1/2/../3", "https://discord.com/channels/1/2/3/4",
+      "https://discord.com/users/1%2Fsecret", "https://discord.com/users/1\\secret",
+    ]) expect(omitLinks(url)).toBe("[link omitted]");
+  } finally {
+    if (previous !== undefined) process.env.HELIO_GITHUB_REPO = previous;
+  }
+});

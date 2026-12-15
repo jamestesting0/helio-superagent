@@ -1,6 +1,6 @@
 import { DiscordRestError, IgnoredChannelError, type ApiChannel, type Rest } from "../discord/rest.ts";
 import { filterConfig } from "../intake/authorization.ts";
-import { guildChannelAllowed } from "../intake/filter.ts";
+import { guildChannelAllowed, type FilterConfig } from "../intake/filter.ts";
 import { policyValues, runtimePolicy } from "../intake/runtime-policy.ts";
 import { AdminError, type RuntimeProof } from "./protocol.ts";
 
@@ -11,24 +11,14 @@ export interface Channel extends ApiChannel {
 interface Member { readonly roles: readonly string[] }
 interface Role { readonly id: string; readonly permissions: string }
 
-export class RuntimeAccess {
+export class ChannelAccess {
   private readonly channels = new Map<string, Promise<Channel>>();
   private readonly visibility = new Map<string, Promise<boolean>>();
   private readonly users = new Map<string, Promise<string>>();
   private memberInfo: Promise<{ readonly member: Member; readonly roles: readonly Role[]; readonly owner: string }> | undefined;
 
-  constructor(private readonly proof: RuntimeProof, private readonly rest: Rest) {}
-
-  authorize(ownerOnly = false): void {
-    if (this.proof.expires_at <= Date.now()) throw new AdminError("denied", "The administration proof expired; refresh this panel");
-    const current = policyValues();
-    if (this.proof.guild !== current.HELIO_ADMIN_GUILD) throw new AdminError("denied", "This panel belongs to a different server");
-    if (this.proof.actor !== current.DORI_DISCORD_OWNER_ID &&
-        (ownerOnly || !(current.HELIO_TRUSTED_USERS ?? "").split(",").includes(this.proof.actor))) {
-      throw new AdminError("denied", ownerOnly ? "Only the owner can perform this action" : "You no longer have administration access");
-    }
-    if (runtimePolicy()?.revision !== this.proof.policy_revision) throw new AdminError("changed", "Policy changed; refresh this panel");
-  }
+  constructor(private readonly proof: Pick<RuntimeProof, "actor" | "guild">, private readonly rest: Rest,
+    private readonly scope?: FilterConfig) {}
 
   channel(id: string): Promise<Channel> {
     let current = this.channels.get(id);
@@ -41,6 +31,25 @@ export class RuntimeAccess {
     let current = this.visibility.get(key);
     if (!current) { current = this.checkRead(channelId, user); this.visibility.set(key, current); }
     return current;
+  }
+
+  // Evidence returned in a different guild channel could reach any member.
+  async visibleToEveryone(channelId: string): Promise<boolean> {
+    if (!await this.canRead(channelId)) return false;
+    const channel = await this.channel(channelId);
+    if (channel.type === 12) return false;
+    const parent = [10, 11].includes(channel.type) && channel.parent_id ? await this.channel(channel.parent_id) : channel;
+    if (parent.guild_id !== this.proof.guild || !parent.permission_overwrites || !this.memberInfo) return false;
+    const { roles } = await this.memberInfo;
+    const everyone = roles.find(role => role.id === this.proof.guild);
+    if (!everyone) return false;
+    const required = 1024n | 65536n;
+    let permissions = BigInt(everyone.permissions);
+    for (const rule of parent.permission_overwrites) {
+      if ((BigInt(rule.deny) & required) !== 0n) return false;
+      if (rule.id === this.proof.guild) permissions |= BigInt(rule.allow);
+    }
+    return (permissions & required) === required;
   }
 
   canViewChannel(channelId: string): Promise<boolean> {
@@ -75,7 +84,7 @@ export class RuntimeAccess {
       if (channel.type === 1 || channel.type === 3) return user === undefined ?
         (channel.recipients ?? []).some(recipient => recipient.id === this.proof.actor) : user === this.proof.actor;
       if (channel.guild_id !== this.proof.guild ||
-          (content && !await guildChannelAllowed(channelId, filterConfig(process.env), async id => this.channel(id)))) return false;
+          (content && !await guildChannelAllowed(channelId, this.scope ?? filterConfig(process.env), async id => this.channel(id)))) return false;
       this.memberInfo ??= Promise.all([
         this.rest<Member>(`/guilds/${this.proof.guild}/members/${this.proof.actor}`),
         this.rest<Role[]>(`/guilds/${this.proof.guild}/roles`),
@@ -106,5 +115,20 @@ export class RuntimeAccess {
       if (error instanceof IgnoredChannelError || (error instanceof DiscordRestError && error.status === 404)) return false;
       throw error;
     }
+  }
+}
+
+export class RuntimeAccess extends ChannelAccess {
+  constructor(private readonly adminProof: RuntimeProof, rest: Rest) { super(adminProof, rest); }
+
+  authorize(ownerOnly = false): void {
+    if (this.adminProof.expires_at <= Date.now()) throw new AdminError("denied", "The administration proof expired; refresh this panel");
+    const current = policyValues();
+    if (this.adminProof.guild !== current.HELIO_ADMIN_GUILD) throw new AdminError("denied", "This panel belongs to a different server");
+    if (this.adminProof.actor !== current.DORI_DISCORD_OWNER_ID &&
+        (ownerOnly || !(current.HELIO_TRUSTED_USERS ?? "").split(",").includes(this.adminProof.actor))) {
+      throw new AdminError("denied", ownerOnly ? "Only the owner can perform this action" : "You no longer have administration access");
+    }
+    if (runtimePolicy()?.revision !== this.adminProof.policy_revision) throw new AdminError("changed", "Policy changed; refresh this panel");
   }
 }

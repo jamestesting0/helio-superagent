@@ -58,3 +58,10 @@ test("markdown links in bot text keep their label, and the reference only for re
     else process.env.HELIO_GITHUB_REPO = previous;
   }
 });
+
+test("named Discord profile and message links keep their destinations through both filter passes", () => {
+  const profile = "https://discord.com/users/4?tab=wishlist";
+  const message = "https://discord.com/channels/1/2/3";
+  expect(embedText([{ description: `[Alex](<${profile}>) · [report](${message})` }]))
+    .toEqual([`Alex (${profile}) · report (${message})`]);
+});

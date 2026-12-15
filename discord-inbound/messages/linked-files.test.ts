@@ -127,3 +127,12 @@ test("a message replayed after its channel stops being trusted loses its linked 
   expect(current?.blocked_attachments).toEqual([]);
   expect((current?.forwarded as { attachments: unknown[] }[] | undefined)?.[0]?.attachments).toEqual([]);
 });
+
+test("Discord references survive trusted intake without waiting for image previews", () => {
+  const content = "See [thread](https://discord.com/channels/1/2/3) with <@4> in <#2>.";
+  expect(awaitsPreview(content, [])).toBe(false);
+  expect(linkedFiles(content, [])).toEqual({ content, attachments: [] });
+  const url = "https://discord.com/channels/1/2/3";
+  expect(linkedFiles(url, [{ type: "image", url, thumbnail: { proxy_url: "https://media.discordapp.net/example" } }]))
+    .toEqual({ content: url, attachments: [] });
+});

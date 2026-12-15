@@ -1,7 +1,7 @@
 // Trusted chats only: links to Discord attachments and images Discord itself previewed become files.
 // Previewed images are fetched from Discord's media proxy, so Helio never contacts the linked host
-// (no SSRF, no redirect chain, no IP leak). Every other link stays omitted.
-import { omitLinks, type Attachment } from "./images.ts";
+// (no SSRF, no redirect chain, no IP leak). Discord navigation links remain text.
+import { discordLink, omitLinks, type Attachment } from "./images.ts";
 import type { Embed } from "./message-text.ts";
 
 export const MAX_LINKED_FILES = 4;
@@ -20,7 +20,7 @@ function previews(embeds: readonly PreviewEmbed[] | undefined): Map<string, stri
   const found = new Map<string, string>();
   for (const embed of embeds ?? []) {
     if ((embed.type === "image" || embed.type === "gifv") && embed.url && embed.thumbnail?.proxy_url &&
-        !DISCORD_FILE.test(embed.url) && !found.has(embed.url)) found.set(embed.url, embed.thumbnail.proxy_url);
+        !discordLink(embed.url) && !DISCORD_FILE.test(embed.url) && !found.has(embed.url)) found.set(embed.url, embed.thumbnail.proxy_url);
   }
   return found;
 }
@@ -35,7 +35,7 @@ function discordFileName(url: string): string | undefined {
   }
 }
 
-export function linkedFiles(content: string, embeds: readonly PreviewEmbed[] | undefined) {
+export function linkedFiles(content: string, embeds: readonly PreviewEmbed[] | undefined, ownDm?: string) {
   const attachments: Attachment[] = [];
   const unused = previews(embeds);
   let previewNumber = 0;
@@ -63,13 +63,13 @@ export function linkedFiles(content: string, embeds: readonly PreviewEmbed[] | u
     if (attachments.length >= MAX_LINKED_FILES) break;
     preview(proxy);
   }
-  return { attachments, content: omitLinks(marked) };
+  return { attachments, content: omitLinks(marked, ownDm) };
 }
 
 /** True while an external link has no preview yet: Discord usually adds it in a MESSAGE_UPDATE moments later. */
 export function awaitsPreview(content: string, embeds: readonly Embed[] | undefined): boolean {
   if (embeds?.length) return false;
-  return [...content.matchAll(LINK)].some(([link]) => !DISCORD_FILE.test(link) && omitLinks(link) === "[link omitted]");
+  return [...content.matchAll(LINK)].some(([link]) => !DISCORD_FILE.test(link) && !discordLink(link) && omitLinks(link) === "[link omitted]");
 }
 
 export interface PreviewClock {

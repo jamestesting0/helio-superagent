@@ -423,7 +423,8 @@ async function enrich(msg: IncomingMessage, inbound: Inbound, staged: Inbound & 
   const source = inbound.channel_policy === "trusted" && !backlog && awaitsPreview(msg.content, msg.embeds) ?
     await withPreviews(msg) : msg;
   const body = await prepareMessageBody(source, `${stateDir}/attachments/inbound`, inbound.role === "BOT_BUG_REPORT",
-    inbound.channel_policy);
+    inbound.channel_policy, msg.guild_id === undefined &&
+      (inbound.role === "OWNER_REQUEST" || inbound.role === "TRUSTED_REQUEST") ? msg.channel_id : undefined);
   const prepared = JSON.stringify({ ...staged, ...body, attachments_prepared: true, preparation_complete: false });
   if (!delivery.refresh(msg.id, minimal, prepared)) return;
   if (await delivery.ignored.settle("inbound", msg.id, prepared, cfg.ignoredChannels, channelInfo)) {
