@@ -21,6 +21,9 @@ function draw(value: Screen): { html: string; urls: string[] } {
 
 // Each case is a defect the owner saw in discord-html-transcripts, or Discord syntax the parser library lacks.
 test.each([
+  ["regular messages show masked GitHub labels inline", { content:
+    "[PR #91](<https://github.com/o/r/pull/91>) for [Issue #90](<https://github.com/o/r/issues/90>) is ready." },
+    "<a>PR #91</a> for <a>Issue #90</a> is ready.", "github.com"],
   ["a bold embed title is bold, not literal asterisks", { embeds: [{ title: "**Hitrate Leaderboard**" }] },
     "<strong>Hitrate Leaderboard</strong>", "**"],
   ["a slash command mention shows the command", { content: "Use </match base scout:1245032861245898783> now" },
@@ -53,6 +56,13 @@ test("a message sent with SUPPRESS_EMBEDS shows no embeds", () => {
 });
 
 // Chrome in the sandbox has no emoji font: a glyph left as text renders as an empty box.
+test("inline statistics keep their code span, Unicode star and literal custom markup", () => {
+  const { html } = draw(screen({ content: "**Hitrate:** `2.00⭐ 97.00%` `<:star:123>`" }));
+  expect(html).toContain('<code class="inline">2.00<img class="emoji plain" alt="⭐"');
+  expect(html).toContain(' 97.00%</code>');
+  expect(html).toContain('<code class="inline">&lt;:star:123&gt;</code>');
+});
+
 test("emoji in plain-text slots are drawn as images", () => {
   const { html } = draw(screen({ components: [{ type: 1, components: [
     { type: 3, custom_id: "s", placeholder: "🏆 Choose the QF1 winner", options: [{ label: "A", value: "a" }] },

@@ -645,7 +645,7 @@ class SubmitTests(PlanCase):
         self.assertEqual(len(self.gh_fake.created_bodies), 1)
         self.assertTrue(self.gh_fake.created_bodies[0].startswith("Fixes #12"))
         self.assertEqual(P["ISSUE_LINK"]["parse"](self.gh_fake.created_bodies[0]).issue, 12)
-        self.assertIn(f"https://github.com/{REPO}/issues/8", self.gh_fake.created_bodies[0])
+        self.assertIn(f"\n\nFollow-up to [Issue #8](https://github.com/{REPO}/issues/8)\n\n", self.gh_fake.created_bodies[0])
         self.assertEqual(self.submit()[0], 0)
         self.assertEqual(len(self.gh_fake.created_bodies), 1)
 
@@ -1339,6 +1339,62 @@ class SubmitTests(PlanCase):
         self.git(self.work, "add", "elo_bot/ui.py")
         self.git(self.work, "commit", "-m", "ui")
         (self.dir / "result.json").write_text(json.dumps(result))
+
+    def test_current_screen_evidence_after_publish_and_stale_issue(self):
+        self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
+                     discord_fn=discord(content="implement #12"))
+        self.touch_bot_code({"scope": [{"status": "met", "evidence": "test_label"}], "done_when": [],
+                             "visuals": {"none": "the existing rating stays unchanged"}})
+        self.review = lambda *args: P["VISUALS"]["Review"](directory=args[3], messages={"profile": {"content": "1204"}})
+        checks = [{"screen": "profile", "label": "plain rating", "path": ["content"], "equals": "1204"}]
+        with patch.object(P["ISSUES"]["Issues"], "checks", return_value=checks):
+            code, out = self.submit()
+            self.assertEqual(code, 0, out)
+            branch, url = next(iter(self.gh_fake.prs.items()))
+            pull = {"number": 13, "url": url, "headRefName": branch, "headRefOid": self.git(self.work, "rev-parse", "HEAD"),
+                    "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                    "closingIssuesReferences": [{"number": 12}], "statusCheckRollup": [{"state": "SUCCESS"}]}
+            def read(argv, stdin=None):
+                if argv[:3] == ["gh", "pr", "list"]:
+                    return json.dumps([pull])
+                if argv[2].endswith("/branches/main"):
+                    return self.git(self.work, "rev-parse", "origin/main")
+                if argv[2].endswith("/issues/12"):
+                    return json.dumps({"body": self.gh_fake.issue_body})
+                self.fail(argv)
+            with patch.object(self.gh, "run", read):
+                args = ["pr", "check", "--issue", "12", "--evidence"]
+                code, out = self.run_cli(*args)
+                self.assertEqual(code, 1, out)
+                self.assertIn("FOLLOWUP_PR_REPAIR", out)
+                # The stub publisher leaves the visual hold in place until its post is confirmed.
+                P["VISUALS"]["hold_path"](branch, pull["headRefOid"]).unlink()
+                code, out = self.run_cli(*args)
+                self.assertEqual(code, 0, out)
+                self.assertIn('"screen_checks": ["plain rating"]', out)
+                self.assertIn('"deployment": "unverified"', out)
+                self.gh_fake.issue_body += "New request"
+                code, out = self.run_cli(*args)
+                self.assertEqual(code, 1, out)
+                self.assertNotIn("PR_EVIDENCE ", out)
+
+    def test_approved_screen_mismatch_stops_before_suite_and_publication(self):
+        self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
+                     discord_fn=discord(content="implement #12"))
+        self.touch_bot_code({"scope": [{"status": "met", "evidence": "test_label"}], "done_when": [],
+                             "visuals": {"none": "the existing rating stays unchanged"}})
+        code, out = self.run_cli("pr", "submit", "--issue", "12", "--result-file", str(self.dir / "result.json"),
+                                 "--summary-file", str(self.dir / "summary.md"), "--expect-scope", "stale",
+                                 suite=lambda *_: self.fail("ran suite for stale brief"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("changed since the brief", out)
+        self.review = lambda *args: P["VISUALS"]["Review"](directory=args[3], messages={"profile": {"content": "1,204"}})
+        checks = [{"screen": "profile", "label": "plain rating", "path": ["content"], "equals": "1204"}]
+        with patch.object(P["ISSUES"]["Issues"], "checks", return_value=checks):
+            code, out = self.submit(suite=lambda *_: self.fail("ran suite despite mismatch"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("plain rating", out)
+        self.assertEqual(self.gh_fake.created_bodies, [])
 
     def test_bot_code_change_without_a_changed_screen_needs_a_stated_reason_before_the_suite(self):
         self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",

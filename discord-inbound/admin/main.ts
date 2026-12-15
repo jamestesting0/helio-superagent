@@ -85,6 +85,14 @@ const timer = setInterval(() => {
     console.error(`ADMIN_ERROR expiry ${error.name}`);
   }).finally(() => { expiring = false; });
 }, 15_000);
+let checkingIdle = false;
+const idleTimer = setInterval(async () => {
+  if (!listener || checkingIdle) return;
+  checkingIdle = true;
+  try { await broker({ kind: "automation" }, 45_000); }
+  catch (error) { console.warn("ADMIN_WARN automation", error instanceof Error ? error.name : "unknown"); }
+  finally { checkingIdle = false; }
+}, 60_000);
 let refreshingWorkspaces = false;
 const workspaceTimer = setInterval(() => {
   if (!listener || refreshingWorkspaces) return;
@@ -95,4 +103,4 @@ const workspaceTimer = setInterval(() => {
   }).finally(() => { refreshingWorkspaces = false; });
 }, 2_000);
 try { await new Promise<never>(() => {}); }
-finally { clearInterval(workspaceTimer); clearInterval(timer); process.off("SIGHUP", synchronize); listener?.stop(); }
+finally { clearInterval(idleTimer); clearInterval(workspaceTimer); clearInterval(timer); process.off("SIGHUP", synchronize); listener?.stop(); }

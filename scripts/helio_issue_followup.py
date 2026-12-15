@@ -50,15 +50,45 @@ def predecessor(body: str) -> int | None:
     matches = MARKER.findall(body)
     if not matches:
         return None
+    if len(matches) != 1:
+        raise Refused("Follow-up metadata is invalid; review the issue body.")
+    return previous_issue(matches[0])
+
+
+def previous_issue(raw: str) -> int:
     try:
-        data = json.loads(matches[0])
+        data = json.loads(raw)
     except ValueError as error:
         raise Refused("Follow-up metadata is malformed; review the issue body.") from error
-    if (len(matches) != 1 or not isinstance(data, dict) or set(data) != {"previous", "request"}
+    if (not isinstance(data, dict) or set(data) != {"previous", "request"}
             or type(data["previous"]) is not int or data["previous"] < 1
             or not isinstance(data["request"], str) or not re.fullmatch(r"[0-9a-f]{64}", data["request"])):
         raise Refused("Follow-up metadata is invalid; review the issue body.")
     return data["previous"]
+
+
+def reference(repo: str, previous: int, related: bool = False) -> str:
+    label = "Related to" if related else "Follow-up to"
+    return f"{label} [Issue #{previous}](https://github.com/{repo}/issues/{previous})"
+
+
+def edited_body(repo: str, body: str) -> str:
+    """Keep the generated link in its own Markdown paragraph after a closing HTML block."""
+    content, _, marker = body.rstrip().rpartition("\n")
+    match = re.fullmatch(r"<!-- helio-(followup|related):(.*?) -->", marker)
+    if not match:
+        return body
+    try:
+        previous = previous_issue(match[2])
+    except Refused:
+        return body  # Unrecognized metadata and author text must survive an edit verbatim.
+    related = match[1] == "related"
+    scope, _, line = content.rstrip().rpartition("\n")
+    link = reference(repo, previous, related)
+    legacy = "Related to" if related else "Related history:"
+    if line not in (link, f"{legacy} https://github.com/{repo}/issues/{previous}"):
+        return body
+    return f"{scope.rstrip()}\n\n{link}\n\n{marker}"
 
 
 def create(gh: IssueStore, request: Request) -> tuple[int, str]:
@@ -111,8 +141,8 @@ def create(gh: IssueStore, request: Request) -> tuple[int, str]:
         else:
             db.execute("UPDATE followup_creations SET attempted=1 WHERE key=?", (key,))
             db.commit()
-            link = "Related to" if request.related else "Related history:"
-            body = (request.body.rstrip() + f"\n\n{link} https://github.com/{gh.repo}/issues/{request.previous}\n\n" + marker)
+            link = reference(gh.repo, request.previous, request.related)
+            body = f"{request.body.rstrip()}\n\n{link}\n\n{marker}"
             created: Issue = json.loads(gh.command(
                 ["gh", "api", f"repos/{gh.repo}/issues", "--method", "POST", "--input", "-"],
                 json.dumps({"title": request.title.strip(), "body": body, "labels": list(request.labels)})))

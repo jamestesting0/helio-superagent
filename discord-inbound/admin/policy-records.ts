@@ -30,8 +30,18 @@ export class PolicyRecords {
           { id: "configuration", title: "Configuration", revision, summary: `Published policy ${revision.slice(0, 8)}`,
             fields: [{ name: "Revision", value: revision }, { name: "Source", value: "Owner configuration" },
               { name: "Application", value: this.application() }] },
-          { id: "github", title: "GitHub", revision, summary: "Inspect timestamped access and synchronization results",
-            fields: [{ name: "Access", value: "Use Check GitHub for a fresh read-only probe" }] },
+          { id: "github", title: "GitHub", revision, summary: "Access and sync status",
+            fields: [{ name: "Access", value: "Select Check access to verify permissions." }] },
+          { id: "HELIO_WORKSPACE_MODE", title: "Workspace mode", revision,
+            summary: values.HELIO_WORKSPACE_MODE ?? "manual", fields: [
+              { name: "Current mode", value: values.HELIO_WORKSPACE_MODE ?? "manual" },
+              { name: "Manual", value: "Start on demand." },
+              { name: "Automatic", value: "Wake for eligible messages. Idle shutdown is configured separately." },
+              { name: "Always on", value: "Run until manually stopped." }] },
+          { id: "HELIO_AUTO_STOP", title: "Idle shutdown", revision,
+            summary: `${values.HELIO_AUTO_STOP ?? "observe"} · ${values.HELIO_IDLE_HOURS ?? "8"} hours`,
+            fields: [{ name: "Current setting", value: `${values.HELIO_AUTO_STOP ?? "observe"} · ${values.HELIO_IDLE_HOURS ?? "8"} hours` },
+              { name: "Automatic mode only", value: "Observe reports when Helio could sleep. Enable closes the idle workspace. Set hours in Timeouts." }] },
           this.deployment(),
         ];
       default: return [];
@@ -66,7 +76,7 @@ export class PolicyRecords {
       summary: pending || (deployed === "Unrecorded" ? "Version not recorded" : "Up to date"),
       state: pending ? "pending" : "current",
       fields: [{ name: "Deployed version", value: deployed }, { name: "Lead version", value: running },
-        { name: "Application", value: pending || "No restart recorded as pending" }] };
+        { name: "Status", value: pending || "No restart pending" }] };
   }
 
   applicationStatus(): NonNullable<RuntimeResult["application"]> {

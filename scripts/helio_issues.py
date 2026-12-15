@@ -15,6 +15,8 @@ import sys
 import time
 
 FORMAT = runpy.run_path(str(Path(__file__).with_name("helio_issue_format.py")))
+FOLLOWUP = runpy.run_path(str(Path(__file__).with_name("helio_issue_followup.py")))
+ARCH = runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))
 START, END, HASH = (FORMAT[key] for key in ("START", "END", "HASH"))
 split, render, without_timestamp, only_status_refreshed = (FORMAT[key] for key in (
     "split", "render", "without_timestamp", "only_status_refreshed"))
@@ -32,6 +34,20 @@ class Refused(RuntimeError):
 
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def screen_checks(raw: str) -> list:
+    checks = json.loads(raw)
+    if not isinstance(checks, list) or len(checks) > 64 or len(raw) > 32000:
+        raise Refused("Expected up to 64 focused screen checks in 32,000 characters.")
+    for row in checks:
+        if (not isinstance(row, dict) or set(row) - {"label", "screen", "path"} not in ({"contains"}, {"equals"})
+                or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("label", "screen"))
+                or not isinstance(row.get("path"), list) or not row["path"]
+                or not all(isinstance(k, str) or type(k) is int and k >= 0 for k in row["path"])
+                or "contains" in row and (not isinstance(row["contains"], str) or not row["contains"])):
+            raise Refused("Each screen check needs label, screen, path and either equals or nonempty contains.")
+    return checks
 
 
 def metadata(issue: dict) -> dict:
@@ -124,6 +140,8 @@ class Issues:
                     db.execute("ALTER TABLE operations ADD COLUMN completed_at INTEGER")
                     db.execute("UPDATE operations SET completed_at=? WHERE completed IN (1,2)", (int(time.time()),))
                 VERIFICATION["migrate"](db)
+                db.execute("""CREATE TABLE IF NOT EXISTS issue_screen_checks (
+                    repo TEXT, issue INTEGER, scope TEXT NOT NULL, checks TEXT NOT NULL, PRIMARY KEY(repo,issue))""")
                 PR_RECOVERY_STORE["migrate"](db)
                 for operation, change in db.execute("SELECT id,change FROM operations WHERE completed=0").fetchall():
                     if json.loads(change).get("reopen"):
@@ -131,10 +149,24 @@ class Issues:
                 db.commit()
                 yield db
 
+    def checks(self, issue: int, scope: str) -> list:
+        with self.operations() as db:
+            row = db.execute("SELECT scope,checks FROM issue_screen_checks WHERE repo=? AND issue=?",
+                             (self.repo, issue)).fetchone()
+        if not row:
+            return []
+        if row[0] != scope:
+            raise Refused("Screen checks belong to earlier requirements. Reconcile the current issue with the lead.")
+        return screen_checks(row[1])
+
     def update(self, issue: int, change: dict) -> str:
         """Persist intended operations before writes; an interrupted earlier operation on the issue finishes first."""
         if change.get("reopen"):
             raise Refused("Closed issues stay closed; create a linked follow-up issue for new work.")
+        if "checks" in change:
+            if not change.get("source") or not change.get("body") or not change.get("note"):
+                raise Refused("Changing screen checks requires a sourced description change with a public note.")
+            screen_checks(json.dumps(change["checks"], ensure_ascii=False))
         with self.operations() as db:
             for pending, pending_change in db.execute(
                     "SELECT id,change FROM operations WHERE repo=? AND issue=? AND completed=0 ORDER BY rowid",
@@ -167,19 +199,25 @@ class Issues:
             if expected and expected != digest(body):
                 raise Refused("Reviewed body changed; read it again.")
             if change.get("body") is not None:
-                if change["body"].strip() != content.strip() and not change.get("note"):
+                edited = change["body"].strip() != content.strip()
+                if edited and not change.get("note"):
                     raise Refused("ISSUE_NOTE_REQUIRED: a description change needs --note-file with a short public summary of what changed")
-                content = change["body"]
+                content = FOLLOWUP["edited_body"](self.repo, change["body"]) if edited else change["body"]
+            if "checks" in change and not edited and not (expected and not recorded):
+                raise Refused("Include the changed expectation in the confirmed requirements.")
             observed = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
             closed = change.get("close")
             status = f"Closed: {closed}" if closed else current.get("state", "unknown")
             status += " · " + change.get("projection", "implementation/live state unverified")
+            design = ARCH["approach"](db, self.repo, issue, content) if not closed and str(current.get("state")).lower() == "open" else ""
             after = render(content, {"status": status, "note": change.get("note", ""), "observed": observed,
                                     "summary": change.get("summary") or current.get("title") or "See current scope below.",
                                     "links": change.get("links") or [f"https://github.com/{self.repo}/issues/{issue}"],
-                                    "delivery": change.get("delivery", [])})
+                                    "delivery": change.get("delivery", [])}, design)
             if not intent and recorded and without_timestamp(after) == without_timestamp(body):
                 return operation
+            # Keep the precise observation for retries independently of the public minute display.
+            change = {**change, "observed": observed}
             db.execute("INSERT INTO operations(id,repo,issue,before_body,after_body,change,before_meta) VALUES (?,?,?,?,?,?,?)",
                        (operation, self.repo, issue, body, after, json.dumps(change), json.dumps(metadata(current))))
             db.commit()
@@ -233,6 +271,20 @@ class Issues:
         if latest.get("body", "") not in (before, after):
             raise Refused("Issue changed during the update; preserve it and review the saved operation.")
         if not written:
+            if ARCH["exists"](db) and latest.get("body", "") == before and after.startswith(START):
+                content = split(after)[0]
+                design = ARCH["approach"](db, self.repo, issue, content)
+                if change.get("close") or str(latest.get("state")).lower() != "open":
+                    design = ""
+                header = after.partition(END)[0]
+                observed = change.get("observed") or header.partition("\n**As of:** ")[2].strip()
+                if observed and content.startswith(FORMAT["POSTS"]["ISSUE_FORMAT"] + "\n"):
+                    # Retry with the current decision and the original delivery facts and timestamp.
+                    refreshed = FORMAT["delivery"](content, change.get("delivery", []), observed, design)
+                    if refreshed != after:
+                        after = refreshed
+                        db.execute("UPDATE operations SET after_body=? WHERE id=?", (after, operation))
+                        db.commit()
             intended = intended_metadata(change)
             now = metadata(latest)
             landed = latest.get("body", "") == after and all(now[key] == value for key, value in intended.items())
@@ -246,6 +298,18 @@ class Issues:
                 if change.get("close"):
                     data.update(state="closed", state_reason=change["close"])
                 self.api(f"issues/{issue}", data)
+            if ARCH["exists"](db):
+                db.execute("""UPDATE architect_reviews SET synced=(summary!='' AND instr(?, '**Planned approach** — ' || summary)>0)
+                           WHERE repo=? AND issue=? AND request='initial'""", (after.partition(END)[0], self.repo, issue))
+            if change.get("close") or str(latest.get("state")).lower() == "closed" or change.get("checks") == []:
+                db.execute("DELETE FROM issue_screen_checks WHERE repo=? AND issue=?", (self.repo, issue))
+            elif "checks" in change:
+                db.execute("INSERT OR REPLACE INTO issue_screen_checks VALUES (?,?,?,?)",
+                           (self.repo, issue, digest(split(after)[0]), json.dumps(change["checks"], ensure_ascii=False)))
+            elif change.get("body") is not None and change.get("source"):
+                # Preserve earlier checks across additive decisions. Explicit replacement supersedes them.
+                db.execute("UPDATE issue_screen_checks SET scope=? WHERE repo=? AND issue=? AND scope=?",
+                           (digest(split(after)[0]), self.repo, issue, digest(split(before)[0])))
             db.execute("UPDATE operations SET written=1 WHERE id=?", (operation,));db.commit()
         if change.get("note") and not commented:
             marker = f"<!-- helio-issue-operation:{operation} -->"

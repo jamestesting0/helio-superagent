@@ -314,6 +314,14 @@ class QuestionTests(unittest.TestCase):
     prefix,_,payload=lines[0].partition(' ')
     self.assertEqual(prefix,'QUESTION_WARN')
     self.assertEqual(json.loads(payload),{'message_id':'400','reason':'authorization-unavailable','retained_pending':True})
+ def test_escalation_names_each_github_target_once_as_a_link(self):
+  from types import SimpleNamespace
+  wording=runpy.run_path(str(SCRIPT.with_name("helio_pr_escalation.py")))["wording"]
+  wait=SimpleNamespace(repo="o/r",issue=90,data={"title":"Base view","pr":"https://github.com/o/r/pull/91"})
+  text=self.m["format_links"](wording(wait,"Checks failed.",["Retry","Stop"]))
+  self.assertEqual(text.splitlines()[0],"[Issue #90](<https://github.com/o/r/issues/90>), Base view "
+                   "([PR #91](<https://github.com/o/r/pull/91>)), needs your decision.")
+
  def test_owner_question_is_sent_once_and_persisted(self):
   calls=[]
   def request(method,path,body=None):

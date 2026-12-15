@@ -15,6 +15,7 @@ Monitor lines point to `helio followups show N`. Unhandled announcements recur a
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import datetime
 import json
 import os
@@ -231,6 +232,58 @@ ACTIVE_LANE = frozenset(("working", "paused", "done-claimed", "not-done"))
 SETTLE = datetime.timedelta(minutes=20)
 
 
+def recent_checks(state: Path, repo: str, seen: set[str], schedule: dict, now: float, clock: float, command=run) -> None:
+    """Probe only recently handed-off, waiting heads. The existing controller alone decides readiness."""
+    path = state / "issue-updates.sqlite"
+    if not path.exists():
+        return
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='pr_waits'").fetchone():
+            return
+        waiting = db.execute("""SELECT issue,data,updated_at FROM pr_waits WHERE repo=? AND updated_at>=?
+            AND json_valid(data) AND json_extract(data,'$.status')='waiting' ORDER BY updated_at""",
+            (repo, now - 1800)).fetchall()
+    active, changed = set(), set()
+    budget = 4
+    for issue, raw, updated in waiting:
+        data = json.loads(raw)
+        age = now - data.get("handed_at", 0)
+        if (not 0 <= age < 1800 or not data.get("pr") or not data.get("head") or data.get("terminal")
+                or data.get("intent") or data.get("blocked") or data.get("rescope")
+                or any(not item["resolved"] for item in data.get("incidents", {}).values())):
+            continue
+        key = (issue, data["pr"], data["head"])
+        active.add(key)
+        due, previous = schedule.get(key, (0, None))
+        interval = 60 if age < 600 else 120
+        if not budget or clock < due or now - updated < interval:
+            continue
+        budget -= 1
+        try:
+            pull = json.loads(command(["gh", "pr", "view", data["pr"], "--repo", repo, "--json",
+                                       "state,headRefOid,mergeable,statusCheckRollup"]))
+            checks = sorted((item.get("name") or item.get("context") or "", item.get("status") or "",
+                             item.get("conclusion") or item.get("state") or "") for item in pull["statusCheckRollup"])
+            observation = (pull["headRefOid"], pull["state"], pull["mergeable"], checks)
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+            for entry in active:
+                schedule[entry] = (clock + 300, None)
+            return
+        schedule[key] = (clock + interval, observation)
+        if observation != previous and (previous is not None or pull["state"] != "OPEN" or
+                pull["headRefOid"] != data["head"] or not any(status in ("QUEUED", "IN_PROGRESS", "PENDING")
+                for _, status, _ in checks)):
+            changed.add(issue)
+    for old in schedule.keys() - active:
+        del schedule[old]
+    if changed:
+        recovery = runpy.run_path(str(Path(__file__).with_name("helio_pr_recovery.py")))
+        issues = runpy.run_path(str(Path(__file__).with_name("helio_issues.py")))
+        store = issues["Issues"](repo, state, command=lambda argv, _stdin=None: command(argv))
+        for line in recovery["watch"](store, command, seen, now, only=changed):
+            print(line, flush=True)
+
+
 def check_work(now: datetime.datetime | None = None) -> None:
     """Report authorized or started issue work that has no PR and no active lane, and unstarted confirmed bugs."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -256,6 +309,8 @@ def check_work(now: datetime.datetime | None = None) -> None:
 
 def _due_work(now, work, readiness, lanes, grants, fixes, known, cutoff, pulls, bugs, open_bugs) -> None:
     live: set[tuple[int, str]] = set()
+    architect = runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))
+    designing = architect["pending"](STATE, REPO)
 
     def emit(issue: int, kind: str, state: str, fields: dict) -> None:
         live.add((issue, kind))
@@ -263,6 +318,8 @@ def _due_work(now, work, readiness, lanes, grants, fixes, known, cutoff, pulls, 
             print(f"{kind} {json.dumps({'issue': issue, **fields})}"[:1000], flush=True)
 
     def idle_lane(issue: int) -> tuple[str | None, str] | None:
+        if issue in designing:
+            return None
         lane = lanes["lane_for_job"](STATE, f"issue-{issue}")
         if lane and lane["status"] in ACTIVE_LANE:
             return None
@@ -427,15 +484,19 @@ def main() -> int:
             parser.error("HELIO_STAMP_CHECK_SECONDS must be positive")
         first = True
         custody_seen: set[str] = set()
+        check_schedule: dict = {}
         observer = runpy.run_path(str(Path(__file__).with_name("helio_observations.py")))
         decisions = runpy.run_path(str(Path(__file__).with_name("helio_decision_upkeep.py")))
         issue_sync = runpy.run_path(str(Path(__file__).with_name("helio_issue_sync.py")))
         housekeeping = runpy.run_path(str(Path(__file__).with_name("helio_housekeeping.py")))
         credential = runpy.run_path(str(Path(__file__).with_name("helio_health.py")))
         doctor = runpy.run_path(str(Path(__file__).with_name("helio_doctor.py")))
+        architect = runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))
         canary_warning = ""
         while True:
             try:
+                for notice in architect["upkeep"](STATE, REPO):
+                    print(notice, flush=True)
                 digest = decisions["check"](STATE, REPO)
                 if digest:
                     print(f'FOLLOWUP_DECISION_DIGEST id={digest["id"]} read="helio decide digest --id {digest["id"]}" audience=owner', flush=True)
@@ -484,6 +545,11 @@ def main() -> int:
                 if remaining <= 0:
                     break
                 time.sleep(min(check_seconds, remaining))
+                if deadline - time.monotonic() > check_seconds:
+                    try:
+                        recent_checks(STATE, REPO, custody_seen, check_schedule, time.time(), time.monotonic())
+                    except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                        print(f"FOLLOWUP_WARN recent PR inspection unavailable: {type(error).__name__}", flush=True)
     return 0
 
 

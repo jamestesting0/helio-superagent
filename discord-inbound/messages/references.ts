@@ -47,6 +47,72 @@ function protectedRanges(value: string): [number, number][] {
   ranges.push(...[...masked.matchAll(QUOTATION)].map((match): [number, number] => [match.index, match.index + match[0].length]));
   return ranges.sort((a, b) => a[0] - b[0]);
 }
+
+/** Move supplied GitHub links into prose without guessing destinations from bare numbers. */
+export function inlineGithubReferences(text: string, repo?: string, taskIssue?: string): string {
+  if (!text.includes("](<https://github.com/")) return text;
+  const canonical = /^\[(PR|Issue) #([1-9]\d*)\]\(<(https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/\2)>\)$/;
+  const links = [];
+  let body = "", offset = 0;
+  for (const [start, end] of protectedRanges(text)) {
+    if (start < offset) continue; // An enclosing quotation already included this link.
+    const token = text.slice(start, end);
+    const match = canonical.exec(token);
+    let prose = text.slice(offset, start);
+    if (match && (match[1] === "PR") === (match[5] === "pull")) {
+      const label = `${match[1]} #${match[2]}`;
+      // The URL in "PR <url>" now carries its own label.
+      prose = prose.replace(new RegExp(`\\b${match[1]}(?: #${match[2]})?[ \\t]+$`, "i"), "");
+      links.push({ token, label, url: match[3]!, repo: match[4]!, start: body.length + prose.length });
+    }
+    body += prose + token;
+    offset = end;
+  }
+  body += text.slice(offset);
+
+  // Only whole trailing lines of canonical links qualify. Leave captions and comment anchors intact.
+  let cut = body.length, next = cut;
+  for (const link of [...links].reverse()) {
+    if (!/^[\s·|,]*$/.test(body.slice(link.start + link.token.length, next))) break;
+    next = link.start;
+    if (/\n[ \t]*$/.test(body.slice(0, next))) cut = next;
+  }
+  if (cut === body.length) return body;
+  const footer = links.filter(link => link.start >= cut);
+  const repository = repo || footer[0]!.repo;
+  if (footer.some(link => link.repo !== repository) ||
+      (taskIssue && !taskIssue.startsWith(`https://github.com/${repository}/issues/`))) return body;
+
+  const message = body.slice(0, cut).trimEnd();
+  const ranges = protectedRanges(message);
+  const mentions = [...message.matchAll(/\b(?:PR|Issue) #[1-9]\d*\b/gi)]
+    .filter(m => !ranges.some(([a, b]) => a <= m.index && m.index < b));
+  const edits = [];
+  const remaining = new Set(footer.map(link => link.token));
+  for (const { token, label } of footer) {
+    if (!remaining.has(token)) continue;
+    const existing = links.find(link => link.start < cut && link.token === token);
+    const mention = mentions.find(m => m[0].toLowerCase() === label.toLowerCase());
+    if (!existing && !mention) continue;
+    const start = existing?.start ?? mention!.index;
+    edits.push({ start, end: start + (existing ? token.length : label.length), token });
+    remaining.delete(token);
+  }
+  if (!edits.length) return body;
+  // Only a task-bound issue can be described as the subject of a single PR.
+  const issue = footer.find(link => link.url === taskIssue);
+  const first = edits[0]!;
+  if (footer.length === 2 && issue && remaining.has(issue.token) && first.token.startsWith("[PR #")) {
+    first.token += ` for ${issue.token}`;
+    remaining.delete(issue.token);
+  }
+  let result = message;
+  for (const { start, end, token } of edits.sort((a, b) => b.start - a.start)) {
+    result = result.slice(0, start) + token + result.slice(end);
+  }
+  return remaining.size ? `${result}\n\n${[...remaining].join(" · ")}` : result;
+}
+
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const sentenceStart = (before: string) => {
   const head = before.replace(/[\s*_"'\u201c\u2018(\-\u2013\u2014\u2022#>]+$/u, "");

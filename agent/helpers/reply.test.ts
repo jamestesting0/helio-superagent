@@ -151,11 +151,11 @@ test("reply text retains the messenger substitution guard before HTTP", async ()
   await expect(sendReply(new Discord(http, clock, "fake-token"), target, "$(literal)")).rejects.toBeInstanceOf(UnsafeMessageError);
 });
 
-test("replies suppress issue and pull request previews without altering existing brackets", async () => {
+test("replies suppress previews without repeating the Issue label before its link", async () => {
   const requests: HttpRequest[] = [];
   const http: Http = async (request) => { requests.push(request); return { status: 200, headers: {}, body: '{"id":"3"}' }; };
   await sendReply(new Discord(http, clock, "fake"), target, "Issue https://github.com/jamestesting0/elo-bot/issues/12 and <https://github.com/jamestesting0/elo-bot/pull/9>.");
-  expect(JSON.parse(String(requests[0]?.body)).content).toBe("Issue [Issue #12](<https://github.com/jamestesting0/elo-bot/issues/12>) and [PR #9](<https://github.com/jamestesting0/elo-bot/pull/9>).");
+  expect(JSON.parse(String(requests[0]?.body)).content).toBe("[Issue #12](<https://github.com/jamestesting0/elo-bot/issues/12>) and [PR #9](<https://github.com/jamestesting0/elo-bot/pull/9>).");
 });
 
 test("the covered and reviewed ID lists are parsed beside the three positional arguments", () => {

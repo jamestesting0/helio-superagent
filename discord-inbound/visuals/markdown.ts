@@ -153,8 +153,8 @@ function node(item: Node, context: Context): string {
     case "em": return `<em>${inner()}</em>`;
     case "u": case "underline": return `<u>${inner()}</u>`;
     case "strikethrough": return `<s>${inner()}</s>`;
-    case "inlineCode": return `<code class="inline">${escape(item.content)}</code>`;
-    case "codeBlock": return `<pre><code class="code-block">${escape(item.content)}</code></pre>`;
+    case "inlineCode": return `<code class="inline">${plain(item.content)}</code>`;
+    case "codeBlock": return `<pre><code class="code-block">${plain(item.content)}</code></pre>`;
     case "blockQuote":
       return `<div class="blockquote"><div class="blockquote-divider"></div><blockquote>${inner()}</blockquote></div>`;
     case "spoiler": return `<span class="spoiler">${inner()}</span>`;

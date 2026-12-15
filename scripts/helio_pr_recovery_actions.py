@@ -102,6 +102,10 @@ def dispatch(store: Store, wait: Wait, run: Runner, now: float) -> Wait:
         if observation is None:
             return wait
         intent = {"kind": "wake", "observation": observation, "generation": wait.generation + 1}
+        # Freeze the triggering notice before dispatch can add new status messages.
+        trigger = next((item for item in wait.data["notices"] if item["id"] == wait.data["last_observation"]), None)
+        if trigger and trigger["status"] == "repair" and trigger.get("generation") == wait.generation:
+            intent["detail"] = trigger["detail"]
         if wait.data.get("expected_head"):
             intent["expected_head"] = wait.data["expected_head"]
         wait = S["save"](store, replace(wait, generation=wait.generation + 1, data={
@@ -133,8 +137,7 @@ def dispatch(store: Store, wait: Wait, run: Runner, now: float) -> Wait:
     lanes = runpy.run_path(str(HERE / "helio_task_lane.py"))
     task = lanes["Task"](store.repo, wait.issue, wait.data["title"], wait.data["route"],
                          "Continue the original recorded task; authorization hooks and submit gates remain binding.",
-                         wait.data["source"], notes=f"Repair observation: {intent['observation']}\n" +
-                         "\n".join(item["detail"] for item in wait.data["notices"] if item["status"] == "repair") +
+                         wait.data["source"], notes=f"Current repair: {intent.get('detail') or intent['observation']}" +
                          f"\nInspect current evidence: helio pr check --issue {wait.issue}")
     brief = store.state / "helio-briefs" / f"{wait.data['lane']}-phase-{wait.generation}.md"
     brief.parent.mkdir(parents=True, exist_ok=True)

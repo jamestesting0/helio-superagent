@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,6 +40,11 @@ test.each([
   mkdirSync(join(directory, "generations", session), { recursive: true });
   writeFileSync(join(directory, "generations", session, "host.pid"), JSON.stringify({ pid: owner ?? 123 }));
   writeFileSync(`${socket}.secret`, secret, { mode: 0o600 });
+  // A new sandbox can reuse a PID while an older, disconnected endpoint remains on disk.
+  const stale = join(directory, "..", "0123456789abcdef");
+  cpSync(directory, stale, { recursive: true });
+  writeFileSync(join(stale, "endpoint.json"), JSON.stringify({ socket: socket + ".old", endpoint_kind: "tui" }));
+  writeFileSync(socket + ".old.secret", secret, { mode: 0o600 });
   const connections = new Set<Socket>();
   const server = createServer(connection => {
     connections.add(connection);

@@ -218,7 +218,7 @@ test("topic detail shows each message only where the viewer can read it", async 
     bot: false, content, attachment_count: 0, sent_at: new Date().toISOString() });
   const row = conversations.open("44444", "11111", "66666", "Own request", Date.now());
   conversations.claim("44444", "11111", said("66667", "11111", "public report"), Date.now(), { channel: "44444", audience: "dm" });
-  conversations.recordAnswered(row, said("77778", "33333", "PRIVATE DM SECRET"), { channel: "55555", audience: "dm" }, "answered", Date.now());
+  conversations.recordAnswered(conversations.topic(row.anchor_message_id)!, said("77778", "33333", "PRIVATE DM SECRET"), { channel: "55555", audience: "dm" }, "answered", Date.now());
   conversations.dispose();
   spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0]) => {
     const url = String(input);
@@ -230,6 +230,7 @@ test("topic detail shows each message only where the viewer can read it", async 
   const detail = await executeProof(f.proof({ kind: "read", section: "conversations", target: listed.records[0]!.id, filters: {} }, "detail"));
   expect(detail.records[0]?.activity?.map(item => item.text)).toEqual(["public report"]);
   expect(JSON.stringify(detail)).not.toContain("PRIVATE DM SECRET");
+  expect(JSON.stringify(detail)).not.toContain("<@33333>");
 });
 
 test("a trusted moderator's block is durable and replay cannot repeat the operation", async () => {
@@ -269,6 +270,8 @@ test("a conversation commit survives a lost outer receipt and reconciles after r
   const recovered = await executeProof(f.proof({ kind: "receipt", ...input }, "lost-response"));
   expect(recovered.receipt?.status).toBe("done");
   expect(recovered.receipt?.outcome?.notice).toContain("Conversation");
+  const audit = await executeProof(f.proof({ kind: "read", section: "audit", filters: {} }, "audit-recovered"));
+  expect(audit.records).toHaveLength(1);
   using db = new Database(join(f.state, "discord-conversations.sqlite"), { readonly: true });
   expect(db.query("SELECT count(*) AS total FROM conversation_admin_operations").get()).toEqual({ total: 1 });
   expect(db.query("SELECT status FROM conversations").get()).toEqual({ status: "on_hold" });

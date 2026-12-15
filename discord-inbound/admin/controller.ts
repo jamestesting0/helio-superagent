@@ -304,10 +304,10 @@ export class Controller {
           }
           else {
             const values: Record<string, string> = {};
-            if (panel.section === "channels") values.value = action ?? "";
+            if (panel.section === "channels" || panel.section === "settings") values.value = action ?? "";
             if (panel.section === "lanes") values.reason = "Requested through the Discord lane panel.";
             await editor.prepare(panel, selected, {
-              action: panel.section === "channels" ? "channels.set" : `${panel.section}.${action}`,
+              action: panel.section === "settings" ? "automation.set" : panel.section === "channels" ? "channels.set" : `${panel.section}.${action}`,
               target: selected.id, values, policy,
             });
             if (panel.screen !== "confirm" && !panel.pending) records = await this.output.reloadMutation(panel, event);

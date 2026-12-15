@@ -58,7 +58,12 @@ class Incident(TypedDict):
     resolved_at: float | None
 
 
-class Intent(TypedDict):
+class IntentDetails(TypedDict, total=False):
+    detail: str
+    expected_head: str
+
+
+class Intent(IntentDetails):
     kind: Literal["wake", "complete"]
     observation: str
     generation: int
@@ -121,6 +126,9 @@ class OptionalData(TypedDict, total=False):
     worker_progress: WorkerProgress | None
     escalation: Escalation | None
     ci_pending_since: float | None
+    handed_at: float
+    design_scope: str
+    design_revision: str
     followup_handled: str | None
 
 

@@ -17,6 +17,7 @@ import runpy
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Final, Iterable, Iterator, Protocol, TypedDict
@@ -75,7 +76,14 @@ class Regression(TypedDict):
     after: Counts
 
 
-class Suite(TypedDict):
+class OptionalEvidence(TypedDict, total=False):
+    screen_checks: list[str]
+    checks_sha256: str
+    touched_tests: list[str]
+    reused_at: float
+
+
+class Suite(OptionalEvidence):
     counts: Counts
     inputs: Inputs
     started_at: float
@@ -386,6 +394,37 @@ def check_suite(suite: Suite) -> None:
             raise Refused("regression evidence must be assertion-red on main and green on the task head")
 
 
+def retry_suite(state: Path, issue: int, project: Path, base: str, head: str, scope: str, fresh: bool = False) -> Suite:
+    """Reuse only a recent passing unit run. Authority, regression proof and publication are always checked anew."""
+    directory = state / "unit-runs"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = directory / f"{issue}.json"
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Include the runner's surrounding skip policy and inherited environment without saving its values.
+        key = digest(json.dumps([str(project.resolve()), base, head, scope, digest(Path(__file__).read_text()),
+                                 digest(Path(PROOF["__file__"]).read_text()), sorted(os.environ.items())]))
+        if not fresh and path.is_file():
+            try:
+                cached = json.loads(path.read_text())
+                suite = cached["suite"]
+                if (cached["key"] == key and cached["checksum"] == digest(key + canonical(suite))
+                        and 0 <= time.time() - suite["finished_at"] <= 1800 and not suite["regressions"]
+                        and suite["inputs"] == snapshot(project, head, PROOF["RUNNER"])):
+                    check_suite(suite)
+                    print(f"UNIT_SUITE_REUSED issue={issue} head={head} finished={suite['finished_at']}", file=sys.stderr)
+                    return {**suite, "reused_at": time.time()}
+            except (ValueError, KeyError, TypeError, Refused):
+                pass  # Corrupt or outdated local evidence requires a new run.
+        path.unlink(missing_ok=True)
+        suite = full_suite(project, head)
+        check_suite(suite)
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as output:
+            json.dump({"key": key, "suite": suite, "checksum": digest(key + canonical(suite))}, output)
+        os.replace(output.name, path)
+        return suite
+
+
 def full_suite(project: Path, head: str) -> Suite:
     started = time.time()
     runner = PROOF["RUNNER"]
@@ -517,3 +556,26 @@ def read(store: Store, identity: str) -> Evidence:
     evidence: Evidence = json.loads(row[0])
     check_suite(evidence["suite"])
     return evidence
+
+
+def with_checks(suite: Suite, checks: list) -> Suite:
+    if not checks:
+        return suite
+    return {**suite, "screen_checks": [row["label"] for row in checks],
+            "checks_sha256": digest(json.dumps(checks, sort_keys=True))}
+
+
+def current_evidence(store: Store, issue: int, pull: dict, scope: str, checks: list) -> Suite:
+    """The open PR, compared revisions and requirements must all match the published receipt."""
+    with store.operations() as db:
+        row = db.execute("""SELECT id FROM pr_verifications WHERE repo=? AND issue=? AND pr=? AND head=?
+            AND base=? AND branch=? AND status='published' ORDER BY published_at DESC LIMIT 1""",
+            (store.repo, issue, pull["url"], pull["head"], pull["base"], pull["branch"])).fetchone()
+    if not row:
+        raise Refused("No published verification matches this PR head and current main.")
+    evidence = read(store, row[0])
+    suite = evidence["suite"]
+    expected = digest(json.dumps(checks, sort_keys=True)) if checks else None
+    if evidence["context"]["scope"] != scope or suite.get("checks_sha256") != expected:
+        raise Refused("The published verification does not cover the current requirements and screen checks.")
+    return suite

@@ -108,6 +108,9 @@ def access(store: Store, wait: Wait, run: Runner, *, merged: bool = False) -> No
                            "--json", "state,body,labels"]))
     if issue["state"] != "OPEN" and not merged:
         raise IssueClosed("issue scope or open task identity changed: the issue is closed")
+    if (wait.generation == 1 and not wait.data.get("started_session") and wait.data.get("design_scope")
+            and requirements(issue) != wait.data["design_scope"]):
+        raise ScopeChanged("queued brief no longer matches the issue scope")
     if bound_scope(wait) and not merged and requirements(issue) != bound_scope(wait):
         raise ScopeChanged("issue scope or open task identity changed: requirements differ from the authorized scope")
     AUTH["require_unheld"](store.repo, wait.issue)
@@ -147,6 +150,13 @@ def initialize(store: Store, task, key: str, branch: str, run: Runner) -> Wait:
         "last_action": None, "intent": {"kind": "wake", "generation": 1, "observation": "initial"},
         "incidents": {}, "notices": [], "last_observation": None, "last_progress": time.time(),
     }
+    if getattr(task, "design_scope", ""):
+        if data["scope"] != task.design_scope:
+            raise ScopeChanged("issue changed while dispatching the design")
+        data["design_scope"] = task.design_scope
+        data["design_revision"] = task.design_revision
+    if getattr(task, "plan_proof", None):
+        data["authority"] = task.plan_proof
     wait = S["Wait"](store.repo, task.issue, f"issue-{task.issue}", 1, 0, data)
     access(store, wait, run)
     return S["save"](store, wait)
@@ -181,6 +191,13 @@ def start(store: Store, wait: Wait, run: Runner) -> Wait:
         raise S["Refused"]("worker generation does not match its registered phase")
     if current.get("status", "working") not in ("working", "not-done"):
         raise S["Refused"]("worker is not in an active phase")
+    if wait.data.get("design_revision") and wait.generation == 1 and not wait.data.get("started_session"):
+        checked = run(["helio", "architect", "check", "--issue", str(wait.issue), "--revision", wait.data["design_revision"],
+                       "--scope", wait.data["design_scope"]]).strip()
+        if checked.startswith("ARCHITECT_STALE "):
+            print(checked)
+        elif checked != "ARCHITECT_CURRENT":
+            raise S["Refused"]("queued design could not be verified")
     path, session = checkpoint(current)
     goal = None
     with path.open() as source:
@@ -214,11 +231,47 @@ def require_relationship(pull: dict, issue: int) -> None:
         raise S["Refused"](str(error)) from error
 
 
+def recover_receipt(store: Store, wait: Wait, run: Runner) -> str:
+    """Recover a lost response only after the journaled publication and visuals have landed."""
+    with store.operations() as db:
+        row = db.execute("""SELECT v.id,v.status,v.pr,o.completed,o.after_body,o.change
+            FROM pr_verifications v LEFT JOIN operations o ON o.id=v.operation AND o.repo=v.repo
+            WHERE v.repo=? AND v.issue=? AND v.branch=? ORDER BY v.rowid DESC LIMIT 1""",
+            (store.repo, wait.issue, wait.data["branch"])).fetchone()
+        if not row or row[1] != "published" or row[3] != 1 or not row[4] or not row[5]:
+            raise S["Refused"]("no completed publication for this worker phase")
+        change = json.loads(row[5])
+        if change.get("verification") != row[0] or change.get("url") != row[2]:
+            raise S["Refused"]("publication does not identify this verification")
+        context = V["bound"](db, store.repo, change)["context"]
+    if context["generation"] != wait.generation or context["issue"] != wait.issue:
+        raise S["Refused"]("publication belongs to another phase")
+    visuals = runpy.run_path(str(HERE / "helio_visual_review.py"))
+    if visuals["pending"](context["branch"], context["head"]):
+        raise S["Refused"]("visual publication is incomplete")
+    current = run(["gh", "api", f"repos/{store.repo}/branches/main", "--jq", ".commit.sha"]).strip()
+    if current != context["base"]:
+        raise S["Refused"]("main changed since publication")
+    pull = json.loads(run(["gh", "pr", "view", row[2], "--repo", store.repo, "--json", "body"]))
+    if pull.get("body") != row[4]:
+        raise S["Refused"]("published report changed")
+    if change.get("plan_body"):
+        plan = runpy.run_path(str(HERE / "helio-plan.py"))
+        data = plan["parse"](change["plan_body"])
+        data["status_note"] = f"implemented in {row[2]}"
+        issue = json.loads(run(["gh", "issue", "view", str(wait.issue), "--repo", store.repo, "--json", "comments"]))
+        if not any(item.get("body") == plan["render"](wait.issue, data) for item in issue["comments"]):
+            raise S["Refused"]("approved plan changed after publication")
+    return row[0]
+
+
 def handoff(store: Store, wait: Wait, identity: str, run: Runner) -> Wait:
     if wait.data["started_session"] is None:
         raise S["Refused"]("phase start has not been acknowledged")
     if wait.data.get("blocked"):
         raise S["Refused"]("this phase has a recorded blocker; clear it with helio work unblock first")
+    if identity == "recover":
+        identity = recover_receipt(store, wait, run)
     evidence = V["read"](store, identity)
     context = evidence["context"]
     if (context["issue"], context["job"], context["branch"]) != (wait.issue, wait.job, wait.data["branch"]):
@@ -254,7 +307,7 @@ def handoff(store: Store, wait: Wait, identity: str, run: Runner) -> Wait:
     receipt = hashlib.sha256(f"{store.repo}:{wait.issue}:{wait.generation}:{identity}:{pr}".encode()).hexdigest()
     updated = replace(updated, data={
         **updated.data, "pr": pr, "head": head, "base": context["base"], "verification": identity,
-        "acknowledgment": wait.generation, "receipt": receipt, "intent": None,
+        "acknowledgment": wait.generation, "receipt": receipt, "intent": None, "handed_at": time.time(),
         "rescope": None, "scope_grant": None, "expected_head": None,
     })
     return S["save"](store, S["notice"](updated, "waiting", "Implementation verified; controller owns CI waiting", time.time()))

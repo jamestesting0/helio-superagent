@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { clipReferences, githubReferences, messageUrl, personReferences, referenceLink } from "./references.ts";
+import { clipReferences, githubReferences, inlineGithubReferences, messageUrl, personReferences, referenceLink } from "./references.ts";
 
 test("user references escape display names inside a bold profile link", () => {
   expect(referenceLink({ kind: "user", id: "33333", label: "James [staff] *dev* <@44444>" }))
@@ -54,4 +54,36 @@ test("GitHub prose references are linked and idempotent while code and existing 
   expect(githubReferences("> https://github.com/o/r/pull/21")).toBe("> https://github.com/o/r/pull/21");
   expect(githubReferences("https://github.com/o/r/pull/21extra")).toBe("https://github.com/o/r/pull/21extra");
   expect(githubReferences("```\nhttps://github.com/o/r/pull/21\n```")).toBe("```\nhttps://github.com/o/r/pull/21\n```");
+});
+
+const pr = "[PR #91](<https://github.com/o/r/pull/91>)";
+const issue = "[Issue #90](<https://github.com/o/r/issues/90>)";
+
+test("a link-only tail supplies the first matching prose references, including already linked ones", () => {
+  const format = (text: string) => inlineGithubReferences(text, "o/r");
+  expect(format(`PR #91 fixes issue #90. PR #91 is ready.\n\n${issue} · ${pr}`))
+    .toBe(`${pr} fixes ${issue}. PR #91 is ready.`);
+  expect(format(`${pr} fixes Issue #90.\n${pr}\n${issue}`)).toBe(`${pr} fixes ${issue}.`);
+  expect(format(`PR ${pr} and Issue ${issue}`)).toBe(`${pr} and ${issue}`);
+  expect(format(`PR #91 is ready.\n${pr} · ${issue}`)).toBe(`${pr} is ready.\n\n${issue}`);
+  expect(format(`\`PR #91\` and “PR #91”\n> PR #91\nSee PR #91.\n${pr}`))
+    .toBe(`\`PR #91\` and “PR #91”\n> PR #91\nSee ${pr}.`);
+});
+
+test("inlining never guesses a target, rewrites a quotation, or loses a specialized destination", () => {
+  for (const text of [
+    "PR #91 is ready.", `PR #9 is ready.\n${pr}`, `Issue #91 is ready.\n${pr}`,
+    `PR #91\n${pr.replace("o/r", "else/where")}`, `PR #91\n${pr.replace("#91", "#92")}`,
+    `PR #91\n${pr.replace("91>", "91#discussion_r5>")}`, `PR #91\n${pr.replace("PR #91", "Details")}`,
+    `PR #91\n${pr} · ${pr.replace("o/r", "else/where")}`, `PR #91\n\`\`\`\n${pr}`,
+    `>>> PR #91\n${pr}`, `"PR #91"\n${pr}`, `PR #91\nNotes: ${pr}`,
+  ]) expect(inlineGithubReferences(text, "o/r")).toBe(text);
+});
+
+test("bound issue placement ignores a quoted link and respects an existing inline destination", () => {
+  const format = (text: string) => inlineGithubReferences(text, "o/r", "https://github.com/o/r/issues/90");
+  expect(format(`> ${pr}\nPR #91 is ready.\n\n${pr} · ${issue}`))
+    .toBe(`> ${pr}\n${pr} for ${issue} is ready.`);
+  expect(format(`PR #91 fixes ${issue}\n\n${pr}`)).toBe(`${pr} fixes ${issue}`);
+  expect(format(`See "${pr}"\n${pr}`)).toBe(`See "${pr}"\n${pr}`);
 });

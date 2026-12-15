@@ -1,8 +1,8 @@
 import type { Panel } from "./panels.ts";
 import { position } from "./panels.ts";
 import { SECTIONS, type AdminPolicy, type AdminRecord, type Section } from "./protocol.ts";
-import { clipText as short, escapeMarkdown } from "./record-format.ts";
-import { readCommandSync } from "./command-sync-state.ts";
+import { clipText as short, escapeMarkdown, stateName } from "./record-format.ts";
+import { readCommandSync, type CommandSyncReceipt } from "./command-sync-state.ts";
 import { join } from "node:path";
 import { contentFields, proposalFields } from "./display-fields.ts";
 import { clipReferences, githubReferences, referenceLink } from "../messages/references.ts";
@@ -28,7 +28,7 @@ export interface Message {
   readonly allowed_mentions: { readonly parse: readonly string[] };
   readonly embeds: readonly {
     readonly title: string; readonly description?: string; readonly fields: readonly Field[];
-    readonly footer: { readonly text: string };
+    readonly footer?: { readonly text: string };
     readonly timestamp?: string;
   }[];
   readonly components: readonly Component[];
@@ -66,10 +66,15 @@ export function actions(section: Section, record: AdminRecord, owner: boolean): 
     case "trusted": entries = owner ? ["remove"] : []; break;
     case "channels": entries = owner && record.state !== "hard_excluded" ? ["normal", "trusted", "ignored"] : []; break;
     case "timeouts": entries = owner ? ["set"] : []; break;
-    case "settings": entries = record.id === "github" ? ["check"] : []; break;
+    case "settings":
+      entries = record.id === "github" ? ["check"] : !owner ? [] :
+        record.id === "HELIO_WORKSPACE_MODE" ? ["manual", "automatic", "always"] :
+        record.id === "HELIO_AUTO_STOP" ? ["observe", "enabled"] : [];
+      break;
     case "overview": case "audit": break;
   }
   return entries.filter(value => !record.blockedActions?.[value]).map(value => ({ label: ({
+    manual: "Manual", automatic: "Automatic", always: "Always on", observe: "Observe only", enabled: "Enable idle shutdown",
     hold: "Hold", resume: "Resume", close: section === "lanes" ? "Verify and close" : "Close",
     reopen: "Reopen", pause: "Pause", abandon: "Stop and abandon", remove: section === "trusted" ? "Remove trust" : "Unblock",
     normal: "Normal", trusted: "Trusted", ignored: "Ignored", set: "Set value", check: "Check access",
@@ -78,13 +83,33 @@ export function actions(section: Section, record: AdminRecord, owner: boolean): 
 
 export function filterOptions(section: Section): readonly string[] {
   switch (section) {
-    case "conversations": return ["active", "all", "waiting_on_helio", "waiting_on_requester", "on_hold", "resolved", "archived"];
+    case "conversations": return ["active", "all", "needs_review", "waiting_on_helio", "waiting_on_requester", "on_hold", "resolved", "archived"];
     case "lanes": return ["active", "all", "working", "paused", "hibernated", "done-claimed", "not-done", "closed"];
     case "blocks": return ["all", "manual", "auto"];
     case "channels": return ["all", "normal", "trusted", "ignored"];
     case "audit": return ["all", "done", "refused", "uncertain", "running"];
     case "overview": case "trusted": case "timeouts": case "settings": return [];
   }
+}
+
+function commandStatus(receipt: CommandSyncReceipt | undefined): Field {
+  const name = "Slash commands";
+  if (!receipt) return { name, value: "Awaiting first check" };
+  const scopes = [["DMs", receipt.dm], ["Server", receipt.guild]] as const;
+  const time = receipt.checkedAt ? `<t:${Math.floor(receipt.checkedAt / 1000)}:R>` : "";
+  const previous = receipt.pid !== process.pid;
+  if (!previous && time && scopes.every(([, scope]) => scope.state === "verified" && !scope.reason && !scope.retryAt &&
+      !scope.changes?.created && !scope.changes?.updated && !scope.changes?.removed)) {
+    return { name: `${name} · DMs & server`, value: `Verified ${time}` };
+  }
+  const lines = scopes.map(([name, { state, changes, reason, retryAt }]) => [
+    name, state, changes?.created && `${changes.created} created`, changes?.updated && `${changes.updated} updated`,
+    changes?.removed && `${changes.removed} removed`, reason && short(escapeMarkdown(reason), 140),
+    retryAt && `Retry <t:${Math.floor(retryAt / 1000)}:R>`,
+  ].filter(Boolean).join(" · "));
+  if (previous) lines.unshift(`Previous check ${time} · refresh pending`);
+  else if (time) lines.push(`Checked ${time}`);
+  return { name, value: short(lines.join("\n"), 900) };
 }
 
 export function render(panel: Panel, records: readonly AdminRecord[], policy: AdminPolicy): Message {
@@ -103,12 +128,14 @@ export function render(panel: Panel, records: readonly AdminRecord[], policy: Ad
     fields.push({ name: "Operation", value: panel.pending?.operation ?? "" });
     buttons.push(button(panel, "refresh", refresh));
   } else if (panel.screen === "filters") {
-    title += " filters";
+    title = panel.section === "conversations" ? "Conversation filters" : title + " filters";
+    if (panel.section === "conversations") description = [description,
+      "Active shows current requests. Topics quiet for seven days move to Needs review. Held topics stay separate."].filter(Boolean).join("\n");
     const draft = panel.draft ?? saved.filters;
     const key = panel.section === "blocks" ? "source" : "state";
     const values = filterOptions(panel.section);
     if (values.length) controls.push(row(select(panel, `filter-${key}`, key === "source" ? "Source" : "State",
-      values.map(value => ({ label: value.replaceAll("_", " "), value, default: value === (draft[key] ?? "all") })))));
+      values.map(value => ({ label: panel.section === "conversations" ? stateName(value) : value.replaceAll("_", " "), value, default: value === (draft[key] ?? "all") })))));
     if (panel.guild !== undefined && (panel.section === "conversations" || panel.section === "audit")) controls.push(row({
       type: 5, custom_id: id(panel, "filter-user"), placeholder: panel.section === "audit" ? "Actor" : "Requester",
       min_values: 0, max_values: 1, ...(draft.user ? { default_values: [{ id: draft.user, type: "user" }] } : {}),
@@ -125,7 +152,7 @@ export function render(panel: Panel, records: readonly AdminRecord[], policy: Ad
         referenceLink(typeof named === "object" ? named : { kind: "user", id: draft.user, label: "Selected user" }) : "Any" });
       if (panel.section === "conversations") fields.push({ name: "Channel ID", value: draft.channel || "Any" });
     }
-    buttons.push(...(dmIds ? [button(panel, "filter-ids", panel.section === "audit" ? "Actor" : "Requester / channel")] : []),
+    buttons.push(...(dmIds ? [button(panel, "filter-ids", panel.section === "audit" ? "Actor" : "IDs")] : []),
       button(panel, "apply-filters", "Apply", false, 1),
       button(panel, "clear-filters", "Clear"), button(panel, "back", back));
   } else if (panel.screen === "confirm") {
@@ -135,6 +162,7 @@ export function render(panel: Panel, records: readonly AdminRecord[], policy: Ad
       panel.proposal?.action === "lanes.abandon" ? "Stops a safely paused or idle agent after verifying its checkpoint, then records abandonment. The worktree and checkpoint are retained." :
       panel.proposal?.action === "trusted.add" ? "This grants contributor administration access." :
       panel.proposal?.action === "trusted.remove" ? "This revokes contributor administration access." :
+      panel.proposal?.action === "automation.set" ? `${selected?.title} → ${panel.proposal.input.value}` : "",
       panel.proposal?.action === "channels.set" ? `${selected?.state ?? "Current policy"} -> ${panel.proposal.input.value}` : "",
     ].filter(Boolean).join("\n\n");
     const proposed = proposalFields(panel.proposal, selected);
@@ -173,7 +201,7 @@ export function render(panel: Panel, records: readonly AdminRecord[], policy: Ad
       const pages = Math.ceil(source.length / 5);
       const page = Math.min(panel.contentPage, Math.max(0, pages - 1));
       fields.push(...source.slice(page * 5, page * 5 + 5));
-      footer = `${activity ? "Activity" : "Details"} | Page ${page + 1} of ${Math.max(1, pages)}`;
+      if (pages > 1) footer = `Page ${page + 1} of ${pages}`;
       if (selected.activity !== undefined) controls.push(row(select(panel, "view", activity ? "Activity" : "Summary",
         [{ label: "Summary", value: "detail", default: !activity }, { label: "Activity", value: "activity", default: activity }])));
       const available = actions(panel.section, selected, owner);
@@ -190,17 +218,10 @@ export function render(panel: Panel, records: readonly AdminRecord[], policy: Ad
     description = [description, overview?.summary].filter(Boolean).join("\n");
     const observation = readCommandSync(join(process.env.HELIO_ADMIN_STATE_DIR ??
       join(process.env.HOME ?? "", ".local/state/helio-admin"), "commands.json"));
-    fields.push({ name: "Command registration", value: observation ? short([
-      observation.pid === process.pid ? "" : "Previous controller observation; recheck pending.",
-      ...[{ name: "DM", value: observation.dm }, { name: "Guild", value: observation.guild }].map(({ name, value }) =>
-        `${name}: ${value.state}${value.changes ? ` (${value.changes.created} created, ${value.changes.updated} updated, ${value.changes.unchanged} unchanged)` : ""}` +
-        (value.reason ? `: ${short(escapeMarkdown(value.reason), 140)}` : "") +
-        (value.retryAt ? `; retry <t:${Math.floor(value.retryAt / 1000)}:R>` : "")),
-      `Checked <t:${Math.floor(observation.checkedAt / 1000)}:R>. Runtime readiness is reported separately.`,
-    ].filter(Boolean).join("\n"), 900) : "No registration observation yet." });
-    fields.push(...contentFields(overview?.fields ?? []));
-    buttons.push(button(panel, "workspace-start", "Start Helio", overview?.state !== "stopped" && overview?.state !== "idle", 3),
-      button(panel, "workspace-review-stop", "Stop Helio", overview?.state !== "running" && overview?.state !== "idle", 4),
+    fields.push(commandStatus(observation));
+    fields.unshift(...contentFields(overview?.fields ?? []));
+    buttons.push(button(panel, "workspace-start", "Start", overview?.state !== "stopped" && overview?.state !== "idle", 3),
+      button(panel, "workspace-review-stop", "Stop", overview?.state !== "running" && overview?.state !== "idle", 4),
       button(panel, "refresh", "Refresh"));
   } else {
     const byId = new Map(records.map(record => [record.id, record]));
@@ -208,7 +229,7 @@ export function render(panel: Panel, records: readonly AdminRecord[], policy: Ad
     const page = Math.min(saved.page, Math.max(0, Math.ceil(listed.length / 8) - 1));
     const visible = listed.slice(page * 8, page * 8 + 8);
     const applied = Object.entries(saved.filters).filter(([, value]) => value && value !== "all");
-    if (applied.length) description = [description, applied.map(([key, value]) => `${key}: ${escapeMarkdown(value)}`).join(" | ")].filter(Boolean).join("\n");
+    if (applied.length) description = [description, applied.map(([key, value]) => panel.section === "conversations" && key === "state" ? stateName(value) : `${key}: ${escapeMarkdown(value)}`).join(" | ")].filter(Boolean).join("\n");
     fields.push(...visible.map(record => ({ name: short(escapeMarkdown(record.title), 100), value: clipReferences(githubReferences(record.summary), 350) || "(empty)" })));
     if (!visible.length) description = [description, applied.length ? `No ${labels[panel.section].toLowerCase()} match these filters.` :
       `No ${labels[panel.section].toLowerCase()}.`].filter(Boolean).join("\n");
@@ -217,19 +238,18 @@ export function render(panel: Panel, records: readonly AdminRecord[], policy: Ad
     buttons.push(button(panel, "prev", previous, page === 0), button(panel, "next", next, (page + 1) * 8 >= listed.length),
       ...(filterOptions(panel.section).length ? [button(panel, "filters", "Filters")] : []),
       button(panel, "refresh", refresh));
-    footer = `Page ${page + 1} of ${Math.max(1, Math.ceil(listed.length / 8))}`;
+    if (listed.length > 8) footer = `Page ${page + 1} of ${Math.ceil(listed.length / 8)}`;
   }
-  const footerText = footer || "Helio administration";
-  const descriptionBudget = Math.min(1400, 5000 - title.length - footerText.length -
+  const descriptionBudget = Math.min(1400, 5000 - title.length - footer.length -
     fields.reduce((sum, field) => sum + field.name.length + field.value.length, 0));
   return { content: "", allowed_mentions: { parse: [] },
-    embeds: [{ title, ...(description ? { description: clipReferences(githubReferences(description), descriptionBudget) } : {}), fields: fields.slice(0, 10), footer: { text: footerText },
+    embeds: [{ title, ...(description ? { description: clipReferences(githubReferences(description), descriptionBudget) } : {}), fields: fields.slice(0, 10), ...(footer ? { footer: { text: footer } } : {}),
       ...(panel.screen === "list" && panel.section !== "overview" ? { timestamp: new Date(panel.snapshot).toISOString() } : {}) }],
     components: [...controls, ...(buttons.length ? [row(...buttons)] : [])] };
 }
 
 function stopConfirmation(panel: Panel): Message {
-  return { ...terminal("Stopping Helio closes the workspace and ends its lead, worker, and monitor processes. Confirm to continue."),
+  return { ...terminal("This closes the workspace and stops the lead, workers and monitors."),
     components: [row(button(panel, "workspace-stop", "Confirm stop", false, 4), button(panel, "workspace-cancel", "Cancel"))] };
 }
 
@@ -237,7 +257,7 @@ export function terminal(description: string, panel?: Panel): Message {
   const fields = proposalFields(panel?.proposal).slice(0, 5);
   const budget = Math.min(1400, 5000 - fields.reduce((sum, field) => sum + field.name.length + field.value.length, 0));
   return { content: "", allowed_mentions: { parse: [] },
-    embeds: [{ title: panel?.proposal?.label ?? "Helio", description: short(description, budget), fields, footer: { text: "Helio administration" } }],
+    embeds: [{ title: panel?.proposal?.label ?? "Helio", description: short(description, budget), fields }],
     components: panel ? [row(button(panel, "refresh", refresh),
       ...(!panel.pending ? [button(panel, "back", back)] : []))] : [] };
 }

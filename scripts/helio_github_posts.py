@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import html
 import json
 from pathlib import Path
@@ -111,10 +112,17 @@ def live_beta(value: object) -> str:
     raise Refused('live_beta requires status "not requested", "run" with result, or "blocked" with reason')
 
 
+def active_brief(content: str) -> str:
+    """V2 drafts put the binding requirements before context, illustrations and sources."""
+    if content.startswith(ISSUE_FORMAT + "\n") and "\n## Requirements\n" in content:
+        return re.split(r"\n(?:## Context|## Examples \(illustrative only\)|<details>)\n", content, 1)[0].rstrip()
+    return content
+
+
 def issue_draft(raw: str) -> str:
     data = json.loads(raw)
-    if not isinstance(data, dict) or set(data) - {"summary", "requirements", "context", "evidence"}:
-        raise Refused("Issue draft requires summary and requirements, with optional context and evidence")
+    if not isinstance(data, dict) or set(data) - {"summary", "requirements", "context", "evidence", "preserve", "examples"}:
+        raise Refused("Issue draft requires summary and requirements, with optional preserve, examples, context and evidence")
     requirements = groups(data.get("requirements"), "requirements")
     if not requirements or not any(entries for _, entries in requirements):
         raise Refused("Issue draft requires at least one requirement")
@@ -122,6 +130,8 @@ def issue_draft(raw: str) -> str:
     for name, entries in requirements:
         if entries:
             lines += ["", f"### {name}", *bullets(entries)]
+    if data.get("preserve"):
+        lines += ["", "### Preserve", *bullets(strings(data["preserve"], "preserve"))]
     context = data.get("context", {})
     if not isinstance(context, dict):
         raise Refused("context requires named text sections")
@@ -129,6 +139,8 @@ def issue_draft(raw: str) -> str:
         lines += ["", "## Context"]
         for name, value in context.items():
             lines += ["", f"### {cell(text(name, 'context heading'))}", text(value, name)]
+    if data.get("examples"):
+        lines += ["", "## Examples (illustrative only)", *bullets(strings(data["examples"], "examples"))]
     if data.get("evidence"):
         lines += ["", "<details>", "<summary>Sources and technical investigation</summary>", "",
                   text(data["evidence"], "evidence"), "", "</details>"]
@@ -170,7 +182,7 @@ def pr_body(issue: int, revision: int | None, author: Report, coverage: tuple[Co
         if not complete:
             lines += ["- Remaining scope: " + "; ".join(cell(item.requirement) for item in coverage if item.status != "met") + "."]
     if history:
-        lines += ["", f"Related history: {history}"]
+        lines += ["", history]
     lines += ["", LINK["marker"](issue, revision, complete)]
     return bounded(BODY["seal"]("\n".join(lines)))
 
@@ -180,6 +192,10 @@ def update_note(note: str) -> str:
     return f"**Issue updated:** {cleaned}"
 
 
-def delivery(content: str, facts: list[str], observed: str) -> str:
+def delivery(content: str, facts: list[str], observed: str, approach: str = "") -> str:
     rendered = " · ".join(" ".join(fact.split()) for fact in facts)
-    return f"<!-- helio-status:start -->\n**Delivery:** {rendered or 'Implementation and deployment not verified.'}\n**As of:** {observed}\n<!-- helio-status:end -->\n\n{content.rstrip()}"
+    design = f"\n**Planned approach** — {approach}" if approach else ""
+    instant = datetime.fromisoformat(observed).astimezone(timezone.utc)
+    timestamp = f"*{instant.day} {instant:%b %Y · %H:%M} UTC*"
+    return (f"<!-- helio-status:start -->\n**Delivery:** {rendered or 'Implementation and deployment not verified.'}"
+            f"{design}\n{timestamp}\n<!-- helio-status:end -->\n\n{content.rstrip()}")

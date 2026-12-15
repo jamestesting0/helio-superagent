@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -130,4 +131,42 @@ test.each([
 
   expect(deployment?.summary).toBe(summary);
   expect(deployment?.fields?.filter(field => field.value === (version ?? "Unrecorded"))).toHaveLength(2);
+});
+
+test("active conversations exclude quiet and held topics without hiding them from review", async () => {
+  const f = fixture();
+  guildFixture(true);
+  const read = async (state: string) => (await executeProof(f.proof({
+    kind: "read", section: "conversations", filters: { state },
+  }))).records.map(row => row.title);
+  await read("all");
+  const { Conversations, DAY_MS } = await import("../conversations/conversations.ts");
+  const store = new Conversations(join(f.state, "discord-conversations.sqlite"));
+  try {
+    store.open("44444", "11111", "10001", "Quiet", Date.now() - 8 * DAY_MS);
+    store.open("44444", "22222", "10002", "Deferred", Date.now());
+    store.hold("44444", "22222", "Waiting");
+    store.open("44444", "33333", "10003", "Current", Date.now());
+  } finally { store.dispose(); }
+  expect(await read("active")).toEqual(["Current"]);
+  expect(await read("needs_review")).toEqual(["Quiet"]);
+  expect(await read("on_hold")).toEqual(["Deferred"]);
+});
+
+test("owner lane details include the issue design without exposing it to channel readers or counting another lane", async () => {
+  const f = laneFixture();
+  f.publish("11111", "a".repeat(64), { HELIO_GITHUB_REPO: "o/r" });
+  writeFileSync(f.path, JSON.stringify({ ...object(await Bun.file(f.path).json()), job: "issue-87" }));
+  using db = new Database(join(f.state, "issue-updates.sqlite"));
+  db.exec("CREATE TABLE architect_reviews(repo TEXT,issue INTEGER,mode,status,updated,revision,detail,result,summary,synced)");
+  db.query("INSERT INTO architect_reviews VALUES ('o/r',87,'enforced','ready',1000,'abc123','Sent to worker',?,'Example',1)")
+    .run(JSON.stringify({ decision: "Reuse the sort menu", impact: "Paging", verification: "Page two" }));
+  const detail = async (actor: string) => (await executeProof(f.proof({
+    kind: "read", section: "lanes", target: "lane-one", filters: {},
+  }, "inspect", actor))).records;
+  const owner = await detail("22222");
+  expect(owner).toHaveLength(1);
+  expect(JSON.stringify(owner)).toContain("Reuse the sort menu");
+  expect(JSON.stringify(owner)).toContain("Issue updated");
+  expect(JSON.stringify(await detail("11111"))).not.toContain("Reuse the sort menu");
 });

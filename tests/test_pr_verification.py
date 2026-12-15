@@ -43,6 +43,55 @@ class VerificationTests(unittest.TestCase):
             "Fix regression", self.task.proof, fixtures.M["digest"](self.task.github.issue["body"]),
             verification=receipt)
 
+    def test_retry_reuses_only_matching_successful_inputs(self):
+        import time
+        state = self.task.state
+        inputs = verified_suite()["inputs"]
+        calls = []
+        def execute(project, head):
+            calls.append(head)
+            return {**verified_suite(), "finished_at": time.time(), "inputs": inputs.copy()}
+        def run(head="h", fresh=False, scope="scope"):
+            return V["retry_suite"](state, 7, state, "main", head, scope, fresh)
+        with patch.dict(V["retry_suite"].__globals__, snapshot=lambda *args: inputs, full_suite=execute):
+            self.assertEqual(run()["counts"]["run"], 5)
+            self.assertIn("reused_at", run())
+            self.assertEqual(calls, ["h"])
+            inputs["version"] = "different interpreter"
+            run()
+            run("h2")
+            run("h2", True)
+            self.assertEqual(calls, ["h", "h", "h2", "h2"])
+            with patch.dict(V["retry_suite"].__globals__, full_suite=lambda *_: verified_suite(0)):
+                with self.assertRaises(V["Refused"]):
+                    run("h2", True)
+            run("h2")
+            self.assertEqual(len(calls), 5)
+            run("h2", scope="revised")
+            cache = state / "unit-runs/7.json"
+            cache.write_text(cache.read_text().replace('"run": 5', '"run": 42'))
+            self.assertEqual(run("h2", scope="revised")["counts"]["run"], 5)
+            with patch("time.time", return_value=time.time() + 1801):
+                run("h2", scope="revised")
+            self.assertEqual(len(calls), 8)
+
+    def test_evidence_is_tied_to_current_pull_scope_and_inputs(self):
+        receipt = self.receipt()
+        self.publish(receipt)
+        with self.task.store.operations() as db:
+            url = db.execute("SELECT pr FROM pr_verifications WHERE id=?", (receipt,)).fetchone()[0]
+        pull = {"branch": "helio/autofix-7", "head": self.task.github.head, "base": "b" * 40, "url": url}
+        scope = fixtures.M["digest"](self.task.github.issue["body"])
+        current = V["current_evidence"]
+        self.assertEqual(current(self.task.store, 7, pull, scope, [])["counts"]["run"], 5)
+        for key in pull:
+            with self.assertRaises(V["Refused"]):
+                current(self.task.store, 7, {**pull, key: "changed"}, scope, [])
+        with self.assertRaises(V["Refused"]):
+            current(self.task.store, 7, pull, "changed", [])
+        with self.assertRaises(V["Refused"]):
+            current(self.task.store, 7, pull, scope, [{"label": "new"}])
+
     def test_lost_publication_finalizes_the_original_verification_after_restart(self) -> None:
         receipt = self.receipt()
         with self.assertRaisesRegex(V["Refused"], "unpublished"):

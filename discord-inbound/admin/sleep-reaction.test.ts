@@ -40,3 +40,24 @@ test.each([
   await reactWhileSleeping({ ...ping, ...patch }, helio.id, call, request);
   expect(reactions).toEqual(expected ? ["/channels/34/messages/12/reactions/😴/@me"] : []);
 });
+
+test("automatic wake verifies the author of a same-channel reply before dispatch", async () => {
+  const requests: string[] = [];
+  let parent = "77";
+  const request: typeof broker = async order => {
+    if (order.kind === "policy") return { version: 1, revision: "a".repeat(64), timing: [], values: {
+      HELIO_WORKSPACE_MODE: "automatic", DORI_DISCORD_OWNER_ID: "66", HELIO_TRUSTED_USERS: "77",
+      DORI_DISCORD_ALLOWED: "34", DORI_DISCORD_IGNORED_CHANNELS: "",
+    } };
+    if (order.kind === "sleep-reaction") requests.push(order.message!);
+    return false;
+  };
+  const call: Call = async (_, path) => path === "/channels/34" ? { id: "34", type: 0, guild_id: "99" } :
+    { id: "10", channel_id: "34", author: { id: parent } };
+  const reply = { ...ping, content: "follow-up", mentions: [], message_type: 19, message_reference: { message_id: "10" } };
+  await reactWhileSleeping(reply, helio.id, call, request);
+  expect(requests).toEqual([]);
+  parent = helio.id;
+  await reactWhileSleeping(reply, helio.id, call, request);
+  expect(requests).toEqual(["12"]);
+});

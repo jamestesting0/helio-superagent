@@ -192,6 +192,13 @@ class DoctorTests(unittest.TestCase):
         self.assertTrue(any("Oracle observation" in error for error in report["errors"]))
         self.assertNotIn("phase", report["dependencies"]["oracle"])
 
+    def test_expired_delivery_is_visible_but_no_longer_live_recovery(self):
+        with closing(sqlite3.connect(self.state / "discord-delivery.sqlite")) as db, db:
+            db.execute("INSERT INTO inbound_recovery(id,source_hash,required_at) VALUES ('123','h','then')")
+            db.execute("INSERT INTO expiry(stream,id,reason) VALUES ('inbound','123','aged out')")
+        queues = self.snapshot()["queues"]
+        self.assertEqual((queues["recovery_pending"], queues["expired_recovery"]), (0, 1))
+
     def test_snapshot_is_read_only_and_keeps_pending_answer_and_recovery_details(self):
         with closing(sqlite3.connect(self.state / "discord-questions.sqlite")) as db, db:
             db.execute("INSERT INTO questions(id,fingerprint,lane,audience,recipient,question,status,updated) "

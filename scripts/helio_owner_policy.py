@@ -178,7 +178,13 @@ def install_prod_read(base, owner_uid, config, reader, directory=Path('/etc/heli
             raise RuntimeError('Owner production read credential permissions are unsafe')
         url = dotenv_values(source).get('MONGO_DB_URL') or ''
     directory.mkdir(mode=0o750, exist_ok=True)
-    os.chown(directory, os.geteuid(), reader.pw_gid); os.chmod(directory, 0o750)
+    # The administration service sees this directory read-only during ordinary policy refreshes.
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError('Unsafe production reader directory')
+    if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (os.geteuid(), reader.pw_gid, 0o750):
+        os.chown(directory, os.geteuid(), reader.pw_gid)
+        os.chmod(directory, 0o750)
     credential = directory / 'credential.env'
     before = credential.read_bytes() if credential.exists() else None
     if not url:
@@ -188,7 +194,13 @@ def install_prod_read(base, owner_uid, config, reader, directory=Path('/etc/heli
         credential.unlink(missing_ok=True)
         (directory / 'auth.json').unlink(missing_ok=True)
         return
-    publish(directory, 'auth.json', (json.dumps(config) + '\n').encode(), os.geteuid(), reader.pw_gid, 0o640)
+    auth = directory / 'auth.json'
+    data = (json.dumps(config) + '\n').encode()
+    existing = auth.lstat() if auth.exists() else None
+    if (not existing or not stat.S_ISREG(existing.st_mode) or
+            (existing.st_uid, existing.st_gid, stat.S_IMODE(existing.st_mode)) != (os.geteuid(), reader.pw_gid, 0o640)
+            or auth.read_bytes() != data):
+        publish(directory, 'auth.json', data, os.geteuid(), reader.pw_gid, 0o640)
     content = f'MONGO_DB_URL={url}\n'.encode()
     if content != before:
         publish(directory, 'credential.env', content, reader.pw_uid, reader.pw_gid, 0o600)

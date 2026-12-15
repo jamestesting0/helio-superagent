@@ -446,10 +446,11 @@ def damaged(store: Store, issue: int, detail: str, now: float) -> list[str]:
     return lines
 
 
-def watch(store: Store, run: Runner, seen: set[str], now: float | None = None) -> list[str]:
+def watch(store: Store, run: Runner, seen: set[str], now: float | None = None,
+          *, only: set[int] | None = None) -> list[str]:
     lines = []
     clock = time.time() if now is None else now
-    for issue in S["issues"](store):
+    for issue in S["issues"](store) if only is None else sorted(only):
         wait = None
         try:
             wait = S["load"](store, issue)

@@ -50,7 +50,10 @@ def serve(path: Path, owner_uid: int, dispatch: Callable[[Mapping[str, Json]], J
             except (OSError, ValueError):
                 response = {"ok": False, "code": "invalid", "error": "Invalid or incomplete administration request"}
             payload = json.dumps(response, separators=(",", ":")).encode()
-            connection.sendall(struct.pack("!I", len(payload)) + payload)
+            try:
+                connection.sendall(struct.pack("!I", len(payload)) + payload)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError) as error:
+                print(f"ADMIN_WARN phase=response error={type(error).__name__}", flush=True)
 
     if path.exists() or path.is_symlink():
         raise TransportError("invalid", "Administration socket already exists")

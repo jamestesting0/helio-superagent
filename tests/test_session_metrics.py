@@ -48,7 +48,7 @@ class SessionMetricsTests(unittest.TestCase):
                 turn(6, "a5", "eval", {"code": "helio pr check --issue 9"}),
                 result(7, "a5", "eval", "PR_OPEN previous PLAN_PR https://github.com/o/r/pull/3 Output truncated"),
                 turn(7, "a6", "eval", {"code": "helio pr submit --issue 9 --result-file r --report-file p"}),
-                result(7.5, "a6", "eval", "PLAN_REFUSED closing-issue links disagree"),
+                result(7.5, "a6", "eval", "VISUAL_CAPTURE_REUSED head=abc\nUNIT_SUITE_REUSED issue=9 head=abc\nPLAN_REFUSED closing-issue links disagree"),
                 turn(8, "a3", "eval", {"code": "helio pr submit --issue 9 --result-file r --report-file p > /tmp/submit.log"}),
                 result(9, "a3", "eval", "Command running in background with ID: bash_7"),
                 turn(20, "a8", "bash_output", {"bash_id": "bash_70"}),
@@ -73,6 +73,7 @@ class SessionMetricsTests(unittest.TestCase):
                                     capture_output=True, text=True, check=True).stdout
         report = json.loads(output)
         lane = report["lanes"]["issue9-example"]
+        self.assertEqual((lane["capture_reuses"], lane["unit_reuses"]), (1, 1))
         self.assertEqual(report["lead"], {"2026-11-12_lead.jsonl": {"runbook_reads": 1, "characters": 2400, "characters_per_read": 2400}})
         self.assertEqual({key: lane[key] for key in ("status", "minutes_to_submit", "active_minutes", "round_trips",
                                                      "ceremony_share_pct", "instruction_kchars", "bookkeeping_trips",

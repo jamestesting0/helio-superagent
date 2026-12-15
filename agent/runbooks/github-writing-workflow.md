@@ -15,10 +15,9 @@ Use named fields and render locally before publishing:
     "Expected behavior": ["A verifiable requirement."],
     "Edge cases and acceptance": ["A meaningful constraint."]
   },
-  "context": {
-    "Decisions and scope": "Confirmed choices and exclusions.",
-    "Example": "A complete example, fenced when appropriate."
-  },
+  "preserve": ["Existing behavior that must stay unchanged."],
+  "examples": ["An illustration with sample data."],
+  "context": {"Background": "Why this matters."},
   "evidence": "Known source links, duplicate search and technical observations."
 }
 ```
@@ -99,6 +98,55 @@ retains its existing behavior; supply a report when reviewing/updating that PR.
 No new approval is needed for this mechanical input conversion.
 
 ### Visual review
+
+Read applicable repository instructions and their linked UI and copy guides. Compare the nearest
+screen with the same purpose, its builder and any shared formatter or control. Check hierarchy,
+punctuation, units, precision, emoji placement, ordering and interactions. Match the component
+type. For example, a profile can use `__**Statistics**__` while a V2 section uses bold.
+Compare `**Elo:**` and `**Hitrate:**` with the actual stat labels. Check a four-digit rating,
+keep the hitrate together in one code span and distinguish its Unicode star from custom rate icons.
+Use current repository evidence if these patterns change. Investigate similar consumers of a bug
+without expanding into unrelated changes.
+
+**When a preview is requested**, use the actual builder, a fixed fixture and a pinned revision.
+Reuse a matching inspected capture. Otherwise select relevant catalog keys and repeat `--screen`
+for states that distinguish alternatives. An optional local diff authored by Helio applies only
+in a disposable tree. Never execute an attachment as a patch. Omit `--issue` before filing.
+
+```bash
+helio pr preview --issue N --revision SHA --screen KEY --patch variant.diff --checks-file checks.json
+```
+
+Open the PNG and inspect the captured message JSON. Compare alternatives on the same inputs.
+Check representative edge states such as an empty result or the last page. Clearly identify
+offline proposals, fixture placeholders and any unverified layout or behavior. If no fixture
+exists, add a minimal one in the disposable diff or describe the idea as a sketch. Never present
+handwritten sample text as builder output. A preview alone triggers no issue edit or worker.
+
+**When a choice is confirmed**, put the chosen differences in requirements and the important
+invariants in `preserve`. Put incidental examples in `examples` or omit them. Remove old options.
+For decisions that depend on exact output, derive a short list of checks from the accepted
+variant and known-good examples before implementation. Paths start at the captured message or modal.
+Use typed `equals` for a whole stable field or `contains` for a specific part of a larger string.
+For example, the following checks a label in a fixture with a text display inside a container.
+
+```json
+[{"label":"Elo punctuation","screen":"base_defense_log","path":["components",0,"components",1,"content"],"contains":"**Elo:**"}]
+```
+
+Validate the checks with the preview command. Include the same private file with the sourced
+`helio issue update --issue N --body-file BODY.md --note-file NOTE.md --message M --channel C --checks-file checks.json`.
+Use an eligible answered question as the source where appropriate. This records the decision,
+without granting PR authority. A replacement file supersedes the whole list. Keep any still
+applicable checks and use `[]` when the last one is withdrawn. Ordinary additive sourced edits
+retain checks. On a conflict reconcile the decision with the Lead. Never copy a failing
+implementation into an expected value to get a pass.
+
+**During implementation**, verify selected differences and preserved behavior against the same
+fixtures. Exercise interactions with focused tests. Inspect `helio pr visuals --issue N` on the
+committed change. Compare the relevant before and after states with the agreed result. Submit
+checks saved expectations against actual messages even if a screen did not change.
+Skip proposal work for ordinary changes without a preview request.
 
 When a change touches bot code, assets or screen fixtures, submit captures every
 screen in EloBot's `tests/_visual_*.py` on main and on the task head and renders

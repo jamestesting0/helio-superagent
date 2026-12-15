@@ -66,8 +66,8 @@ test("a message is marked as a reply into the open conversation or a fresh ping 
   } finally { await s.done(); }
 });
 
-const said = (id: string, author: string, replyTo?: string) => ({ message_id: id, author_id: author, author: author === BOT ? "Helio" : "staff",
-  bot: author === BOT, sent_at: new Date(AT).toISOString(), content: `message ${id}`, attachment_count: 0, ...(replyTo ? { reply_to: replyTo } : {}) });
+const said = (id: string, author: string, replyTo?: string, sent = AT) => ({ message_id: id, channel_id: NORMAL, author_id: author, author: author === BOT ? "Helio" : "staff",
+  bot: author === BOT, sent_at: new Date(sent).toISOString(), content: `message ${id}`, attachment_count: 0, ...(replyTo ? { reply_to: replyTo } : {}) });
 
 test("two topics from one person stay separate, and a reply goes to the topic it answers", async () => {
   const s = await store();
@@ -75,9 +75,9 @@ test("two topics from one person stay separate, and a reply goes to the topic it
     s.conversations.open(NORMAL, STAFF, "500", "logs", AT);
     s.conversations.open(NORMAL, STAFF, "600", "roles", AT + 1);
     const here = { channel: NORMAL, audience: "public" } as const;
-    s.conversations.claim(NORMAL, STAFF, said("501", STAFF, "500"), AT + 2, here);
-    s.conversations.claim(NORMAL, STAFF, said("601", STAFF, "600"), AT + 3, here);
-    s.conversations.append(NORMAL, STAFF, said("502", BOT, "501"), AT + 4, here);
+    s.conversations.claim(NORMAL, STAFF, said("501", STAFF, "500", AT + 2), AT + 2, here);
+    s.conversations.claim(NORMAL, STAFF, said("601", STAFF, "600", AT + 3), AT + 3, here);
+    s.conversations.append(NORMAL, STAFF, said("502", BOT, "501", AT + 4), AT + 4, here);
     const topic = (replyTo?: string) => conversationSnapshot(s.conversations, NORMAL, STAFF, AT + 5, { reply_to: replyTo, pinged: true });
     const logs = topic("502"), fresh = topic(undefined);
     expect(logs?.read_more).toBe("helio conversation show 500");

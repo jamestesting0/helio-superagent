@@ -58,7 +58,7 @@ function message(screen: Screen, context: Draw): string {
   parts.push(`<h3 class="header"><span class="username">${plain(screen.bot.name)}</span>`
     + `<span class="bot-tag"><span class="bot-text">APP</span></span>`
     + `<time class="time">${escape(headerTime(context.now))}</time></h3>`);
-  if (payload.content) parts.push(`<div class="content markup">${markdown(payload.content, context, "normal", true)}</div>`);
+  if (payload.content) parts.push(`<div class="content markup">${markdown(payload.content, context, "extended", true)}</div>`);
   const accessories: string[] = [];
   // Discord hides every embed of a message sent with SUPPRESS_EMBEDS; files they referenced show as attachments.
   const embeds = (payload.flags ?? 0) & SUPPRESS_EMBEDS ? [] : payload.embeds ?? [];

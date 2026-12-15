@@ -222,6 +222,56 @@ class SyncReportingTests(unittest.TestCase):
 
 
 class IssueTests(unittest.TestCase):
+    def test_screen_checks_are_private_scoped_and_superseded_with_the_decision(self):
+        checks = [{"label": "rating", "screen": "profile", "path": ["content"], "contains": "1204"}]
+        change = {"body": "Preserve plain ratings.", "adopt": M["digest"](self.body),
+                  "note": "Keep the existing rating format.", "checks": checks}
+        with self.assertRaisesRegex(M["Refused"], "sourced"):
+            self.gh.update(4, change)
+        source = {"author": "10", "kind": "message", "id": "111"}
+        self.gh.update(4, {**change, "source": source})
+        self.assertNotIn("1204", str(self.comments) + self.body)
+        self.gh.update(4, {"projection": "Running"})
+        self.assertEqual(self.gh.checks(4, M["digest"](M["split"](self.body)[0])), checks)
+        with self.assertRaisesRegex(M["Refused"], "earlier"):
+            self.gh.checks(4, "external-edit")
+        self.gh.update(4, {"body": "Preserve plain ratings and ordering.", "source": source, "note": "Keep order."})
+        self.assertEqual(self.gh.checks(4, M["digest"](M["split"](self.body)[0])), checks)
+        self.gh.update(4, {"body": "Only keep order.", "note": "Remove rating.", "source": source, "checks": []})
+        self.assertEqual(self.gh.checks(4, "later-edit"), [])
+
+    def test_synced_closure_retires_active_fixture_expectations(self):
+        checks = [{"label": "rating", "screen": "profile", "path": ["content"], "contains": "1204"}]
+        self.gh.update(4, {"body": "Plain ratings", "adopt": M["digest"](self.body), "note": "Set format",
+                           "source": {"kind": "message", "author": "10", "id": "111"}, "checks": checks})
+        self.assertEqual(self.gh.checks(4, M["digest"]("Plain ratings")), checks)
+        self.meta.update(state="closed", state_reason="completed")
+        self.gh.update(4, {"projection": "Closed"})
+        self.assertEqual(self.gh.checks(4, "later"), [])
+
+    def test_worker_brief_shares_current_requirements_and_excludes_illustrations(self):
+        import contextlib
+        import io
+        body = CLI["POSTS"]["issue_draft"](json.dumps({
+            "summary": "Show defenses", "requirements": {"Behavior": ["Use pagination"]},
+            "preserve": ["Keep shared sorting"], "examples": ["Elo 1,542"],
+            "context": {"Discussion": "Abandoned format"}, "evidence": "Obsolete controls"}))
+        self.gh.update(4, {"body": body, "note": "Set scope", "adopt": M["digest"](self.body)})
+        scope = M["digest"](M["split"](self.body)[0])
+        def brief(expected):
+            out = io.StringIO()
+            with patch.dict(CLI["ISSUES"], Issues=lambda *args: self.gh), \
+                    patch.dict(CLI["main"].__globals__, STATE=Path(self.temp.name), REPO="o/r"), \
+                    patch.object(sys, "argv", ["helio", "brief", "4", "--expect-scope", expected]), \
+                    contextlib.redirect_stdout(out):
+                return CLI["main"](), out.getvalue()
+        code, output = brief(scope)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Use pagination", output)
+        self.assertIn("Keep shared sorting", output)
+        self.assertNotRegex(output, "1,542|Abandoned format|Obsolete controls")
+        self.assertNotEqual(brief("stale")[0], 0)
+
     def test_closed_issue_cannot_be_reopened_by_a_new_update(self):
         self.meta.update(state="closed", state_reason="completed", labels=["human-hold"])
         change = {"body": "New local-only work; no commit or PR.", "adopt": M["digest"](self.body),
@@ -319,6 +369,58 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(M["split"](self.body)[0], "Human request")
         self.assertEqual(self.comments, [])
 
+    def test_approach_is_reconciled_without_scope_change_or_extra_comments(self):
+        arch = M["ARCH"]
+        self.body = content = "<!-- helio-issue-format:2 -->\n## Summary\nSort by Elo"
+        arch["enqueue"](self.gh.state, "o/r", 4, "initial", "enforced", {}, M["digest"](content))
+        self.gh.update(4, {})
+        self.assertNotIn("Planned approach", self.body)
+        row = arch["rows"](self.gh.state, "o/r", "issue=4")[0]
+        arch["update"](self.gh.state, row, "ready", summary="Reuse the existing Elo menu.")
+        self.fail_patch = "after"
+        with self.assertRaises(M["Refused"]):
+            self.gh.update(4, {})
+        self.gh.update(4, {})
+        self.assertEqual(self.body.count("Planned approach"), 1)
+        self.assertIn("Reuse the existing Elo menu.", self.body)
+        self.assertEqual(M["split"](self.body)[0], content)
+        self.assertEqual(self.comments, [])
+        self.assertEqual(arch["rows"](self.gh.state, "o/r", "issue=4")[0]["synced"], 1)
+        self.gh.update(4, {"body": content + " updated", "note": "Scope changed"})
+        self.assertNotIn("Planned approach", self.body)
+
+    def test_interrupted_header_write_does_not_restore_a_withdrawn_design(self):
+        arch = M["ARCH"]
+        self.body = "<!-- helio-issue-format:2 -->\n## Summary\nSort by Elo"
+        arch["enqueue"](self.gh.state, "o/r", 4, "initial", "enforced", {}, M["digest"](self.body))
+        current = lambda: arch["rows"](self.gh.state, "o/r", "issue=4")[0]
+        arch["update"](self.gh.state, current(), "ready", summary="Reuse the existing Elo menu.")
+        self.fail_patch = "before"
+        clock = unittest.mock.Mock()
+        clock.datetime.now.return_value = datetime.datetime(2026, 12, 14, 21, 28, 51, tzinfo=datetime.timezone.utc)
+        with patch.dict(self.gh.update.__globals__, {"datetime": clock}), self.assertRaises(M["Refused"]):
+            self.gh.update(4, {"delivery": ["PR in progress"]})
+        arch["update"](self.gh.state, current(), "superseded")
+        self.gh.update(4, {"delivery": ["PR in progress"]})
+        self.assertNotIn("Planned approach", self.body)
+        self.assertIn("PR in progress", self.body)
+        self.assertIn("\n*14 Dec 2026 · 21:28 UTC*\n", self.body)
+        self.assertEqual(self.patches, 1)
+
+    def test_edited_followup_keeps_the_link_outside_the_evidence_html(self):
+        marker = '<!-- helio-followup:{"previous": 87, "request": "' + "a" * 64 + '"} -->'
+        evidence = "<!-- helio-issue-format:2 -->\n## Summary\nOriginal\n\n<details>\n<summary>Sources</summary>\n\nNotes\n\n</details>"
+        self.body = evidence + "\nRelated history: https://github.com/o/r/issues/87\n" + marker
+        original = self.body
+        self.gh.update(4, {"delivery": ["PR in progress"]})
+        self.assertEqual(M["split"](self.body)[0], original)
+        edit = original.replace("Original", "Revised")
+        self.gh.update(4, {"body": edit, "note": "Revised scope"})
+        expected = evidence.replace("Original", "Revised") + "\n\nFollow-up to [Issue #87](https://github.com/o/r/issues/87)\n\n" + marker
+        self.assertEqual(M["split"](self.body)[0], expected)
+        self.gh.update(4, {"delivery": ["Ready for review"]})
+        self.assertEqual(M["split"](self.body)[0], expected)
+
     def test_description_change_needs_a_public_log_note(self):
         with self.assertRaisesRegex(M["Refused"], "ISSUE_NOTE_REQUIRED"):
             self.gh.update(4, {"body": "Changed scope", "adopt": M["digest"](self.body)})
@@ -346,6 +448,21 @@ class IssueTests(unittest.TestCase):
         self.gh.update(4, {"body": "Scope\n**Updated:** corrected decision", "adopt": M["digest"](self.body), "note": "Corrected decision"})
         self.assertIn("**Updated:** corrected decision", self.body)
         self.assertEqual(len(self.comments), 2)
+
+    def test_old_delivery_clock_changes_format_only_with_a_real_update(self):
+        content = "<!-- helio-issue-format:2 -->\n## Summary\nClear scope."
+        old = ("<!-- helio-status:start -->\n**Delivery:** PR #6 open\n"
+               "**As of:** 2026-12-13T21:28:51+00:00\n<!-- helio-status:end -->\n\n" + content)
+        self.body = old + f"\n<!-- helio-body-sha256:{M['digest'](old)} -->"
+        self.gh.update(4, {"delivery": ["PR #6 open"]})
+        self.assertEqual(self.patches, 0)
+        clock = unittest.mock.Mock()
+        clock.datetime.now.return_value = datetime.datetime(2026, 12, 14, 21, 28, 51, tzinfo=datetime.timezone.utc)
+        with patch.dict(self.gh.update.__globals__, {"datetime": clock}):
+            self.gh.update(4, {})
+        self.assertEqual(self.body.splitlines()[1:3], [
+            "**Delivery:** Implementation and deployment not verified.", "*14 Dec 2026 · 21:28 UTC*"])
+        self.assertEqual(M["split"](self.body)[0], content)
 
     def test_version_two_sync_does_not_rewrite_only_to_refresh_its_snapshot_clock(self):
         change = {"body": "<!-- helio-issue-format:2 -->\n## Summary\nClear scope.",

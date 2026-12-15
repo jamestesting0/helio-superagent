@@ -14,6 +14,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+import threading
 from dataclasses import dataclass
 from typing import Iterator, Literal
 import uuid
@@ -161,6 +162,7 @@ class Workspace:
                 outcome TEXT NOT NULL, phase TEXT NOT NULL, ticket TEXT, launcher TEXT, deadline REAL NOT NULL)""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS workspace_one_transition
                           ON workspace_operations ((1)) WHERE outcome = 'pending'""")
+            db.execute("CREATE TABLE IF NOT EXISTS wake (singleton INTEGER PRIMARY KEY, message TEXT, revision TEXT, until REAL)")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -373,3 +375,124 @@ class Workspace:
             signal.pidfd_send_signal(fd, signal.SIGTERM)
         finally:
             os.close(fd)
+
+
+class Automation:
+    """One broker process owns the clock. Restart or missed samples reset idle evidence."""
+
+    def __init__(self, workspace: Workspace):
+        self.workspace = workspace
+        self.lock = threading.RLock()
+        self.idle_since = self.sampled = 0.0
+        self.identity: tuple[Observation, str, str] | None = None
+        self.note = "Awaiting observation"
+
+    def manual_stop(self) -> bool:
+        with self.workspace.database() as db:
+            row = db.execute("""SELECT action,actor FROM workspace_operations
+                WHERE phase!='reply' AND outcome IN ('pending','stopped','running','idle')
+                ORDER BY rowid DESC LIMIT 1""").fetchone()
+            return bool(row and row["action"] == "stop" and row["actor"] != "automatic")
+
+    def describe(self, values: dict[str, str]) -> str:
+        mode = values.get("HELIO_WORKSPACE_MODE", "manual")
+        if mode == "manual":
+            return "Manual"
+        if self.manual_stop():
+            return "Manually stopped · Start to resume"
+        return ("Always on" if mode == "always" else "Automatic") + " · " + self.note
+
+    def wake(self, message: str, revision: str) -> bool:
+        with self.lock:
+            self.identity = None
+            if self.manual_stop():
+                return False
+            state = self.workspace.status()["state"]
+            if state == "running":
+                return True
+            with self.workspace.database() as db:
+                db.execute("INSERT OR REPLACE INTO wake VALUES (1,?,?,?)", (message, revision, time.time()+900))
+            return state in ("starting", "stopping") or (state in ("stopped", "idle") and self.start(message))
+
+    def start(self, message: str) -> bool:
+        # A burst or persistent launch failure must not create a desktop restart loop.
+        with self.workspace.database() as db:
+            recent = db.execute("""SELECT count(*) FROM workspace_operations WHERE actor='automatic'
+                AND action='start' AND phase!='reply' AND deadline>?""", (time.time() - 3600 + LAUNCH_WINDOW,)).fetchone()[0]
+        if recent >= 3:
+            self.note = "Startup limit reached"
+            return False
+        result = self.workspace.action("start", "automatic", f"wake-{message}-{int(time.time() // 300)}")
+        self.note = result.replace("-", " ")
+        return result in ("start-pending", "already-running", "busy-start", "busy-stop")
+
+    def probe(self, seen: Observation) -> tuple[str, str]:
+        result = runtime_command(["PATH=/home/james/.local/bin:/home/james/.bun/bin:/usr/bin:/bin",
+                                  "/home/james/.bun/bin/bun", "/home/james/.dori/discord-inbound/admin/idle.ts",
+                                  seen.pane], timeout=15)
+        value = json.loads(result.stdout)
+        if not isinstance(value, dict) or not isinstance(value.get("version"), str) or not value["version"]:
+            return "session", ""
+        reason = value.get("reason", "")
+        if reason not in ("", "jobs", "workers", "inbound", "claims", "followups", "questions", "approvals",
+                          "replies", "obligations", "trains", "pull-requests", "session", "intake", "gaps"):
+            return "unknown", ""
+        return reason, value["version"]
+
+    def tick(self, values: dict[str, str], revision: str) -> None:
+        mode = values.get("HELIO_WORKSPACE_MODE", "manual")
+        if mode == "manual":
+            self.identity = None
+            return
+        with self.lock:
+            status = self.workspace.status()
+            state = status["state"]
+            if self.manual_stop():
+                self.identity = None
+                return
+            with self.workspace.database() as db:
+                db.execute("DELETE FROM wake WHERE until<? OR revision!=?", (time.time(), revision))
+                wake = db.execute("SELECT message FROM wake").fetchone()
+                if state == "running":
+                    db.execute("DELETE FROM wake")
+            if state != "running":
+                self.identity = None
+                self.note = "Waiting for a message" if state == "stopped" else state
+                if state in ("idle", "stopped") and (wake or mode == "always"):
+                    self.start(wake[0] if wake else str(int(time.time() // 300)))
+                return
+            hours = int(values.get("HELIO_IDLE_HOURS", "8"))
+            if mode != "automatic" or not hours:
+                self.identity = None
+                self.note = "Timed shutdown off"
+                return
+            seen = observe()
+            if seen.state != "running":
+                self.identity = None
+                return
+            try:
+                reason, version = self.probe(seen)
+            except (OSError, ValueError, WorkspaceError, subprocess.SubprocessError):
+                self.identity = None
+                self.note = "Idle check unavailable"
+                return
+            if reason:
+                self.identity = None
+                self.note = "Sleep blocked · " + reason.replace("-", " ")
+                return
+            now = time.clock_gettime(time.CLOCK_BOOTTIME)
+            identity = (seen, version, revision)
+            if identity != self.identity or not 0 <= now - self.sampled <= 120:
+                self.idle_since = now
+            self.identity, self.sampled = identity, now
+            remaining = hours * 3600 - (now - self.idle_since)
+            enabled = values.get("HELIO_AUTO_STOP") == "enabled"
+            self.note = ("Sleep" if enabled else "Observation only · sleep") + f" <t:{int(time.time()+remaining)}:R>"
+            if remaining <= 0:
+                if not enabled:
+                    self.note = "Observation only · ready to sleep"
+                    return
+                self.identity = None
+                if self.probe(seen) == ("", version):
+                    self.note = self.workspace.action("stop", "automatic", "sleep-" + uuid.uuid4().hex,
+                                                      status["revision"]).replace("-", " ")

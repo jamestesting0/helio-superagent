@@ -195,7 +195,7 @@ class NeverStuckTests(lifecycle.LifecycleCase):
                                  "--restored-body-file", str(files / "restored.md"))
         self.assertEqual(code, 0, line)
         [(number, created)] = self.custody.publication.github.created.items()
-        self.assertIn("Related to https://github.com/o/r/issues/7", created["body"])
+        self.assertIn("Related to [Issue #7](https://github.com/o/r/issues/7)", created["body"])
         self.assertIn("<!-- helio-related:", created["body"])
         self.assertEqual(self.custody.publication.github.issue["state"], "OPEN")
         self.custody.poll(2)
@@ -554,6 +554,7 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         finish, the session never went idle and the controller never resumed it (five hours)."""
         self.handed_off()
         wait = self.wait()
+        wait = S["notice"](wait, "repair", "Obsolete layout A", 1)
         S["save"](self.custody.store, replace(wait, data={**wait.data, "acknowledgment": None}))
         self.helio("work", "block", "--issue", "7", "--kind", "clarification", "--reason", "Discord verification failed")
         self.assertEqual(self.helio("pr", "phase", "check", "--issue", "7", "--generation", "1")[1].split()[0], "PHASE_BLOCKED")
@@ -574,6 +575,7 @@ class NeverStuckTests(lifecycle.LifecycleCase):
         self.assertEqual((lane["status"], lane["phase"]["generation"]), ("working", 2))
         brief = (self.custody.store.state / "helio-briefs/issue7-regression-phase-2.md").read_text()
         self.assertIn("Discord is back; submit again", brief)
+        self.assertNotIn("Obsolete layout A", brief)
         self.assertIn("PHASE_SUPERSEDED", brief)
         # A workspace stop before the resumed worker acknowledged its phase: its terminal is gone, so it is resumed again
         # instead of waiting forever for an acknowledgment from a closed terminal.

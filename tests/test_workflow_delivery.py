@@ -102,6 +102,18 @@ class WorkflowDeliveryTests(unittest.TestCase):
         self.invoke("evidence.ts", "The same completed handoff.", extra=flags)
         self.assertEqual(len(self.messages()), 1)
 
+    def test_completion_links_the_pr_and_its_issue_in_the_sentence_on_both_routes(self):
+        self.open_topic()
+        pr = "https://github.com/o/r/pull/91"
+        issue = "https://github.com/o/r/issues/90"
+        text = f"PR #91 is ready for review. Checks passed.\n\n<{pr}> · <{issue}>"
+        flags = ("--disposition", "progress", "--job", "issue-90", "--issue", issue)
+        for helper in ("reply.ts", "evidence.ts"):
+            with self.subTest(helper=helper):
+                self.invoke(helper, text, event=helper, extra=flags)
+                self.assertEqual(self.messages()[-1]["content"],
+                                 f"[PR #91](<{pr}>) for [Issue #90](<{issue}>) is ready for review. Checks passed.")
+
     def late_answer(self, full: bool) -> tuple[subprocess.CompletedProcess, dict]:
         """Helio asked in 81; nobody answered and the topic closed silently. Owner message 82 answers it late: the real
         intake delivers it, then the real reply.ts answers it."""

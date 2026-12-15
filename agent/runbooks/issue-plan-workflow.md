@@ -1,5 +1,40 @@
 # Issue plans (opt-in) and direct implementation
 
+## Architectural review
+
+Use the usual work, bugfix and plan paths. ARCHITECT_PENDING means the initial design owns launch.
+Acknowledge the request promptly. Say that design is underway, never that a worker started.
+Do not start a parallel lane. The Architect reads pinned source without tools or write access.
+The worker checks the brief against current evidence. Keep existing decisions, scope and holds binding.
+Use `helio issue brief N` for current requirements and retained behavior. Add `--path FILE` for
+applicable guide suggestions. Check the actual working tree for closer guidance and examples, including
+when the Architect is unavailable. Reuse that investigation across roles while its inputs are current.
+For a resumed task, reconcile the newest answer with the issue. Replace superseded instructions and
+retain independent constraints. Share the scope hash and relevant examples with any existing QA lane.
+Before committing or reporting, `helio issue brief N --expect-scope HASH` detects a changed description.
+Pass the same `--expect-scope HASH` to submit. Review changes and recheck only affected behavior. Existing authority and holds still apply.
+A stale suggestion is guidance for an older revision. Reconcile it with the Lead before editing.
+For a bug look for the same cause elsewhere, verify affected paths and keep fixes within authority.
+
+On FOLLOWUP_ARCHITECT inspect `helio architect show --issue N`. Resolve missing evidence yourself.
+For a real product decision use the current authorized conversation. Supply the answer using
+`helio architect resume --issue N --resolution "answer and source"`. After fixing availability or
+a failed launch use resume without a resolution. For a superseded request, verify the current
+authorization, scope, main and plan before supplying a reconciled brief. Never infer approval from a review.
+
+Only on an explicit owner or currently trusted human request, run
+`helio architect review --issue N --message M --channel C --quote "exact request" --explicit-request --pr P`.
+Use the person's own words in context. Exclude quoted, forwarded or bot text. A normal PR request, risk,
+test failure or request for care never asks for a second review. Never solicit one by default.
+For a future candidate use `--next-patch` instead of `--pr P`. Only when the person explicitly orders
+review before publication use `--before-publish` before the worker submits. Register that request before
+starting implementation. A held submit binds the committed patch. Wait for FOLLOWUP_ARCHITECT, share the
+result privately with the authorized requester and relay it to the worker before retrying submit.
+No automatic review of later commits. Respect separate no-push and human approval holds throughout.
+To withdraw an assessment on explicit instruction from its requester or the owner use
+`helio architect cancel --issue N --request ORIGINAL_MESSAGE --message M --channel C --quote "exact cancellation" --explicit-request`.
+Review only means no edits. Always identify the revision inspected.
+
 ## Implementing without a plan
 
 Resolve task identity first under issue-truth-workflow.md. Related closed issues
@@ -63,6 +98,19 @@ holds still need resolution. A real denial, conflict or changed source is a
 fact to diagnose, not a reason to invent a missing approval.
 
 ## PR recovery and readiness
+
+For a specific completion claim use `helio pr check --issue N --evidence` at handoff.
+It includes readiness and matches published tests and screen checks against the current PR,
+main and issue scope. Read the actual assertions and images for the disputed behavior. Passing
+CI alone cannot establish a particular label, live deployment or beta result. If the receipt is
+stale, check the current diff and obtain just the missing evidence. Routine CI tracking stays with
+the controller. Never rerun a full suite merely to answer a progress question.
+
+Use focused checks during editing. On unchanged retries submit can reuse passing unit evidence
+and offline captures for up to 30 minutes. Screens render again. Authorization, regression proof,
+current revisions and publication checks still run. Use `--fresh` on `helio pr visuals` or
+`helio pr submit` for suspected stale results, failing checks or a requested rerun. No automatic
+second Architect review. `helio metrics --json` counts reuse markers visible in lane output.
 
 New jobs admitted with `HELIO_PR_CUSTODY=on` carry a phase descriptor. Follow
 their generated brief: create the exact active phase goal, acknowledge it with
@@ -217,8 +265,9 @@ Only announce publication after `PLAN_POSTED` verifies the revision, URL and lab
    The flag records your interpretation; it cannot bypass identity, source, recipient, issue or revision checks.
    Legacy callers without the flag retain the conservative parser. Production approvals do not use this flag.
    On `PLAN_REFUSED`, inspect the failed fact and recover within existing authority; ask only for a real missing decision.
-5. On `PLAN_APPROVED`, launch the lane with the brief below. Approval covers commit, push and PR;
-   do not ask again.
+5. On `PLAN_APPROVED`, use the accompanying WORK_STARTED or ARCHITECT_PENDING receipt.
+   If admission was interrupted or disabled, run `helio architect start-plan --issue N` once.
+   Approval covers commit, push and PR. Never launch another manual lane.
 6. Plans awaiting approval are counted in `helio status` and the greeting.
 
 Lane brief (include the approved fields from `helio plan show --issue N --json`):

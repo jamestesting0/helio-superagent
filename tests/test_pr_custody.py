@@ -132,6 +132,14 @@ class CustodyTests(unittest.TestCase):
         self.assertEqual(wait.data["pr"], "https://github.com/o/r/pull/8")
         self.assertEqual(self.world.reruns, [])
 
+    def test_lost_submit_response_recovers_only_a_settled_unchanged_publication(self) -> None:
+        w = self.world
+        wait = S["load"](w.store, 7)
+        self.assertEqual(P["recover_receipt"](w.store, wait, w.run), w.verification)
+        w.base = "c" * 40
+        with self.assertRaisesRegex(P["S"]["Refused"], "main changed"):
+            P["recover_receipt"](w.store, wait, w.run)
+
     def test_notice_acknowledgment_survives_monitor_restart(self) -> None:
         self.world.poll()
         self.world.poll(1)  # Observe the real transition from failed CI to the accepted pending retry.

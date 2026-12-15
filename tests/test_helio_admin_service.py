@@ -67,6 +67,21 @@ class AdminServiceTests(unittest.TestCase):
         with patch.object(self.service.workspace, "status", side_effect=AssertionError("Stale policy was used")):
             self.assertFalse(self.service.perform({**request, "revision": ""}))
 
+    def test_automatic_wake_requires_current_policy_and_does_not_send_a_sleep_reaction(self):
+        self.values["HELIO_WORKSPACE_MODE"] = "automatic"
+        self.save()
+        self.publish(self.service.canonical_policy())
+        revision = self.service.policy()["revision"]
+        request = {"kind": "sleep-reaction", "author": "11111", "message": "12345", "revision": revision}
+        with patch.object(self.service.workspace, "status", return_value={"state": "stopped"}), \
+                patch.object(self.service.workspace, "action", return_value="start-pending") as action:
+            self.assertFalse(self.service.perform(request))
+            self.assertEqual(action.call_args.args[:2], ("start", "automatic"))
+            self.values["HELIO_WORKSPACE_MODE"] = "manual"
+            self.save()
+            self.assertFalse(self.service.perform(request))
+            self.assertEqual(action.call_count, 1)
+
     def test_sleep_reaction_respects_blocks_without_the_isolated_workspace(self):
         settings = self.service.settings
         database = settings.isolated_home / ".dori/elobot/state/discord-delivery.sqlite"
@@ -275,3 +290,12 @@ class AdminServiceTests(unittest.TestCase):
             self.save()
             self.assertEqual(self.service.respond(request)["code"], "denied")
             self.assertEqual(action.call_count, 1)
+
+
+class AutomationPolicyTests(unittest.TestCase):
+    def test_only_the_two_automation_choices_are_editable(self):
+        for key, value in (("HELIO_WORKSPACE_MODE", "automatic"), ("HELIO_AUTO_STOP", "observe")):
+            self.assertEqual(C["setting_patch"]({}, "automation.set", key, value), {key: value})
+        for key, value in (("HELIO_WORKSPACE_MODE", "enabled"), ("HELIO_LANE_PROFILE", "direct")):
+            with self.assertRaises(C["ConfigConflict"]):
+                C["setting_patch"]({}, "automation.set", key, value)

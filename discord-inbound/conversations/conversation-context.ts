@@ -2,15 +2,16 @@ import type { Audience, Conversation, Conversations, ConversationEntry, Placemen
 
 /** The delivery boundary already verified identity; transcript fields are parsed here once. */
 export function conversationEntry(message: Readonly<Record<string, unknown>>): ConversationEntry {
-  const { message_id, author_id, author, content, sent_at, reply_to } = message;
-  if (typeof message_id !== "string" || typeof author_id !== "string" ||
+  const { message_id, channel_id, author_id, author, content, sent_at, reply_to } = message;
+  if (typeof channel_id !== "string" || typeof message_id !== "string" || typeof author_id !== "string" ||
       typeof author !== "string" || typeof content !== "string" || typeof sent_at !== "string") {
     throw new TypeError("Claim lacks transcript identity or content");
   }
   const strings = (value: unknown) => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
   const embeds = strings(message.embed_text), components = strings(message.component_text);
   return {
-    message_id, author_id, author: author.slice(0, 100), bot: false, sent_at, content: content.slice(0, 10_000),
+    ...(message.pinged === true ? { pinged: true } : {}),
+    message_id, channel_id, author_id, author: author.slice(0, 100), bot: false, sent_at, content: content.slice(0, 10_000),
     ...(typeof reply_to === "string" ? { reply_to } : {}),
     attachment_count: Array.isArray(message.attachments) ? message.attachments.length : 0,
     ...(embeds.length ? { embed_text: embeds } : {}), ...(components.length ? { component_text: components } : {}),
@@ -66,7 +67,10 @@ function summary(store: Conversations, row: Conversation) {
  */
 export function conversationSnapshot(store: Conversations, channel: string, user: string, now: number,
   message?: { readonly reply_to?: string; readonly pinged?: boolean; readonly content?: string }, viewer: Placement = { channel, audience: "public" }) {
-  const continued = message ? store.forReply(channel, user, message.reply_to) : store.get(channel, user);
+  const candidate = message ? store.forReply(channel, user, message.reply_to) : store.get(channel, user);
+  const continued = candidate && message && !message.reply_to &&
+    (candidate.status === "on_hold" || (store.state(candidate) !== "waiting_on_requester" &&
+      now - candidate.last_activity > 30 * 60_000)) ? null : candidate;
   const linked = continued ? undefined : message && linkedTopic(store, message, now);
   const row = continued ?? linked?.row ?? null;
   const recent = store.recentlyResolved(channel, user, now);

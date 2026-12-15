@@ -124,6 +124,8 @@ export async function paneExecution(run: Runner, pane: string): Promise<SessionE
             (expected !== undefined && expected !== state.sessionId && expected !== state.sessionFile)) return undefined;
         return state;
       } catch (error) {
+        // Sandbox PIDs can be reused. Still require one authenticated, matching live endpoint below.
+        if (owned && ["ENOENT", "ECONNREFUSED"].includes(errorCode(error))) return undefined;
         if (owned) throw error;
         if (error instanceof SyntaxError || error instanceof StateUnavailable ||
             (error instanceof Error && "code" in error)) return undefined;

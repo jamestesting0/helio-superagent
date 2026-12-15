@@ -46,7 +46,12 @@ if conversation_db.exists():
    columns={row[1] for row in con.execute("PRAGMA table_info(working)")}
    claim="claimed_at IS NOT NULL" if 'claimed_at' in columns else "reacted=1"
    active_claims={row[0] for row in con.execute(f"SELECT message_id FROM working WHERE closed_at IS NULL AND {claim}")}
-   waiting=con.execute("""SELECT count(*) FROM conversations c WHERE c.status='open'
+   topic_columns={row[1] for row in con.execute("PRAGMA table_info(conversations)")}
+   if {'reply_disposition','waiting_on','question_started_at'} <= topic_columns:
+    waiting=con.execute("""SELECT count(*) FROM conversations c WHERE c.status='open' AND
+     NOT (coalesce(c.reply_disposition,'')='question' AND c.waiting_on!='' AND c.question_started_at IS NOT NULL)""").fetchone()[0]
+   else:
+    waiting=con.execute("""SELECT count(*) FROM conversations c WHERE c.status='open'
     AND c.user_id=(SELECT t.author_id FROM transcript t WHERE t.channel_id=c.channel_id
      AND t.user_id=c.user_id AND t.opened_at=c.opened_at ORDER BY t.rowid DESC LIMIT 1)""").fetchone()[0]
   show('Claims in progress',str(len(active_claims)))

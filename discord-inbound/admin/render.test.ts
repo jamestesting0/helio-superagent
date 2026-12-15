@@ -1,10 +1,46 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { saveCommandSync, type CommandSyncReceipt } from "./command-sync-state.ts";
 import type { Panel } from "./panels.ts";
 import { SECTIONS, type AdminPolicy, type AdminRecord } from "./protocol.ts";
 import { actions, render } from "./render.ts";
 import { escapeMarkdown } from "./record-format.ts";
 import { commands, dmCommands } from "./manifest.ts";
 import { object } from "./protocol.ts";
+
+test("overview keeps healthy commands compact and shows changes and failures by scope", () => {
+  const dir = mkdtempSync(join(tmpdir(), "helio-status-"));
+  const previous = process.env.HELIO_ADMIN_STATE_DIR;
+  const policy: AdminPolicy = { version: 1, revision: "a".repeat(64), values: { DORI_DISCORD_OWNER_ID: "22222" }, timing: [] };
+  const panel: Panel = { id: "a".repeat(24), actor: "22222", channel: "44444", application: "88888", message: "77777",
+    token: "offline", expires: 600000, revision: 1, section: "overview", positions: { overview: { ids: ["workspace"], page: 0, filters: {} } }, screen: "list", contentPage: 0, snapshot: 0 };
+  const scope = { state: "verified", target: "test", checkedAt: 10000,
+    changes: { created: 0, updated: 0, removed: 0, unchanged: 11 } } as const;
+  const draw = (overrides: Partial<CommandSyncReceipt> = {}) => {
+    saveCommandSync(join(dir, "commands.json"), { version: 1, pid: process.pid, processStart: "123", loadedVersion: "v",
+      supportsSync: true, credentialVersion: "fake", checkedAt: 10000, dm: scope, guild: scope, ...overrides });
+    return render(panel, [{ id: "workspace", title: "Workspace", summary: "Workspace closed", state: "stopped", revision: "1" }], policy);
+  };
+  try {
+    process.env.HELIO_ADMIN_STATE_DIR = dir;
+    const healthy = draw();
+    expect(healthy.components.at(-1)?.components?.map(button => button.label)).toEqual(["Start", "Stop", "Refresh"]);
+    expect(healthy.embeds[0]?.footer).toBeUndefined();
+    expect(healthy.embeds[0]?.fields).toEqual([{ name: "Slash commands · DMs & server", value: "Verified <t:10:R>" }]);
+    const mixed = draw({ dm: { ...scope, changes: { ...scope.changes, removed: 1 } },
+      guild: { state: "retrying", checkedAt: 10000, target: "test", reason: "Rate limited", retryAt: 25000 } });
+    const status = mixed.embeds[0]?.fields[0]?.value;
+    expect(status).toContain("DMs · verified · 1 removed");
+    expect(status).toContain("Server · retrying · Rate limited · Retry <t:25:R>");
+    expect(draw({ pid: process.pid + 1 }).embeds[0]?.fields[0]?.value).toContain("Previous check");
+  } finally {
+    if (previous === undefined) delete process.env.HELIO_ADMIN_STATE_DIR;
+    else process.env.HELIO_ADMIN_STATE_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test.each([{ commands }, { commands: dmCommands([0, 1]) }])("the guild and DM catalogs stay within Discord's option and text limits", ({ commands }) => {
   const inspect = (input: unknown): number => {
@@ -48,6 +84,7 @@ test("long activity remains completely readable within Discord embed and row bud
     const message = render(panel, [record], policy);
     const embed = message.embeds[0];
     if (!embed) throw new Error("Missing embed");
+    if (!embed.footer) throw new Error("Missing page number for long activity");
     pages = Number(/of (\d+)/.exec(embed.footer.text)?.[1]);
     expect(message.components.length).toBeLessThanOrEqual(5);
     expect(embed.fields.length).toBeLessThanOrEqual(5);
@@ -74,7 +111,7 @@ test("all list sections fit eight records, retain snapshot timestamps and never 
       screen: "list", contentPage: 0, snapshot: Date.UTC(2026, 10, 8, 17, 34, 12, 345) };
     const message = render(panel, records, policy);
     expect(object(message.embeds[0]).timestamp).toBe("2026-11-08T17:34:12.345Z");
-    expect(message.embeds[0]?.footer.text).not.toMatch(/\|\s*\d+-\d+ of \d+/);
+    expect(message.embeds[0]?.footer?.text).toBe(size > 8 ? `Page 1 of ${Math.ceil(size / 8)}` : undefined);
     expect(message.embeds[0]?.fields.length).toBe(Math.min(8, size));
     expect(message.components.length).toBeLessThanOrEqual(5);
     for (const row of message.components) expect(row.components?.length).toBeLessThanOrEqual(5);

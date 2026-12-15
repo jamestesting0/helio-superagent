@@ -1,4 +1,4 @@
-import type { Conversation } from "../conversations/conversations.ts";
+import { DAY_MS, type Conversation } from "../conversations/conversations.ts";
 import { readLanes } from "./lane-records.ts";
 import { laneEvidence } from "./lane-evidence.ts";
 import { laneObservation } from "./lane-session.ts";
@@ -6,7 +6,7 @@ import { PolicyRecords } from "./policy-records.ts";
 import { AdminError, type AdminRecord, type DisplayField, type Section } from "./protocol.ts";
 import { escapeMarkdown, stamp, stateName } from "./record-format.ts";
 import type { RuntimeState } from "./runtime-state.ts";
-import { syncWarning } from "./github-status.ts";
+import { architectStatus, syncWarning } from "./github-status.ts";
 import { readRecords } from "./record-reads.ts";
 import { messageUrl, referenceLink, type DiscordReference } from "../messages/references.ts";
 
@@ -36,13 +36,19 @@ export class RuntimeRecords {
     const channel = await access.channel(row.channel_id);
     const source: DiscordReference = { kind: "message", id: row.anchor_message_id, channel: row.channel_id,
       guild: channel.guild_id || "@me", label: "Original message" };
-    const state = conversations.state(row);
+    const state = conversations.displayState(row, Date.now());
+    const activity = `<t:${Math.floor(row.last_activity / 1000)}:R>`;
     const timeoutHours = Number(published.values.HELIO_CONVERSATION_TIMEOUT_HOURS);
     const due = row.question_started_at === null ? undefined : row.question_started_at + timeoutHours * 3_600_000;
+    const participants = detail ? await Promise.all(conversations.participants(row.anchor_message_id).map(async person =>
+      await access.canRead(person.last_channel_id, person.user_id)
+        ? `<@${person.user_id}>${person.notify ? "" : " (muted)"}` : undefined)) : [];
     const fields: DisplayField[] = [
+      { name: "Last activity", value: activity },
+      ...(state === "needs_review" ? [{ name: "Review", value: "Check outstanding work before closing." }] : []),
+      ...(state === "on_hold" ? [{ name: "Review hold", value: row.held_at ? `<t:${Math.floor((row.held_at + 14 * DAY_MS) / 1000)}:R>` : "Check legacy hold" }] : []),
       { name: "State", value: stateName(state) }, { name: "User", value: user },
-      ...(detail ? [{ name: "Participants", value: conversations.participants(row.anchor_message_id)
-        .map(person => `<@${person.user_id}>${person.notify ? "" : " (muted)"}`).join(" ") || "None" }] : []),
+      ...(detail ? [{ name: "Participants", value: participants.filter(Boolean).join(" ") || "None visible" }] : []),
       { name: "Channel", value: `<#${row.channel_id}>` }, { name: "Original message", value: source },
       ...(["request", "decided", "waiting_on", "result"] as const).flatMap(name =>
         row[name] ? [{ name: ({ request: "Request", decided: "Decision", waiting_on: "Waiting on", result: "Result" })[name], value: row[name] }] : []),
@@ -52,7 +58,7 @@ export class RuntimeRecords {
       ...(row.issue ? [{ name: "Issue", value: row.issue }] : []),
     ];
     return { id: topicId(row), title: row.topic, state, user: row.user_id, channel: row.channel_id,
-      revision: String(row.revision), summary: `${referenceLink(user)} | <#${row.channel_id}>\n${stateName(state)}${state === "waiting_on_requester" && due ? ` | Due <t:${Math.floor(due / 1000)}:R>` : ""}`,
+      revision: String(row.revision), summary: `${referenceLink(user)} | <#${row.channel_id}>\n${stateName(state)} · ${activity}${state === "waiting_on_requester" && due ? ` | Due <t:${Math.floor(due / 1000)}:R>` : ""}`,
       url: messageUrl(source.guild, row.channel_id, row.anchor_message_id),
       ...(detail ? { fields, activity: visible.map(({ entry, channel: where }) => ({
         title: entry.author || (entry.bot ? "Helio" : "Requester"), text: entry.content ?? "",
@@ -62,9 +68,22 @@ export class RuntimeRecords {
     };
   }
 
-  private async topics(target?: string, suggest = false): Promise<AdminRecord[]> {
-    const rows = this.runtime.conversationDb.query<Conversation, []>(
-      "SELECT * FROM conversations ORDER BY last_activity DESC,opened_at DESC,channel_id,user_id,anchor_message_id").all();
+  private async topics(target?: string, suggest = false, filters: Readonly<Record<string, string>> = {}): Promise<AdminRecord[]> {
+    const clauses: string[] = [], args: string[] = [];
+    if (target) { clauses.push("anchor_message_id=?"); args.push(target.split(":")[2] ?? ""); }
+    for (const key of ["user", "channel"]) {
+      if (filters[key]) { clauses.push(key + "_id=?"); args.push(filters[key]!); }
+    }
+    if (filters.state && filters.state !== "all") {
+      if (filters.state === "current") clauses.push("status IN ('open','on_hold')");
+      else {
+        clauses.push("status=?");
+        args.push(["on_hold", "resolved", "archived"].includes(filters.state) ? filters.state : "open");
+      }
+    }
+    const where = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
+    const rows = this.runtime.conversationDb.query<Conversation, string[]>(
+      "SELECT * FROM conversations" + where + " ORDER BY last_activity DESC,opened_at DESC,channel_id,user_id,anchor_message_id").all(...args);
     return readRecords(rows, async row => {
       if (target !== undefined && topicId(row) !== target) return undefined;
       return await this.runtime.access.canRead(row.channel_id, row.user_id) ? this.topic(row, target !== undefined, suggest) : undefined;
@@ -78,13 +97,16 @@ export class RuntimeRecords {
       const visible = record.channel ? await access.canRead(record.channel) : proof.actor === published.values.DORI_DISCORD_OWNER_ID;
       if (!visible) return undefined;
       if (target !== undefined) {
-        const detail = await laneEvidence(this.runtime, lane, record);
+        const evidence = await laneEvidence(this.runtime, lane, record);
+        const issue = /^issue-(\d+)$/.exec(lane.job ?? "")?.[1];
+        const review = issue && proof.actor === published.values.DORI_DISCORD_OWNER_ID ?
+          architectStatus(state, published.values.HELIO_GITHUB_REPO, issue) : [];
+        const detail = review.length ? { ...evidence, fields: [...review, ...(evidence.fields ?? [])] } : evidence;
         const source = /^discord:\d+:(\d+)$/.exec(lane.source ?? "");
         if (!record.channel || !source?.[1]) return detail;
         const channel = await access.channel(record.channel);
         const message: DiscordReference = { kind: "message", guild: channel.guild_id || "@me",
           channel: record.channel, id: source[1], label: "Original message" };
-        const issue = /^issue-(\d+)$/.exec(lane.job ?? "")?.[1];
         return { ...detail, url: messageUrl(message.guild, message.channel, message.id),
           fields: [{ name: "Original message", value: message },
             ...(issue && published.values.HELIO_GITHUB_REPO ? [{ name: "Issue",
@@ -133,10 +155,10 @@ export class RuntimeRecords {
     });
   }
 
-  async read(section: Section, target?: string, suggest = false): Promise<AdminRecord[]> {
+  async read(section: Section, target?: string, suggest = false, filters: Readonly<Record<string, string>> = {}): Promise<AdminRecord[]> {
     const { delivery, access, published } = this.runtime;
     switch (section) {
-      case "conversations": return this.topics(target, suggest);
+      case "conversations": return this.topics(target, suggest, filters);
       case "lanes": return this.lanes(target, suggest);
       case "blocks": return Promise.all(delivery.moderation.list().map(async row => ({
         id: row.user_id, title: suggest ? "Blocked user" : await access.userLabel(row.user_id), user: row.user_id,
@@ -152,13 +174,19 @@ export class RuntimeRecords {
       case "audit": return this.audit();
       case "trusted": case "timeouts": case "settings": return this.policy.configuration(section);
       case "overview": {
-        const [topics, lanes] = await Promise.all([this.topics(undefined, true), this.lanes()]);
+        const [topics, lanes] = await Promise.all([this.topics(undefined, true, { state: "current" }), this.lanes(undefined, true)]);
+        const active = topics.filter(row => row.state?.startsWith("waiting_")).length;
+        const review = topics.filter(row => row.state === "needs_review").length;
+        const held = topics.filter(row => row.state === "on_hold").length;
         const pending = this.policy.applicationStatus().consumers.filter(consumer => !consumer.applied).map(consumer => consumer.name);
         const deployed = this.policy.deployment();
         return [{ id: "overview", title: "Helio", revision: published.revision,
+          fields: this.runtime.proof.actor === published.values.DORI_DISCORD_OWNER_ID ?
+            architectStatus(this.runtime.state, published.values.HELIO_GITHUB_REPO) : [],
           summary: [syncWarning(this.runtime.state, published.values.HELIO_GITHUB_REPO),
-            `${topics.filter(row => row.state !== "resolved" && row.state !== "archived").length} open conversations | ${lanes.filter(row => row.state !== "closed").length} lanes`,
-            pending.length ? `Configuration application pending: ${pending.join(", ")}.` : undefined,
+            ["Conversations", `${active} active`, review && `${review} for review`, held && `${held} held`].filter(Boolean).join(" · "),
+            `Lanes · ${lanes.filter(row => row.state === "working").length} working · ${lanes.filter(row => row.state === "hibernated").length} hibernated`,
+            pending.length ? `Pending settings · ${pending.join(", ")}` : undefined,
             deployed.state === "pending" ? deployed.summary : undefined].filter(Boolean).join("\n"),
         }];
       }

@@ -56,7 +56,7 @@ class FollowupTests(unittest.TestCase):
         created = self.issues[9]
         self.assertEqual(created["state"], "open")
         self.assertEqual(M["predecessor"](created["body"]), 8)
-        self.assertIn("https://github.com/o/r/issues/8", created["body"])
+        self.assertIn("\n\nFollow-up to [Issue #8](https://github.com/o/r/issues/8)\n\n<!-- helio-followup:", created["body"])
         self.assertNotIn("Completed scope", created["body"])
         self.assertEqual(created["labels"], ["bug", "confirmed"])
         self.assertEqual(M["create"](self.gh, self.request), (number, url))
@@ -76,6 +76,27 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(self.issues[9]["title"], "Follow-up with `literal` text")
         self.assertTrue(self.issues[9]["body"].startswith(body.read_text()))
         self.assertEqual(self.issues[8]["state"], "closed")
+
+    def test_related_link_survives_repeated_edits_without_becoming_a_predecessor(self):
+        marker = '<!-- helio-related:{"previous":8,"request":"' + "f" * 64 + '"} -->'
+        line = "Related to [Issue #8](https://github.com/o/r/issues/8)"
+        expected = f"Scope\n\n{line}\n\n{marker}"
+        for link in ("Related to https://github.com/o/r/issues/8", line):
+            with self.subTest(link=link):
+                edited = M["edited_body"]("o/r", f"Scope\n{link}\n{marker}")
+                self.assertEqual(edited, expected)
+                self.assertEqual(M["edited_body"]("o/r", edited), expected)
+                self.assertIsNone(M["predecessor"](edited))
+
+    def test_only_the_matching_generated_footer_is_reformatted(self):
+        marker = '<!-- helio-followup:{"previous":8,"request":"' + "f" * 64 + '"} -->'
+        line = "Related history: https://github.com/o/r/issues/8"
+        for tail in (line, f"{line}\n{marker}\nMore context", f"{line}\n<!-- helio-followup:bad -->",
+                     f"{line}1\n{marker}", f"{line.replace('o/r', 'other/repo')}\n{marker}",
+                     f"See {line}\n{marker}"):
+            with self.subTest(tail=tail):
+                body = f"Scope\n{tail}"
+                self.assertEqual(M["edited_body"]("o/r", body), body)
 
     def test_uncertain_success_recovers_after_human_changes_to_both_issue_states(self):
         self.uncertain = True

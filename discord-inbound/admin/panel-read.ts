@@ -38,14 +38,16 @@ export async function loadPanel(access: Access, panel: Panel, event: Interaction
     }
     panel.snapshot = Date.now();
     const last: Readonly<Record<string, string>> = {
-      running: "Lead verified", stopped: "Shutdown verified",
+      running: "Workspace open · Lead verified", stopped: "Shutdown verified",
       "start-failed": "Startup ended before the lead was verified",
       "desktop-unavailable": "Desktop launch failed or expired",
     };
     const latest = typeof host.last === "string" && last[host.last];
+    const status = latest && host.last === state ? latest : states[state] ?? states.unavailable;
+    const failure = host.last === "start-failed" || host.last === "desktop-unavailable";
     return [{ id: "workspace", title: "Helio workspace", state, revision: typeof host.revision === "string" ? host.revision : "",
-      summary: [states[state] ?? states.unavailable, detail, latest ? `Last operation · ${latest}` : "", runtime?.summary].filter(Boolean).join("\n"),
-      fields: runtime?.fields ?? [] }];
+      summary: [status, detail, failure && state !== "running" ? `Last operation · ${latest}` : "", runtime?.summary].filter(Boolean).join("\n"),
+      fields: [...(typeof host.automation === "string" ? [{ name: "Automation", value: host.automation }] : []), ...(runtime?.fields ?? [])] }];
   }
   const saved = position(panel);
   if (saved.selected && !["list", "filters", "guidance"].includes(panel.screen)) {

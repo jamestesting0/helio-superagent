@@ -70,6 +70,8 @@ def execute(args: argparse.Namespace) -> str:
     if args.command != "submit":
         return _execute(args)
     with ExitStack() as held:
+        architect = runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))
+        held.enter_context(architect["publication_window"](architect["state_dir"](), args.issue))
         try:  # until this submit's visual comment is settled
             held.enter_context(VISUALS["exclusive"](f"helio/autofix-{args.issue}"))
         except VISUALS["Refused"] as error:
@@ -78,6 +80,7 @@ def execute(args: argparse.Namespace) -> str:
 
 
 def _execute(args: argparse.Namespace) -> str:
+    expected_scope = getattr(args, "expect_scope", None)
     branch = f"helio/autofix-{args.issue}"
     gate = "disabled"
     try:
@@ -91,7 +94,7 @@ def _execute(args: argparse.Namespace) -> str:
         pulls = json.loads(run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "10000",
                                "--json", "url,headRefName,body,title,closingIssuesReferences,labels"], project))
         existing = next((p["url"] for p in pulls if p["headRefName"] == branch), None)
-        if (args.command == "submit" and existing and not args.report_file and not args.adopt_body
+        if (args.command == "submit" and existing and not expected_scope and not args.report_file and not args.adopt_body
                 and VERIFICATION["phase"](store, args.issue) is None):
             current = json.loads(run(["gh", "pr", "view", existing, "--repo", repo, "--json", "headRefOid"], project))["headRefOid"]
             if VISUALS["pending"](branch, current):
@@ -102,6 +105,10 @@ def _execute(args: argparse.Namespace) -> str:
                                "--json", "state,labels,body,comments"], project))
         if issue["state"] != "OPEN" or "bug" not in {label["name"] for label in issue["labels"]}:
             raise Refused(gate, "issue must be open and labelled bug")
+        scope = ISSUES["digest"](ISSUES["split"](issue.get("body") or "")[0])
+        if expected_scope and expected_scope != scope:
+            raise Refused(gate, "Requirements changed since the brief. Reconcile current scope before verification.")
+        checks = store.checks(args.issue, scope)
         reference = re.compile(rf"(?:{re.escape(repo)})?#0*{args.issue}\b|"
                                rf"https://github\.com/{re.escape(repo)}/issues/0*{args.issue}\b")
         for pull in pulls:
@@ -152,13 +159,19 @@ def _execute(args: argparse.Namespace) -> str:
         for path in paths:
             if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns):
                 raise Refused(gate, f"denied path: {path}")
+        if args.command == "submit":
+            runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))["candidate"](repo, args.issue, base, head, branch)
+        visuals = None
+        if checks or VISUALS["touched"](project, base, head):
+            gate = "proof"
+            python = VERIFICATION["interpreter"](project)
+            gate = "visuals"
+            visuals = VISUALS["review"](project, base, head, python, VISUALS["workspace"](args.issue))
+            VISUALS["verify_messages"](visuals.messages, checks)
         gate = "proof"
         verified = VERIFICATION["autofix_result"](project, head, tests, base=base)
         before, after = verified["regressions"][0]["before"], verified["regressions"][0]["after"]
-        gate = "visuals"
-        # An automatic fix has no result file to declare "nothing visible changed", so only rendered screens add a row.
-        visuals = VISUALS["review"](project, base, head, VERIFICATION["interpreter"](project),
-                                    VISUALS["workspace"](args.issue)) if VISUALS["touched"](project, base, head) else None
+        verified = VERIFICATION["with_checks"](verified, checks)
         visual_rows = VISUALS["verification_row"](visuals, None) if visuals and visuals.screens else ()
         gate = "rate"
         count = sum(any(label["name"] == "helio-autofix" for label in p["labels"]) for p in pulls)
@@ -173,7 +186,6 @@ def _execute(args: argparse.Namespace) -> str:
         if not summary:
             raise Refused(gate, "summary file must describe the root cause and fix")
         authority = {"kind": "autofix", "paths": paths, "lines": lines, "files": files, "deny": DEFAULT_DENY}
-        scope = ISSUES["digest"](ISSUES["split"](issue.get("body") or "")[0])
         verification = VERIFICATION["record"](store, {
             "issue": args.issue, "branch": branch, "route": "autofix", "head": head, "base": base,
             "authority": VERIFICATION["digest"](json.dumps(authority, sort_keys=True)), "authority_proof": authority, "scope": scope,
@@ -187,6 +199,7 @@ def _execute(args: argparse.Namespace) -> str:
             run(["git", "merge-base", "--is-ancestor", remote.split()[0], head], tree)
         if not remote or remote.split()[0] != head:
             AUTHORITY["require_unheld"](repo, args.issue)
+            runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))["require_clear"](repo, args.issue)
             run(["git", "push", "origin", f"{head}:refs/heads/{branch}"], tree)
         labels = json.loads(run(["gh", "label", "list", "--repo", repo, "--limit", "10000", "--json", "name"], project))
         for name in ("helio-autofix", "needs-owner-review"):
@@ -221,6 +234,7 @@ def main() -> int:
         reports.add_argument("--summary-file", type=Path)
         reports.add_argument("--report-file", type=Path)
         sub.add_argument("--adopt-body")
+        sub.add_argument("--expect-scope", help="scope from the worker brief")
         sub.add_argument("--worktree", type=Path, help="the lane's task worktree; otherwise discovered by branch")
     args = parser.parse_args()
     if args.issue < 1:

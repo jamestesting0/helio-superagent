@@ -432,3 +432,37 @@ class CanaryCycleTests(unittest.TestCase):
         self.assertEqual(cycle(warning, broken), ([], warning))
         working = {"due": lambda home, project, state: ["FOLLOWUP_KIT_DEFECT_RESOLVED check=beta-launch main=e"]}
         self.assertEqual(cycle(warning, lambda: working), (["FOLLOWUP_KIT_DEFECT_RESOLVED check=beta-launch main=e"], ""))
+
+
+class RecentChecksTests(unittest.TestCase):
+    def test_only_recent_waiting_heads_are_probed_and_only_a_change_reconciles(self):
+        monitor = runpy.run_path(str(SCRIPT))["recent_checks"]
+        calls, reconciled, schedule = [], [], {}
+        status = "IN_PROGRESS"
+
+        def run(argv):
+            calls.append(argv[3])
+            return json.dumps({"state": "OPEN", "headRefOid": "abc", "mergeable": "MERGEABLE",
+                               "statusCheckRollup": [{"name": "tests", "status": status}]})
+
+        def watch(*args, only):
+            reconciled.extend(only)
+            return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            db = sqlite3.connect(state / "issue-updates.sqlite")
+            self.addCleanup(db.close)
+            db.execute("CREATE TABLE pr_waits(repo,issue,data,updated_at)")
+            for number, stage in enumerate(("waiting", "starting", "settled"), 1):
+                db.execute("INSERT INTO pr_waits VALUES ('o/r',?,?,1000)", (number, json.dumps(
+                    {"handed_at": 1000, "pr": f"pr{number}", "head": "abc", "status": stage})))
+            db.commit()
+            with patch("runpy.run_path", return_value={"watch": watch, "Issues": lambda *a, **k: None}):
+                for clock in (59, 60, 90, 120):
+                    monitor(state, "o/r", set(), schedule, 1000 + clock, clock, run)
+                self.assertEqual((calls, reconciled), (["pr1", "pr1"], []))
+                status = "COMPLETED"
+                for clock in (180, 240, 1801):
+                    monitor(state, "o/r", set(), schedule, 1000 + clock, clock, run)
+                self.assertEqual((len(calls), reconciled, schedule), (4, [1], {}))

@@ -34,7 +34,7 @@ const catalog = [
     sub("stop", "Confirm closure of the Helio workspace"),
     group("conversations", "Inspect and manage retained conversations", [
       sub("list", "Browse conversation topics", [
-        state(["active", "all", "waiting_on_helio", "waiting_on_requester", "on_hold", "resolved", "archived"]),
+        state(["active", "all", "needs_review", "waiting_on_helio", "waiting_on_requester", "on_hold", "resolved", "archived"]),
         { ...channel, required: false }, { ...user, required: false },
       ]),
       sub("show", "Inspect a conversation topic", [topic]),

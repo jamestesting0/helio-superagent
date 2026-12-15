@@ -59,7 +59,7 @@ def overlap(pulls: list[dict], issue: int) -> str | None:
 
 
 def start(args: argparse.Namespace, github, discord, now: datetime.datetime) -> str:
-    issue = json.loads(github.run(["gh", "issue", "view", str(args.issue), "--repo", REPO, "--json", "state,title,labels"]))
+    issue = json.loads(github.run(["gh", "issue", "view", str(args.issue), "--repo", REPO, "--json", "state,title,labels,body"]))
     labels = {label["name"] for label in issue.get("labels") or []}
     if issue.get("state") != "OPEN" or not {"bug", "confirmed"} <= labels:
         raise Refused(f"issue #{args.issue} must be open and labelled bug and confirmed")
@@ -118,6 +118,9 @@ def start(args: argparse.Namespace, github, discord, now: datetime.datetime) -> 
     task = LANE["Task"](REPO, args.issue, issue["title"], route, authority, source,
                         "owner" if author and author == owner else "normal", holds)
     try:
+        pending = PLAN["ARCH"]["admit"](task, issue)
+        if pending:
+            return pending
         key, launch = LANE["start"](task, Path(os.environ["HELIO_PROJECT"]).expanduser().resolve())
     except RuntimeError as error:
         raise RuntimeError(f"lane launch failed: {error}") from None

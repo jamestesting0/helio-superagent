@@ -10,8 +10,11 @@ export async function reactWhileSleeping(message: DiscordGatewayMessageCreateEve
   const { author, guild_id: guild, channel_id: channel, id } = message;
   if (author.bot || author.id === botId || "webhook_id" in message || !requestMessage({ type: message.message_type })) return;
   if (![author.id, channel, id].every(value => /^\d{1,30}$/.test(value))) return;
-  if (guild !== undefined && (!message.mentions?.some(user => user.id === botId) ||
-    !addressingFacts({ content: message.content }).text_mention_ids.includes(botId))) return;
+  const direct = message.mentions?.some(user => user.id === botId) &&
+    addressingFacts({ content: message.content }).text_mention_ids.includes(botId);
+  const reference = message.message_type === 19 ? message.message_reference : undefined;
+  if (guild !== undefined && !direct && (!reference?.message_id || !/^\d+$/.test(reference.message_id) ||
+    (reference.channel_id && reference.channel_id !== channel))) return;
 
   try {
     const { values, revision } = policy(await request({ kind: "policy" }, 1000));
@@ -42,7 +45,12 @@ export async function reactWhileSleeping(message: DiscordGatewayMessageCreateEve
         ...(values.DORI_DISCORD_SCOPE_CATEGORY ? { scopeCategory: values.DORI_DISCORD_SCOPE_CATEGORY } : {}),
       }, lookup)) return;
     }
-    if (await request({ kind: "sleep-reaction", author: author.id, revision }, 8000) !== true) return;
+    if (guild !== undefined && !direct) {
+      if (!values.HELIO_WORKSPACE_MODE || values.HELIO_WORKSPACE_MODE === "manual") return;
+      const parent = object(await call("GET", `/channels/${channel}/messages/${reference!.message_id}`));
+      if (parent.channel_id !== channel || parent.id !== reference!.message_id || object(parent.author).id !== botId) return;
+    }
+    if (await request({ kind: "sleep-reaction", author: author.id, revision, message: id, channel }, 20_000) !== true) return;
     await call("PUT", sleepingReactionRoute(channel, id));
   } catch (error) {
     if (error instanceof CallError && (error.status === 403 || error.status === 404 || error.status === 429)) return;

@@ -64,6 +64,64 @@ class CaptureTests(unittest.TestCase):
     def review(self, head: str):
         return V["review"](self.repo, self.base, head, Path(sys.executable), self.dir / "out", render=self.render)
 
+    def test_proposal_renders_only_selected_builder_without_touching_checkout(self):
+        patch_file = self.dir / "proposal.diff"
+        patch_file.write_text("--- a/bot.py\n+++ b/bot.py\n@@ -1 +1 @@\n-LABEL = 'Pick'\n+LABEL = 'Choose'\n")
+        out = self.dir / "proposal"
+        V["proposal"](self.repo, self.base, Path(sys.executable), out, ["label"], patch_file, self.render)
+        self.assertEqual(self.rendered, ["label"])
+        self.assertEqual(json.loads((out / "label.json").read_text())["message"]["content"], "Choose")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual((self.repo / "bot.py").read_text(), "LABEL = 'Pick'\n")
+        self.assertEqual(self.git("worktree", "list").count(self.base[:7]), 1)
+
+    def test_retries_reuse_only_intact_matching_captures_and_render_again(self):
+        self.write("bot.py", "LABEL = 'Choose'\n")
+        head = self.commit()
+        def render(version="1", fresh=False):
+            return V["review"](self.repo, self.base, head, Path(sys.executable), self.dir / "out",
+                               self.render, inputs={"version": version}, fresh=fresh)
+        with patch.dict(V["review"].__globals__, state_dir=lambda: self.dir), \
+                patch.dict(V["review"].__globals__, collect=unittest.mock.Mock(wraps=V["collect"])) as namespace:
+            first = render()
+            self.assertEqual(render().messages, first.messages)
+            self.assertEqual(len(self.rendered), 4)
+            self.assertEqual(namespace["collect"].call_count, 1)
+            next((self.dir / "visuals").rglob("meta.json")).write_text("{}")
+            render()
+            render("2")
+            render("2", True)
+            self.assertEqual(namespace["collect"].call_count, 4)
+
+    def test_catalog_accepts_modal_and_message_payloads_together(self):
+        self.write("tests/_visual_modal.py", """from tests._visual import screen
+def modal():
+    data = screen("Edit", "/edit", "")
+    del data["message"]
+    data["modal"] = {"title": "Edit profile"}
+    return data
+SCREENS = {"edit": modal}
+""")
+        result = self.review(self.commit())
+        self.assertEqual(result.messages["label"]["content"], "Pick")
+        V["verify_messages"](result.messages, [{"screen": "edit", "label": "title", "path": ["title"],
+                                                "equals": "Edit profile"}])
+
+    def test_selected_expectations_reject_format_drift_and_missing_or_wrong_controls(self):
+        text = "__**Statistics**__\n**Elo:** `1204`\n**Hitrate:** `2.10⭐ 84.50%`"
+        checks = [{"screen": "profile", "label": "stats", "path": ["content"], "equals": text},
+                  {"screen": "profile", "label": "sort", "path": ["controls", 0, "disabled"], "equals": False}]
+        def verify(content=text, controls=None):
+            V["verify_messages"]({"profile": {"content": content, "controls": controls}}, checks)
+        controls = [{"disabled": False}]
+        verify(controls=controls)
+        for old, new in (("1204", "1,204"), ("**Elo:**", "**Elo**"), ("__", ""), ("⭐", "`<:star:123>`")):
+            with self.assertRaisesRegex(V["Refused"], "stats"):
+                verify(text.replace(old, new), controls)
+        for bad in ([], [{"disabled": 0}], [{"disabled": True}]):
+            with self.assertRaises(V["Refused"]):
+                verify(controls=bad)
+
     def test_changed_new_and_unchanged_screens_are_told_apart(self):
         # Bot code changes the label; a new screen needs a builder main does not have, so it fails there.
         self.write("bot.py", "LABEL = 'Choose'\ndef extra(): return 'x'\n")

@@ -119,6 +119,14 @@ RULES: tuple[Rule, ...] = (
          (f"DELETE FROM reviews WHERE max(coalesce(discussed_at,0),coalesce(reviewed_at,0),coalesce(notified_at,0)) < :now_s - {DERIVED_DAYS * DAY_S}",)),
     Rule("issue-sync.sqlite", "tracked", "derived", "Issues not checked for 180 days are dropped.",
          (f"DELETE FROM tracked WHERE checked_at < :now_s - {DERIVED_DAYS * DAY_S}",)),
+    Rule("issue-updates.sqlite", "issue_screen_checks", "owned",
+         "Keep one current set of fixture expectations per issue until replaced, withdrawn or synced closed."),
+    Rule("issue-updates.sqlite", "architect_reviews", "receipt",
+         "Keep pending work and timing restrictions. Retire completed design evidence with closed jobs.",
+         (f"""DELETE FROM architect_reviews WHERE updated < :now_s - {RECEIPT_DAYS * DAY_S}
+             AND (status IN ('cancelled','ready') OR (mode='advisory' AND status!='designing'))
+             AND NOT EXISTS (SELECT 1 FROM pr_waits w WHERE w.repo=architect_reviews.repo
+                 AND w.issue=architect_reviews.issue)""",)),
     Rule("issue-updates.sqlite", "operations", "derived",
          "A finished update loses its private preimage at once, its published body and change at 30 days, and its record at 180.",
          ("UPDATE operations SET before_body='' WHERE completed IN (1,2) AND before_body != ''",

@@ -17,7 +17,9 @@ test("dori send text links the people intake knows, and is unchanged without Hel
     const text = "New bug issue <https://github.com/o/r/issues/1>: stats clutter (from Crystal Wolf)";
     process.env.DORI_STATE_DIR = directory;
     expect(await formatDiscordText(text))
-      .toBe("New bug issue <https://github.com/o/r/issues/1>: stats clutter (from **[Crystal Wolf](<https://discord.com/users/66?tab=wishlist>)**)");
+      .toBe("New bug [Issue #1](<https://github.com/o/r/issues/1>): stats clutter (from **[Crystal Wolf](<https://discord.com/users/66?tab=wishlist>)**)");
+    expect(await formatDiscordText("PR #91 is ready.\n\n<https://github.com/o/r/pull/91>"))
+      .toBe("[PR #91](<https://github.com/o/r/pull/91>) is ready.");
     delete process.env.DORI_STATE_DIR;
     expect(await formatDiscordText(text)).toBe(text);
   } finally { rmSync(directory, { recursive: true, force: true }); }

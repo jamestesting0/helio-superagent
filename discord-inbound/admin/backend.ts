@@ -36,11 +36,11 @@ export class RuntimeAdmin {
     access.authorize((request.kind === "mutate" || request.kind === "receipt") && request.action === "lanes.abandon");
     switch (request.kind) {
       case "read": {
-        let records = await this.records.read(request.section, request.target, request.suggest);
+        let records = await this.records.read(request.section, request.target, request.suggest, request.filters);
         if (request.target !== undefined) records = records.filter(record => record.id === request.target);
         for (const [name, value] of Object.entries(request.filters)) {
           if (!value || value === "all") continue;
-          if (name === "state" && value === "active") records = records.filter(row => row.state !== "resolved" && row.state !== "archived" && row.state !== "closed");
+          if (name === "state" && value === "active") records = records.filter(row => row.state !== "resolved" && row.state !== "archived" && row.state !== "closed" && (request.section !== "conversations" || (row.state !== "on_hold" && row.state !== "needs_review")));
           else if (name === "state" || name === "user" || name === "channel" || name === "source") records = records.filter(row => row[name] === value);
           else if (name === "search") records = records.filter(row => `${row.title} ${row.summary} ${row.id}`.toLowerCase().includes(value.toLowerCase()));
           else if (name === "action" && request.section === "audit") records = records.filter(row => row.title === value);

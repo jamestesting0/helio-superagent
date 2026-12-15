@@ -27,7 +27,7 @@ export interface NewerMessage {
 
 const SAID_SINCE_SHOWN = 10;
 
-type Payload = Partial<NewerMessage> & { channel_id?: string; reply_to?: string; attachments?: unknown[]; embed_text?: string; for_owner?: boolean;
+type Payload = Partial<NewerMessage> & { pinged?: boolean; channel_id?: string; reply_to?: string; attachments?: unknown[]; embed_text?: string; for_owner?: boolean;
   sleeping_reaction?: boolean; preparation_complete?: boolean };
 const clip = (text: string | undefined, max: number) => text && text.length > max ? `${text.slice(0, max)}…` : text;
 
@@ -225,7 +225,7 @@ export async function guardedReply(o: {
   const found = new Map<string, Conversation>();
   for (const id of [o.target, ...covered]) {
     const author = authorOf(id);
-    const row = topicFor(o, author, pending.get(id));
+    const row = topicFor(o, id, author, pending.get(id));
     if (row) found.set(row.anchor_message_id, row);
   }
   const topics = [...found.values()];
@@ -294,22 +294,22 @@ export async function guardedReply(o: {
 
 type GuardOptions = Parameters<typeof guardedReply>[0];
 
-/** The topic a message belongs to: the named topic (any retained state), else its reply edge or continuation. */
-function topicFor(o: Pick<GuardOptions, "store" | "channel" | "topic">, author: string | undefined, payload: Payload | undefined): Conversation | null {
+/** The topic a message belongs to: the named topic (any retained state), else an established binding. */
+function topicFor(o: Pick<GuardOptions, "store" | "channel" | "topic" | "now">, id: string, author: string | undefined, payload: Payload | undefined): Conversation | null {
   if (o.topic) return o.store.topic(o.topic);
-  return author ? o.store.forReply(o.channel, author, typeof payload?.reply_to === "string" ? payload.reply_to : undefined) : null;
+  return author ? o.store.boundTopic(o.channel, author, id, typeof payload?.reply_to === "string" ? payload.reply_to : undefined, o.now(), payload?.pinged) : null;
 }
 
 /** Messages a topic reply answers or covers, with the entry and placement each will be recorded with. */
-function answered(o: Pick<GuardOptions, "store" | "channel" | "topic" | "target" | "settlement">, pending: ReadonlyMap<string, Payload>,
+function answered(o: Pick<GuardOptions, "store" | "channel" | "topic" | "now" | "target" | "settlement">, pending: ReadonlyMap<string, Payload>,
   ids: readonly string[]) {
   if (!o.settlement) return [];
   return ids.flatMap(id => {
     const payload = pending.get(id);
     if (!payload || typeof payload.content !== "string" || typeof payload.author_id !== "string") return [];
-    const row = topicFor(o, payload.author_id, payload);
+    const row = topicFor(o, id, payload.author_id, payload);
     if (!row) return [];
-    return [{ row, entry: conversationEntry({ ...payload, message_id: id }), via: id === o.target ? "answered" as const : "covered" as const,
+    return [{ row, entry: conversationEntry({ ...payload, channel_id: o.channel, message_id: id }), via: id === o.target ? "answered" as const : "covered" as const,
       placement: { channel: o.channel, audience: audienceOf(payload as Record<string, unknown>) } }];
   });
 }

@@ -105,6 +105,7 @@ def publication(change: dict, command: Callable[..., str], repo: str, authorize:
             raise Refused("Automatic-fix cap is occupied; the bot will retry when capacity returns.")
     if change.get("plan_body") and not any(item.get("body") == change["plan_body"] for item in issue.get("comments", [])):
         raise Refused("The approved plan changed; the bot must review the current task.")
+    runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))["require_clear"](repo, change["issue"])
     require_unheld(repo, change["issue"])
     if authorize:
         authorize()

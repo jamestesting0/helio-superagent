@@ -40,9 +40,14 @@ def split(body: str) -> tuple[str, str | None]:
     return content.rstrip(), marker.group(1) if marker else None
 
 
-def render(content: str, block: StatusBlock) -> str:
+def delivery(content: str, facts: list[str], observed: str, approach: str) -> str:
+    body = POSTS["delivery"](content, facts, observed, approach)
+    return POSTS["bounded"](body + f"\n<!-- helio-body-sha256:{digest(body)} -->")
+
+
+def render(content: str, block: StatusBlock, approach: str = "") -> str:
     if content.startswith(POSTS["ISSUE_FORMAT"] + "\n"):
-        body = POSTS["delivery"](content, block.get("delivery", []), block["observed"])
+        return delivery(content, block.get("delivery", []), block["observed"], approach)
     else:
         note = " ".join(block["note"].split())
         summary = " ".join(block["summary"].split())
@@ -54,7 +59,8 @@ def without_timestamp(body: str) -> str:
     unsigned = body[:HASH.search(body).start()] if HASH.search(body) else body
     if unsigned.startswith(START):
         header, separator, content = unsigned.partition(END)
-        return re.sub(r"(?m)^\*\*(?:Updated|As of):\*\*.*$", "", header) + separator + content
+        clock = r"(?m)^(?:\*\*(?:Updated|As of):\*\*.*|\*\d{1,2} \w+ \d{4} · \d{2}:\d{2} UTC\*)$"
+        return re.sub(clock, "", header) + separator + content
     return unsigned
 
 

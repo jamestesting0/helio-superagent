@@ -6,10 +6,10 @@ import { actions } from "./render.ts";
 
 const confirmationLabels: Readonly<Record<string, string>> = {
   "conversations.close": "Close conversation", "lanes.abandon": "Stop and abandon",
-  "trusted.add": "Grant trust", "trusted.remove": "Remove trust", "channels.set": "Save policy",
+  "automation.set": "Save automation", "trusted.add": "Grant trust", "trusted.remove": "Remove trust", "channels.set": "Save policy",
 };
 const ownerAction = (action: string) => action.startsWith("trusted.") || action.startsWith("channels.") ||
-  action === "timeout.set" || action === "lanes.abandon";
+  action === "automation.set" || action === "timeout.set" || action === "lanes.abandon";
 
 export class Editor {
   constructor(private readonly event: Interaction, private readonly access: Access,
@@ -77,7 +77,7 @@ export class Editor {
     panel.screen = "pending";
     this.persist(panel);
     try {
-      if (proposed.action.startsWith("trusted.") || proposed.action === "channels.set" || proposed.action === "timeout.set") {
+      if (ownerAction(proposed.action) && proposed.action !== "lanes.abandon") {
         const receipt = object(await broker({ kind: "configure", actor: this.event.actor,
           operation: proposed.operation, expected: proposed.expected, action: proposed.action,
           target: proposed.target, value: proposed.input.value ?? "" }));
@@ -130,7 +130,7 @@ export class Editor {
   }
 
   private finished(panel: Panel, proposed: Proposal, outcome: Record<string, unknown>): void {
-    panel.notice = proposed.action.startsWith("trusted.") || proposed.action === "channels.set" || proposed.action === "timeout.set" ?
+    panel.notice = ownerAction(proposed.action) && proposed.action !== "lanes.abandon" ?
       `${proposed.action === "trusted.add" ? "Trust granted." : proposed.action === "trusted.remove" ? "Trust removed." :
         proposed.action === "channels.set" ? `Channel policy set to ${proposed.input.value}.` : "Setting saved."} ${text(outcome.application, 200)}` :
       text(outcome.notice, 1000);

@@ -1,6 +1,6 @@
 # Helio: the EloBot Dori
 
-Helio is an always-on agent (Dori mode) that you talk to on Discord. It answers questions, runs EloBot jobs in their own omo sessions (lanes), and reports back in threads. It runs while WSL and its herdr session are running.
+Helio is a Discord agent (Dori mode) that you talk to on Discord. It answers questions, runs EloBot jobs in their own omo sessions (lanes), and reports back in threads. It runs while WSL and its herdr session are running.
 
 The agent's rules live in `agent/prompts/lead.md` (lead only) and `agent/prompts/policy.md` (lead and every worker), plus a profile overlay in `agent/profiles/<profile>/`. This guide covers operation; it doesn't restate those rules.
 
@@ -151,9 +151,9 @@ helio conversation close TOPIC issue --issue https://github.com/OWNER/REPO/issue
 helio conversation reopen TOPIC
 ```
 
-`list` includes state, participants, age, idle time and summary, with at most 25 rows per page and a byte budget. `show` pages the complete transcript, participants and issue deliveries. `join --message` adds a useful message that needs no answer; `leave` stops a person's closing and issue pings. Linking an issue another active topic already tracks merges the newer topic into the older one. `note` saves at most 600 characters from the existing playback. A claim ends a hold; resume preserves the last real activity and existing nudge record.
+`list` includes state, participants, age, idle time and summary, with at most 25 rows per page and a byte budget. `show` pages the complete transcript, participants and issue deliveries. `join --message` adds a useful message that needs no answer; `leave` stops a person's closing and issue pings. Linking an issue another active topic already tracks merges the newer topic into the older one. `note` saves at most 600 characters from the existing playback. Holds survive new claims. Resume explicitly when the blocker clears.
 
-While waiting on the requester, upkeep sends one native nudge after 24 hours and a close notice after 72 hours, then resolves with `timed_out`. `INBOUND_CONVERSATION_NUDGE` and `INBOUND_CONVERSATION_TIMEOUT` report notices already sent; do not reply again. Waiting-on-Helio and held conversations never time out. `INBOUND_CONVERSATION_WAITING` lists requests waiting on Helio for at least 24 hours once per UTC day. A deleted anchor, a deleted notice target or a departed server member resolves silently with `other`.
+A delivered question with no answer closes silently after 72 hours by default. Change the timeout in `/timeouts`. After 24 hours waiting on Helio, the daily sweep raises one internal review per topic revision. At seven days the topic moves out of Active into Needs review. Review the latest relevant input, receipts and outstanding obligations before closing. A held topic stays separate and shows its review date after 14 days. Age alone never settles a promise. Open and held topics still count toward the two-topic limit.
 
 Resolution deletes full transcript text and keeps topic, summary (falling back to topic), outcome and issue. For 7 days `recently_resolved` offers context, and Helio explicitly chooses `reopen` for the same request or `open` for a new one. A claim never reopens automatically. After 7 days rows archive; they disappear 30 days after resolution. Commands default to the latest active topic; use `--topic ANCHOR` for another. Replies route to the topic they answer. Issue follow-ups keep their existing workflow.
 
@@ -201,7 +201,7 @@ Original message/channel IDs are source references only. Helio does not fetch th
 
 Small confirmed bugs, including Elo Bot reports, may get an automatic PR through `helio autofix check` then `helio autofix submit --issue N --summary-file PATH`, with assertion failure on main and passing branch tests and unit suite. Merges and restarts still require fresh approval; ineligible fixes stay issues labelled `needs-owner-review`. Configure `HELIO_AUTOFIX=on|off`, `HELIO_AUTOFIX_MAX_LINES`, `HELIO_AUTOFIX_MAX_FILES`, `HELIO_AUTOFIX_MAX_OPEN` and comma-separated `HELIO_AUTOFIX_DENY` globs in `~/.config/helio/helio.env`, then run `helio update`.
 
-Every report or request goes through Request intake (`agent/prompts/policy.md`): Helio talks with the person in place until the request is clear (`helio conversation` tracks the open conversation, up to 2 per person, nudged at 24 hours and resolved at 72 hours only while waiting on the requester), checks the running commit and existing work with `helio triage`, plays the request back, and only then creates a labelled issue (`bug`, `qol`, `feature`, plus `confirmed` or `needs-owner-review`). New issues are announced in the staff chat (`HELIO_STAFF_CHAT`). You or a trusted user can ask Helio to close an issue. Closed issues stay historical: new work gets a new issue linked to its predecessor through `helio issue followup`; related open work is reused. `helio followups watch` tells the requester when their current issue's fix is live on Oracle, or the request was declined.
+Every report or request goes through Request intake (`agent/prompts/policy.md`): Helio talks with the person in place until the request is clear (`helio conversation` tracks the open conversation, up to 2 per person, silently resolved after 72 hours only while waiting on the requester), checks the running commit and existing work with `helio triage`, plays the request back, and only then creates a labelled issue (`bug`, `qol`, `feature`, plus `confirmed` or `needs-owner-review`). New issues are announced in the staff chat (`HELIO_STAFF_CHAT`). You or a trusted user can ask Helio to close an issue. Closed issues stay historical: new work gets a new issue linked to its predecessor through `helio issue followup`; related open work is reused. `helio followups watch` tells the requester when their current issue's fix is live on Oracle, or the request was declined.
 
 The authorization rules (who may request PRs, merges and restarts), browser lifecycle, multi-account QA, test channels and evidence delivery are in `agent/prompts/policy.md`. The step-by-step QA procedure is `~/.dori/elobot/docs/discord-qa-workflow.md`. Real testing is a scoped exception to passive read-only learning; it doesn't expand the inbound/learning allowlists.
 
@@ -266,3 +266,44 @@ No Elo Beta record is protected. Helio runs live beta only when you or a current
 **Isolated (where beta tests run):** `helio beta run` starts Elo Beta with the beta-only credential. Single-record edits go through `helio beta apply FILE`, which keeps a BSON backup you can list, verify or export with `helio-backup`. Larger changes (resetting a queue, clearing old matches) use PyMongo directly with the beta credential, limited to `elo_beta`. `/etc/helio-beta-service/exclusions.json` holds the service's protected-record list; it is empty (`"records": []`), and adding an entry there would protect that record again.
 
 **Owner profile:** reads beta data only, because it runs as your account, which can also reach production credentials. Beta tests run in the isolated runtime.
+
+## Architect rollout and recovery
+
+The on-demand Architect uses the installed ChatGPT subscription with GPT-6.3 Astra High.
+Helio checks the returned model and effort. The reviewer has no tools, worker credentials or
+write operations. Its controller supplies tracked source at a pinned Git commit, bounded searches,
+recent file history and the current task. The standard Lead and four worker slots remain separate.
+
+Set `HELIO_ARCHITECT` through the usual Helio configuration and update process.
+
+| Value | Effect on new implementation work |
+| --- | --- |
+| `off` | Skip initial review. Keep existing task permissions and explicit timing restrictions. |
+| `advisory` (default) | Privately sample up to ten eligible tasks per repository. Start workers immediately. No design is published or attached to the worker. |
+| `enforced` | Save an initial decision before dispatch and include it in the brief. The ordinary submit path needs no further model call. |
+
+Keep rollout deliberate. Compare the private pilot with the worker's actual approach, avoidable
+corrections, missed consumers and elapsed time. Only promote if the pilot demonstrates useful
+improvements without weakening authorization or creating delays. Changing modes does not order
+a second review or scan old issues. Promotion is manual. To roll back, turn off initial admission.
+Already queued initial work rechecks authority before normal launch. Resolve outstanding decisions
+through the Lead. Explicit publication holds remain in force.
+
+The owner sees active reviews in the overview and private decisions in lane details.
+Inside the workspace, `helio architect show --issue N` reads the decision, revision, timestamps,
+handoff and issue synchronization status. The records live in `issue-updates.sqlite`. Treat them as
+private. Only an eligible short **Planned approach** line goes into a managed issue, alongside
+Delivery. If wording cannot safely be shared, the line is omitted. A failed issue sync retries
+independently. A user edit still requires the existing exact-body review.
+
+`ARCHITECT_PENDING` means Helio has taken responsibility for starting the worker. Followups recover
+the queue after a restart. After correcting an unavailable provider or failed launch,
+`helio architect resume --issue N` retries the unfinished step. For a missing fact or changed contract,
+the Lead verifies the source and passes `--resolution` with the answer. A later review requires a
+fresh, explicit human request. See the [request and cancellation commands](../agent/runbooks/issue-plan-workflow.md#architectural-review).
+
+If a managed submit lost its response, use `helio issue sync --issue N` to reconcile the journal,
+then `helio pr wait --issue N --generation G --verification recover` for the same phase.
+This only recovers a completed publication. An unsettled visual post, changed report, new base,
+changed environment or uncertain proof requires fresh verification. The controller checks recent
+waiting PRs more frequently, backs off after ten minutes, and leaves older work to the regular sweep.

@@ -25,3 +25,48 @@ export async function probeGithub(home: string): Promise<RuntimeResult> {
   return { records: [{ id: "github", title: "GitHub", summary: "Read-only isolated-runtime observation",
     revision: String(Date.now()), fields }] };
 }
+
+interface Review {
+  issue: number;
+  mode: string;
+  status: string;
+  updated: number;
+  revision: string;
+  detail: string;
+  result: string;
+  summary: string;
+  synced: number;
+}
+
+const reviewNames: Record<string, string> = {
+  designing: "Designing", queued: "Queued", needs_evidence: "Needs evidence", needs_decision: "Needs decision",
+  unavailable: "Unavailable", handoff: "Starting worker", dispatch_failed: "Launch failed", ready: "Ready",
+  waiting: "Waiting for patch", superseded: "Superseded", cancelled: "Cancelled",
+};
+
+// Private design evidence is available only in the owner's panel, never in the lane action list.
+export function architectStatus(state: string, repo: string, issue?: string) {
+  const path = join(state, "issue-updates.sqlite");
+  if (!existsSync(path)) return [];
+  using db = new Database(path, { readonly: true });
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='architect_reviews'").get()) return [];
+  const query = issue ? "issue=? ORDER BY updated DESC LIMIT 2" :
+    "((status NOT IN ('ready','cancelled','superseded') AND mode!='advisory') OR status IN ('queued','designing')) ORDER BY updated DESC LIMIT 3";
+  const reviews = db.query<Review, [string] | [string, string]>(
+    "SELECT issue,mode,status,updated,revision,detail,result,summary,synced FROM architect_reviews WHERE repo=? AND " + query
+  ).all(...(issue ? [repo, issue] as const : [repo] as const));
+  return reviews.flatMap(row => {
+    const title = row.mode === "requested" ? "Requested review" : row.mode === "advisory" ? "Architect · Pilot" : "Architect";
+    const status = reviewNames[row.status] ?? "Unknown";
+    const info = [status, row.revision.slice(0, 8), `<t:${Math.floor(row.updated)}:R>`].filter(Boolean).join(" · ");
+    if (!issue) return [{ name: `${title} · #${row.issue}`, value: info }];
+    const result = object(JSON.parse(row.result));
+    const sync = row.summary ? row.synced ? "Issue updated" : "Issue update pending" : "";
+    const fields = [{ name: title, value: [info, [row.detail, sync].filter(Boolean).join(" · ")].filter(Boolean).join("\n") }];
+    for (const [label, key] of [["Decision", "decision"], ["Impact", "impact"], ["Verification", "verification"]] as const) {
+      const value = result[key];
+      if (typeof value === "string" && value) fields.push({ name: label, value });
+    }
+    return fields;
+  });
+}

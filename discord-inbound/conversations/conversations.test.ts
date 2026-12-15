@@ -5,20 +5,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Conversations, DAY_MS } from "./conversations.ts";
 import { describeMessage } from "../messages/reply-context.ts";
+import { reactOnArrival } from "./working.ts";
 
 const NOW = Date.parse("2026-11-04T12:00:00Z");
-const entry = (id: string, author = "99") => describeMessage({
+const entry = (id: string, author = "99", sent = NOW) => describeMessage({
   id, channel_id: "100", author: { id: author, username: author, bot: author === "88" },
-  content: "private request", timestamp: new Date(NOW).toISOString(),
+  content: "private request", timestamp: new Date(sent).toISOString(),
 }, 12_000).entry;
 
-async function withStore(run: (store: Conversations, db: Database) => void) {
+async function withStore(run: (store: Conversations, db: Database) => void | Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "conversations-"));
   const path = join(dir, "discord-conversations.sqlite");
   const store = new Conversations(path, NOW);
   const db = new Database(path);
   try {
-    run(store, db);
+    await run(store, db);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
   } finally { store.dispose(); db.close(); await rm(dir, { recursive: true, force: true }); }
 }
@@ -42,13 +43,13 @@ test("only claims and Helio replies join the transcript and reset activity and d
     expect(store.transcript("100", "99")).toEqual([]);
     expect(store.get("100", "99")?.last_activity).toBe(NOW);
     expect(store.state(opened)).toBe("waiting_on_helio");
-    store.claim("100", "99", entry("11"), NOW + 2);
+    store.claim("100", "99", { ...entry("11", "99", NOW + 2), reply_to: "9" }, NOW + 2);
     const claimed = store.get("100", "99");
     if (!claimed) throw new Error("Conversation disappeared");
     expect([store.state(claimed), claimed.last_activity]).toEqual(["waiting_on_helio", NOW + 2]);
     store.claim("100", "99", entry("11"), NOW + 3);
     expect(store.get("100", "99")?.last_activity).toBe(NOW + 2);
-    store.append("100", "99", entry("12", "88"), NOW + 4);
+    store.append("100", "99", entry("12", "88", NOW + 4), NOW + 4);
     const answered = store.get("100", "99");
     if (!answered) throw new Error("Conversation disappeared");
     expect([store.state(answered), answered.last_activity]).toEqual(["waiting_on_helio", NOW + 4]);
@@ -148,12 +149,77 @@ test("holds have a reason and resume preserves the time of the last real activit
     const held = store.get("100", "99");
     if (!held) throw new Error("Missing hold");
     expect([store.state(held), held.hold_reason]).toEqual(["on_hold", "beta test"]);
-    store.claim("100", "99", entry("10"), NOW + 5 * DAY_MS);
+    store.claim("100", "99", { ...entry("10", "99", NOW + 5 * DAY_MS), reply_to: "9" }, NOW + 5 * DAY_MS);
     expect([store.get("100", "99")?.status, store.get("100", "99")?.hold_reason]).toEqual(["on_hold", "beta test"]);
     store.resume("100", "99");
     expect([store.get("100", "99")?.status, store.get("100", "99")?.hold_reason]).toEqual(["open", null]);
     store.hold("100", "99", "owner decision");
     store.resume("100", "99");
     expect(store.get("100", "99")?.last_activity).toBe(NOW + 5 * DAY_MS);
+  });
+});
+
+test.each(["open", "held"])("unthreaded claims cannot refresh an old %s topic", async status => {
+  await withStore(store => {
+    store.open("100", "99", "9", "old", NOW);
+    if (status === "held") store.hold("100", "99", "later");
+    const before = store.topic("9");
+    store.claim("100", "99", entry("11"), NOW + 10 * DAY_MS);
+    expect(store.topic("9")).toEqual(before);
+    expect(store.transcript("100", "99")).toEqual([]);
+  });
+});
+
+test("late settlement cannot put text back into archived history", async () => {
+  await withStore(store => {
+    const row = store.open("100", "99", "9", "old", NOW);
+    store.close("100", "99", "answered", NOW + 1);
+    store.recordAnswered(row, entry("11"), { channel: "100", audience: "public" }, "answered", NOW + 2);
+    store.retain(NOW + 8 * DAY_MS);
+    expect(store.transcriptOf(row)).toEqual([]);
+  });
+});
+
+test("a fresh ping in the working window is not a continuation and review starts at seven days", async () => {
+  await withStore(store => {
+    const row = store.open("100", "99", "9", "other subject", NOW);
+    const ping = { ...entry("11"), pinged: true };
+    store.claim("100", "99", ping, NOW + 100);
+    expect(store.transcriptOf(row)).toEqual([]);
+    expect(store.displayState(row, NOW + 7 * DAY_MS - 1)).toBe("waiting_on_helio");
+    expect(store.displayState(row, NOW + 7 * DAY_MS)).toBe("needs_review");
+  });
+});
+
+test("trusted live mention gets its receipt without joining a different recent request", async () => {
+  await withStore(async store => {
+    const row = store.open("100", "99", "9", "other subject", NOW);
+    await reactOnArrival({ store, rest: undefined, now: NOW + 100, warn: () => {} }, {
+      channel_id: "100", author_id: "99", message_id: "11", role: "OWNER_REQUEST",
+      pinged: true, channel_policy: "trusted", entry: entry("11"),
+    });
+    expect(store.working("11")?.claimed_at).toBe(NOW + 100);
+    expect(store.transcriptOf(row)).toEqual([]);
+  });
+});
+
+test("replaying an answered message cannot extend the review deadline", async () => {
+  await withStore(store => {
+    const row = store.open("100", "99", "9", "old", NOW);
+    for (const now of [NOW + 1, NOW + 8 * DAY_MS]) {
+      store.recordAnswered(row, entry("11", "99", NOW + 1), { channel: "100", audience: "public" }, "answered", now);
+    }
+    expect(store.topic("9")?.last_activity).toBe(NOW + 1);
+  });
+});
+
+test("late first delivery dates the topic by the original Discord message", async () => {
+  await withStore(store => {
+    const row = store.open("100", "99", "9", "old", NOW);
+    const sent = NOW + 60_000;
+    const message_id = String(BigInt(sent - 1420070400000) << 22n);
+    store.claim("100", "99", { ...entry(message_id, "99", sent), reply_to: "9" }, NOW + 8 * DAY_MS);
+    expect(store.topic("9")?.last_activity).toBe(sent);
+    expect(store.displayState(store.topic(row.anchor_message_id)!, NOW + 8 * DAY_MS)).toBe("needs_review");
   });
 });

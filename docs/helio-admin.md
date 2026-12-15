@@ -102,7 +102,7 @@ Persistence can succeed while application is pending; Settings shows which
 consumers have applied the revision. Manual owner CLI renders notify the same
 publisher when the administration broker is installed.
 
-Conversation reminders must precede timeout. The automatic-block window is
+The automatic-block window is
 bounded to the existing 24-hour strike retention. Hibernation accepts zero to
 disable it. Other supported units and bounds appear in timing details and
 autocomplete.
@@ -183,7 +183,7 @@ application. Do not substitute Elo Beta command checks for this feature.
 results with observation times. Registration and runtime readiness are distinct;
 an unavailable runtime is not reported as ready merely because commands exist.
 
-While the admin controller is online and the lead is stopped, Helio adds 😴 to
+When automatic wake is off and the lead is stopped, the online admin controller adds 😴 to
 direct mentions in eligible channels and threads and to DMs from the owner or
 trusted users. Startup and shutdown transitions suppress the reaction. Normal
 intake can pick up these messages when the lead returns. A claim or reply clears
@@ -273,6 +273,18 @@ approved host installation when live testing resumes. The owner deferred live
 testing on 2026-11-06 and confirmed that none of the supplied QA accounts is the
 Helio owner. The current gate reviews implementation and offline evidence;
 native-client behavior remains unverified.
+
+## Automatic operation
+
+Existing installations start in **Manual** mode. In a running workspace the owner can select **Workspace mode** in `/settings` and confirm Manual, Automatic or Always on. The owner can also set `HELIO_WORKSPACE_MODE` to `manual`, `automatic` or `always` in the canonical configuration. A confirmed Discord stop overrides automation until another authorized start. Closing the terminal directly does not set this override.
+
+Automatic listens for eligible mentions, owner and trusted DMs, and verified same-channel replies to Helio. The controller checks channel rules and moderation, then asks the existing broker to start the workspace. It keeps a wake request for up to 15 minutes across transitions. Startup uses normal authorized backlog delivery. Always on also requests startup when no lead is running. Automatic launches are limited to three per hour. Windows must be signed in, the desktop task installed and the controller online. A sleeping laptop cannot receive events.
+
+In Automatic mode, **Idle shutdown** defaults to **Observe only**. Check `/status` for the reason Helio is awake and the estimated sleep time. Set the workspace idle timeout through `/timeouts` or `HELIO_IDLE_HOURS` (8 by default, 0 disables). After checking a full idle window, the owner can confirm **Enable idle shutdown** or set `HELIO_AUTO_STOP=enabled`. Select `observe` to return to observation only.
+
+Every minute the host verifies the running workspace and asks an isolated probe about the lead, workers, queue and obligations. A changed execution version, long sampling gap or broker restart resets the clock. Extra panes (except the verified, unfocused default home shell with no child jobs), unverified state, unanswered interactive prompts, unsent replies, active jobs and outstanding monitoring prevent automatic shutdown. Follow-ups, unfinished merge trains and PR watches stay awake because their monitors run inside the workspace. Hibernated lanes alone do not block shutdown. The host checks again before using its existing revision-checked stop operation. Use Manual to disable both automatic behaviors.
+
+Deploy the matching controller, protected administration bundle, policy and isolated payload together using the installation steps below. Review observations before enabling shutdown. Inspect the admin journal for the operation phase and error class if an automation check fails. Verify intake readiness separately from the lead process.
 
 ## Start and stop from Discord
 

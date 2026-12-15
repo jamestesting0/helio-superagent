@@ -158,6 +158,11 @@ export function conversationDatabase(path: string, now: number, busyMs = 5000): 
     if (version && version.user_version >= 9) return;
     db.exec("ALTER TABLE working ADD COLUMN reviewed_through TEXT; PRAGMA user_version=9");
   }).immediate();
+  db.transaction(() => {
+    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
+    if (version && version.user_version >= 10) return;
+    db.exec("ALTER TABLE conversations ADD COLUMN held_at INTEGER; ALTER TABLE conversations ADD COLUMN review_revision INTEGER; PRAGMA user_version=10");
+  }).immediate();
   // Closing notes are recorded per topic and channel before sending, so a retry reuses its target and recipients.
   db.exec(`CREATE TABLE IF NOT EXISTS closure_notes (anchor_message_id TEXT NOT NULL, channel_id TEXT NOT NULL,
     target TEXT NOT NULL, users TEXT NOT NULL, PRIMARY KEY(anchor_message_id,channel_id))`);

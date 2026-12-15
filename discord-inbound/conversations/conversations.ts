@@ -6,7 +6,12 @@ import { NoticeStore, type NoticeIntent } from "./notice-store.ts";
 import { TopicReconciliation } from "./reconcile-topic.ts";
 export { WORKING_WINDOW_MS, snowflakeTime, type Working } from "./working-store.ts";
 
-export type ConversationEntry = ReturnType<typeof describeMessage>["entry"];
+function activityTime(entry: ConversationEntry, now: number): number {
+  const sent = entry.sent_at ? Date.parse(entry.sent_at) : NaN;
+  return Number.isFinite(sent) ? Math.min(sent, now) : now;
+}
+
+export type ConversationEntry = ReturnType<typeof describeMessage>["entry"] & { readonly pinged?: boolean };
 export const CONVERSATION_OUTCOMES = ["issue", "duplicate", "not-a-bug", "answered", "declined", "irrelevant", "other", "timed_out"] as const;
 export type ConversationOutcome = typeof CONVERSATION_OUTCOMES[number];
 export const CONVERSATION_MAX_IDLE_MS = 72 * 60 * 60 * 1000;
@@ -29,6 +34,8 @@ export interface Conversation {
   readonly outcome: ConversationOutcome | null;
   readonly closed_at: number | null;
   readonly summary: string;
+  readonly held_at?: number | null;
+  readonly review_revision?: number | null;
   readonly hold_reason: string | null;
   readonly nudged_at: number | null;
   readonly resolved_at: number | null;
@@ -180,6 +187,20 @@ export class Conversations extends WorkingStore {
     if (awaited.length === 1) return awaited[0]!;
     const rows = this.presentIn(channel, user);
     return rows.length === 1 ? rows[0]! : null;
+  }
+
+  /** Outside the short continuation window only an established message or reply binds. */
+  boundTopic(channel: string, user: string, id: string, replyTo: string | undefined, now: number, pinged = false): Conversation | null {
+    const known = this.topicOfMessage(id);
+    if (known) return known;
+    const row = this.forReply(channel, user, replyTo);
+    if (!row || replyTo) return row;
+    if (row.status !== "open") return null;
+    if (this.state(row) === "waiting_on_requester") {
+      return (row.waiting_on_user ?? row.user_id) === user && (row.question_channel_id ?? row.channel_id) === channel &&
+        this.awaitingAnswer(channel, user, now) ? row : null;
+    }
+    return !pinged && now >= row.last_activity && now - row.last_activity <= WORKING_WINDOW_MS ? row : null;
   }
 
   /** The topic holding this message (anchor or recorded entry), following merges; resolved topics only on request. */
@@ -413,13 +434,13 @@ export class Conversations extends WorkingStore {
   append(channel: string, user: string, entry: ConversationEntry, now = Date.now(), placement?: Placement): void {
     if (this.isNotice(entry.message_id)) return;
     this.db.transaction(() => {
-      const row = this.get(channel, user, entry.message_id) ?? this.forReply(channel, user, entry.reply_to);
+      const row = entry.bot ? this.forReply(channel, user, entry.reply_to) : this.boundTopic(channel, user, entry.message_id, entry.reply_to, now, entry.pinged);
       if (!row) return;
       if (!entry.bot) {
         const claim = this.working(entry.message_id);
         if (!this.isParticipant(row.anchor_message_id, entry.author_id) || claim?.claimed_at == null || claim.closed_at !== null) return;
       }
-      this.record(row, entry, placement ?? { channel, audience: this.audienceIn(channel) }, now);
+      this.record(row, entry, placement ?? { channel, audience: this.audienceIn(channel) }, activityTime(entry, now));
     }).immediate();
   }
 
@@ -429,15 +450,19 @@ export class Conversations extends WorkingStore {
    */
   recordAnswered(row: Conversation, entry: ConversationEntry, placement: Placement, via: "answered" | "covered" | "lead", now: number): void {
     this.db.transaction(() => {
-      this.join(row.anchor_message_id, entry.author_id, via, placement.channel, entry.message_id, now);
-      this.db.run(`INSERT OR IGNORE INTO transcript
-        (message_id,channel_id,user_id,opened_at,author_id,sent_at,entry,message_channel_id,audience,is_helio) VALUES (?,?,?,?,?,?,?,?,?,0)`,
-      [entry.message_id, row.channel_id, row.user_id, row.opened_at, entry.author_id, entry.sent_at ?? null, JSON.stringify(entry),
-        placement.channel, placement.audience]);
+      const current = this.get(row.channel_id, row.user_id, row.anchor_message_id);
+      if (!current || current.opened_at !== row.opened_at || current.revision !== row.revision) return;
+      const inserted = this.db.query(`INSERT OR IGNORE INTO transcript
+        (message_id,channel_id,user_id,opened_at,author_id,sent_at,entry,message_channel_id,audience,is_helio) VALUES (?,?,?,?,?,?,?,?,?,0)`)
+        .run(entry.message_id, row.channel_id, row.user_id, row.opened_at, entry.author_id, entry.sent_at ?? null,
+          JSON.stringify(entry), placement.channel, placement.audience);
+      if (!inserted.changes) return;
+      const sent = activityTime(entry, now);
+      this.join(row.anchor_message_id, entry.author_id, via, placement.channel, entry.message_id, sent);
       this.db.run(`UPDATE conversations SET last_activity=max(last_activity,?),
         latest_input_id=CASE WHEN latest_input_id IS NULL OR length(?)>length(latest_input_id) OR (length(?)=length(latest_input_id) AND ?>latest_input_id)
           THEN ? ELSE latest_input_id END WHERE channel_id=? AND user_id=? AND opened_at=?`,
-      [now, entry.message_id, entry.message_id, entry.message_id, entry.message_id, row.channel_id, row.user_id, row.opened_at]);
+      [sent, entry.message_id, entry.message_id, entry.message_id, entry.message_id, row.channel_id, row.user_id, row.opened_at]);
     }).immediate();
   }
 
@@ -465,7 +490,7 @@ export class Conversations extends WorkingStore {
   /** Authorized, prepared input invalidates a covered revision before the lead claims its turn. */
   observeInput(channel: string, user: string, messageId: string, now: number, replyTo?: string): void {
     this.db.transaction(() => {
-      const row = this.get(channel, user, messageId) ?? this.forReply(channel, user, replyTo);
+      const row = this.boundTopic(channel, user, messageId, replyTo, now);
       if (row) this.inputFor(row, messageId, now);
     }).immediate();
   }
@@ -547,8 +572,8 @@ export class Conversations extends WorkingStore {
   hold(channel: string, user: string, reason: string, topic?: string): void {
     if (!reason.trim() || reason.length > 600) throw new TypeError("Hold reason must be 1-600 characters");
     const row = this.requireOpen(channel, user, topic);
-    this.db.query("UPDATE conversations SET revision=revision+1,status='on_hold',hold_reason=? WHERE channel_id=? AND user_id=? AND opened_at=?")
-      .run(reason, row.channel_id, row.user_id, row.opened_at);
+    this.db.query("UPDATE conversations SET revision=revision+1,status='on_hold',held_at=?,hold_reason=? WHERE channel_id=? AND user_id=? AND opened_at=?")
+      .run(Date.now(), reason, row.channel_id, row.user_id, row.opened_at);
     this.endWindows(row.anchor_message_id, Date.now());
   }
 
@@ -693,6 +718,11 @@ export class Conversations extends WorkingStore {
     }).immediate();
   }
 
+  displayState(row: Conversation, now: number): ConversationState | "needs_review" {
+    const state = this.state(row);
+    return state === "waiting_on_helio" && now - row.last_activity >= 7 * DAY_MS ? "needs_review" : state;
+  }
+
   dailyWaiting(now: number): Conversation[] {
     return this.db.transaction(() => {
       const day = Math.floor(now / DAY_MS);
@@ -701,7 +731,12 @@ export class Conversations extends WorkingStore {
       ).get();
       if (previous?.value === day) return [];
       this.db.query("INSERT OR REPLACE INTO conversation_upkeep VALUES ('waiting_day',?)").run(day);
-      return this.list().filter((row) => now - row.last_activity >= DAY_MS && this.state(row) === "waiting_on_helio");
+      const due = this.list().filter(row => now - row.last_activity >= DAY_MS &&
+        this.state(row) === "waiting_on_helio" && row.review_revision !== row.revision);
+      for (const row of due) {
+        this.db.query("UPDATE conversations SET review_revision=revision WHERE anchor_message_id=?").run(row.anchor_message_id);
+      }
+      return due;
     }).immediate();
   }
 
@@ -709,6 +744,9 @@ export class Conversations extends WorkingStore {
     this.db.transaction(() => {
       this.db.query(`UPDATE conversations SET status='archived',archived_at=resolved_at+?
         WHERE status='resolved' AND resolved_at<=?`).run(7 * DAY_MS, now - 7 * DAY_MS);
+      this.db.exec(`UPDATE transcript SET entry=NULL WHERE entry IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM conversations c WHERE c.channel_id=transcript.channel_id AND c.user_id=transcript.user_id
+        AND c.opened_at=transcript.opened_at AND c.status IN ('open','on_hold'))`);
       // Raw conversation text has a 30-day ceiling counted from resolution, archived or not.
       this.db.query("DELETE FROM transcript WHERE entry IS NULL AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.channel_id=transcript.channel_id AND c.user_id=transcript.user_id AND c.opened_at=transcript.opened_at AND c.status IN ('open','on_hold','resolved'))").run();
       // A topic whose issue subscription is still undelivered keeps its participants and summary until delivery.

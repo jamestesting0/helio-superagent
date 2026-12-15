@@ -31,7 +31,7 @@ OPERATION = re.compile(r"[A-Za-z0-9_-]{1,100}")
 MUTATIONS = frozenset(("conversations.hold", "conversations.resume", "conversations.close",
                       "conversations.reopen", "lanes.pause", "lanes.resume", "lanes.close",
                       "lanes.abandon", "blocks.add", "blocks.remove"))
-CONFIG_ACTIONS = frozenset(("trusted.add", "trusted.remove", "channels.set", "timeout.set"))
+CONFIG_ACTIONS = frozenset(("trusted.add", "trusted.remove", "channels.set", "timeout.set", "automation.set"))
 CHECK_BLOCKED = """
 from contextlib import closing
 from pathlib import Path
@@ -48,6 +48,11 @@ else:
         db.execute('PRAGMA trusted_schema=OFF')
         table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='blocked_users'").fetchone()
         blocked = table and db.execute('SELECT 1 FROM blocked_users WHERE user_id=?', (sys.argv[2],)).fetchone()
+        if not blocked and len(sys.argv) > 3 and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ping_log'").fetchone():
+            at = (int(sys.argv[3]) >> 22) + 1420070400000
+            recent = db.execute("SELECT count(*) FROM ping_log WHERE user_id=? AND at>? AND at<=? AND message_id!=?",
+                                (sys.argv[2], at - 3600000, at, sys.argv[3])).fetchone()[0]
+            blocked = recent >= int(sys.argv[4])
         print('blocked' if blocked else 'clear')
 """
 
@@ -89,6 +94,7 @@ class AdminService:
         self.settings = settings
         self.operations = JOURNAL["Operations"](settings.state)
         self.workspace = WORKSPACE["Workspace"](settings.state)
+        self.automation = WORKSPACE["Automation"](self.workspace)
 
     def canonical_policy(self) -> PublicPolicy:
         config = runpy.run_path(str(HERE / "helio_config.py"))
@@ -128,12 +134,27 @@ class AdminService:
         if author != values["DORI_DISCORD_OWNER_ID"] and author not in values["HELIO_TRUSTED_USERS"].split(","):
             # The isolated account owns this database even when its workspace is stopped.
             path = self.settings.isolated_home / ".dori/elobot/state/discord-delivery.sqlite"
-            result = subprocess.run(["/usr/bin/python3", "-I", "-c", CHECK_BLOCKED, str(path), author],
+            budget = []
+            if request.get("message"):
+                message = string(request, "message", 30)
+                if not re.fullmatch("[0-9]{1,20}", message):
+                    raise Refused("invalid", "Invalid wake message")
+                budget = [message, values["HELIO_PING_LIMIT_PER_HOUR"]]
+            result = subprocess.run(["/usr/bin/python3", "-I", "-c", CHECK_BLOCKED, str(path), author, *budget],
                                     user=self.settings.agent_uid, group=self.settings.agent_gid, extra_groups=[],
                                     cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1, check=True)
             if result.stdout.strip() != "clear":
                 return False
-        return self.workspace.status()["state"] in ("stopped", "idle")
+        state = self.workspace.status()["state"]
+        if values.get("HELIO_WORKSPACE_MODE") in ("automatic", "always") and request.get("message"):
+            message = string(request, "message", 30)
+            if not re.fullmatch("[0-9]+", message):
+                raise Refused("invalid", "Invalid wake message")
+            if self.canonical_policy()["revision"] != policy["revision"]:
+                return False
+            if self.automation.wake(message, policy["revision"]):
+                return False
+        return state in ("stopped", "idle")
 
     def runtime(self, request: Mapping[str, Json], policy: PublicPolicy) -> Json:
         actor = string(request, "actor", 30)
@@ -297,6 +318,10 @@ class AdminService:
         match request.get("kind"):
             case "policy":
                 return dict(policy)
+            case "automation":
+                if policy["values"].get("HELIO_WORKSPACE_MODE", "manual") == "manual" or self.canonical_policy()["revision"] == policy["revision"]:
+                    self.automation.tick(policy["values"], policy["revision"])
+                return True
             case "sleep-reaction":
                 return self.sleeping(policy, request)
             case "publish":
@@ -314,14 +339,15 @@ class AdminService:
                     raise Refused("denied", "This administration request belongs to a different server")
                 match action:
                     case "status":
-                        return self.workspace.status(actor)
+                        return {**self.workspace.status(actor), "automation": self.automation.describe(policy["values"])}
                     case "start" | "stop":
                         operation = string(request, "operation", 100)
                         if not OPERATION.fullmatch(operation):
                             raise Refused("invalid", "Invalid lifecycle operation ID")
                         expected = string(request, "expected", 64) if action == "stop" else ""
                         try:
-                            return self.workspace.action(action, actor, operation, expected)
+                            with self.automation.lock:
+                                return self.workspace.action(action, actor, operation, expected)
                         except WORKSPACE["WorkspaceError"] as error:
                             raise Refused("changed", str(error)) from error
                     case _:
@@ -351,8 +377,10 @@ class AdminService:
             return {"ok": True, "result": self.perform(request)}
         except Refused as error:
             return {"ok": False, "code": error.code, "error": str(error)}
-        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
-            print(f"ADMIN_ERROR {type(error).__name__}", flush=True)
+        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, WORKSPACE["WorkspaceError"]) as error:
+            kind = request.get("kind")
+            phase = kind if kind in ("runtime", "workspace", "configure", "automation", "sleep-reaction", "policy") else "other"
+            print(f"ADMIN_ERROR phase={phase} error={type(error).__name__} errno={getattr(error, 'errno', None)}", flush=True)
             return {"ok": False, "code": "uncertain", "error": "Administration failed; check the operation before repeating it"}
 
 

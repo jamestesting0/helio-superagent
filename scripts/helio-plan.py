@@ -50,6 +50,7 @@ PLAN_PUBLICATION = runpy.run_path(str(HERE / "helio_plan_publication.py"))
 FOLLOWUP = runpy.run_path(str(HERE / "helio_issue_followup.py"))
 DISCORD_TEXT = runpy.run_path(str(HERE / "helio_discord_text.py"))
 LANE = runpy.run_path(str(HERE / "helio_task_lane.py"))
+ARCH = runpy.run_path(str(HERE / "helio_architect.py"))
 PROOF = runpy.run_path(str(HERE / "helio_regression_proof.py"))
 VERIFICATION = runpy.run_path(str(HERE / "helio_pr_verification.py"))
 VISUALS = runpy.run_path(str(HERE / "helio_visual_review.py"))
@@ -714,6 +715,25 @@ def authorize_work(args: argparse.Namespace, gh: GitHub, source: dict, kind: str
             f"creation=available update=authorized-task mechanics=commit,normal-push,PR{held}; no separate approval for those steps"]
 
 
+def start_plan(gh: GitHub, number: int) -> str:
+    issue, _, _, body = gh.plan_comment(number)
+    kind, plan = state(number, body)
+    if kind != "PLAN_APPROVED" or issue["state"] != "OPEN":
+        raise Refused("The open issue needs a current approved plan")
+    proof = {**plan["approval"], "target": f"{REPO}#{number}", "revision": str(plan["revision"]),
+             "posted_at": plan["posted_at"], "state": str(ARCH["state_dir"]())}
+    AUTHORITY["verify"](proof, discord_message)
+    AUTHORITY["require_unheld"](REPO, number)
+    source = f"discord:{proof['channel']}:{proof['message']}" if proof.get("channel") else f"github:{REPO}#{number}"
+    task = LANE["Task"](REPO, number, issue["title"], "work", f"Approved implementation plan r{plan['revision']}.",
+                        source, notes=visible(number, plan), plan_proof=proof, plan_hash=content_hash(plan))
+    pending = ARCH["admit"](task, issue)
+    if pending:
+        return pending
+    key, launch = LANE["start"](task, Path(os.environ["HELIO_PROJECT"]).expanduser().resolve())
+    return f"WORK_STARTED issue={number} key={key} launch={launch}"
+
+
 def work_authority(grant) -> str:
     who = f"<@{grant.author}> in Discord message {grant.message} (channel {grant.channel})"
     if grant.kind == "bug-report":
@@ -752,6 +772,9 @@ def start_work(args: argparse.Namespace, gh: GitHub, discord: DiscordReader) -> 
                         grant.holds, args.note_file.read_text() if args.note_file else "",
                         "thorough" if getattr(args, "thorough", False) else "")
     try:
+        pending = ARCH["admit"](task, issue)
+        if pending:
+            return lines + [pending]
         key, launch = LANE["start"](task, Path(os.environ["HELIO_PROJECT"]).expanduser().resolve())
     except RuntimeError as error:
         # Retrying helps only a failed launch; a task managed under another source would fail the same way again.
@@ -1327,8 +1350,23 @@ def unblock_work(args: argparse.Namespace, discord: DiscordReader) -> list[str]:
             + (f" generation={wait.generation}" if wait is not None else "")] + notes
 
 
-def visual_review(project: Path, base: str, head: str, out: Path):
-    return VISUALS["review"](project, base, head, VERIFICATION["interpreter"](project), out)
+def visual_review(project: Path, base: str, head: str, out: Path, *, fresh: bool = False):
+    python = VERIFICATION["interpreter"](project)
+    inputs = VERIFICATION["snapshot"](project, head, VISUALS["RUNNER"], python)
+    return VISUALS["review"](project, base, head, python, out, inputs=inputs, fresh=fresh)
+
+
+def proposal(args: argparse.Namespace) -> list[str]:
+    project = Path(os.environ["HELIO_PROJECT"]).expanduser().resolve()
+    revision = command(["git", "rev-parse", "--verify", "--end-of-options", args.revision + "^{commit}"], cwd=project).strip()
+    out = VISUALS["workspace"](args.issue or 0)
+    VISUALS["proposal"](project, revision, VERIFICATION["interpreter"](project), out, args.screen, args.patch)
+    if args.checks_file:
+        checks = ISSUES["screen_checks"](args.checks_file.read_text())
+        VISUALS["verify_messages"]({key: VISUALS["screen_payload"](out / f"{key}.json")
+                                    for key in args.screen}, checks)
+    return [f"VISUALS_RENDERED issue={args.issue} revision={revision} offline=true proposal={bool(args.patch)}",
+            *(f"{key}: {out / (key + '.png')} payload={out / (key + '.json')}" for key in args.screen)]
 
 
 def preview_visuals(args: argparse.Namespace, review: Callable) -> list[str]:
@@ -1342,7 +1380,7 @@ def preview_visuals(args: argparse.Namespace, review: Callable) -> list[str]:
     if not VISUALS["touched"](project, base, head):
         return [f"VISUALS_UNTOUCHED issue={args.issue}: no bot code, asset or screen fixture changed; submit adds no row"]
     out = tree / ".omo/evidence/visuals"
-    result = review(project, base, head, out)
+    result = review(project, base, head, out, **({"fresh": True} if args.fresh else {}))
     if not result.screens:
         return [f"VISUALS_NONE issue={args.issue}: bot code changed but no screen changed. If Discord users see the change, "
                 'cover it in tests/_visual_*.py; otherwise give "visuals": {"none": "<why>"} in the result file']
@@ -1354,6 +1392,7 @@ def preview_visuals(args: argparse.Namespace, review: Callable) -> list[str]:
 def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Suite], discord: DiscordReader,
            review: Callable = visual_review, post_visuals: Callable = VISUALS["post"]) -> list[str]:
     with ExitStack() as held:
+        held.enter_context(ARCH["publication_window"](ARCH["state_dir"](), args.issue))
         return _submit(args, gh, suite, discord, review, post_visuals, held)
 
 
@@ -1438,10 +1477,27 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
     if git("merge-base", base, head) != base:
         git("merge", "--no-edit", "origin/main")
         head = git("rev-parse", "HEAD")
-    # Before the suite: it has no cache, so a missing screen or reason found after it would cost a full rerun.
-    visuals = review(project, base, head, VISUALS["workspace"](args.issue)) if VISUALS["touched"](project, base, head) else None
+    store = ISSUES["Issues"](gh.repo, state_dir, command=gh.run)
+    scope = ISSUES["digest"](ISSUES["split"](issue.get("body") or "")[0])
+    if args.expect_scope and args.expect_scope != scope:
+        raise Refused("Requirements changed since the brief. Reconcile current scope before verification.")
+    wait = PR_RECOVERY_CLI["S"]["load"](store, args.issue)
+    if wait and not wait.data["terminal"]:
+        bound = PR_RECOVERY_CLI["P"]["bound_scope"](wait)
+        if bound and bound != scope:
+            raise Refused("Requirements changed since this worker phase. Reconcile current scope before verification.")
+    checks = store.checks(args.issue, scope)
+    ARCH["candidate"](REPO, args.issue, base, head, branch)
+    visuals = None
+    if checks or VISUALS["touched"](project, base, head):
+        visuals = review(project, base, head, VISUALS["workspace"](args.issue), **({"fresh": True} if args.fresh else {}))
     visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
-    verified = suite(project, head)
+    if checks:
+        VISUALS["verify_messages"](visuals.messages if visuals else {}, checks)
+    if suite is full_suite:
+        verified = VERIFICATION["retry_suite"](state_dir, args.issue, project, base, head, scope, args.fresh)
+    else:
+        verified = suite(project, head)
     VERIFICATION["check_suite"](verified)
     passed, skipped = verified["counts"]["run"], verified["counts"]["skips"]
     if authorization and authorization.kind == "bug-report":
@@ -1463,29 +1519,32 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
     latest = git("ls-remote", "--heads", "origin", "refs/heads/main")
     if not latest or latest.split()[0] != base:
         raise Refused("main advanced during verification; merge current main in the task tree and resubmit under the existing task authority")
-    store = ISSUES["Issues"](gh.repo, state_dir, command=gh.run)
-    scope = ISSUES["digest"](ISSUES["split"](current_issue.get("body") or "")[0])
+    if store.checks(args.issue, scope) != checks or VERIFICATION["phase"](store, args.issue) != (wait.generation if wait else None):
+        raise Refused("Worker generation or screen checks changed during verification. Read the current brief.")
+    verified = VERIFICATION["with_checks"](verified, checks)
     verification = VERIFICATION["record"](store, {
         "issue": args.issue, "branch": branch, "route": authorization.kind if authorization else "plan",
         "head": head, "base": base, "authority": VERIFICATION["digest"](json.dumps(proof, sort_keys=True)),
         "authority_proof": proof,
-        "scope": scope, "job": f"issue-{args.issue}", "generation": VERIFICATION["phase"](store, args.issue),
+        "scope": scope, "job": f"issue-{args.issue}", "generation": wait.generation if wait else None,
     }, verified)
+    ARCH["require_clear"](REPO, args.issue)
     VISUALS["hold"](branch, head)  # before the push exposes this head: readiness waits for its visual comment
     if not remote or remote.split()[0] != head:
         git("push", "origin", f"{head}:refs/heads/{branch}")
     delivered = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
     if not delivered or delivered.split()[0] != head:
         raise Refused("remote does not represent the verified task head; inspect the push before retrying")
+    history = FOLLOWUP["reference"](gh.repo, previous) if previous else ""
     if authorization:
         coverage = tuple(POSTS["Coverage"](entry.get("requirement") or entry["evidence"], entry["status"], entry["evidence"])
                          for entry in result["scope"])
         text = POSTS["pr_body"](args.issue, None, author, coverage, passed,
-                               history=f"https://github.com/{gh.repo}/issues/{previous}" if previous else "",
+                               history=history,
                                extra_checks=visual_rows, skipped=skipped)
     else:
         text = pr_body(args.issue, data, plan_url, result, summary, passed, args.report_file is not None,
-                       f"https://github.com/{gh.repo}/issues/{previous}" if previous else "", visual_rows, skipped)
+                       history, visual_rows, skipped)
     url = PUBLICATION["publish"](store, args.issue, branch, head, text, data["title"], proof, scope,
         existing, args.adopt_body, plan_body=current_body if not authorization else "", authorize=verify_request,
         verification=verification)
@@ -1572,15 +1631,26 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
     unblocker.add_argument("--reason", help="what the lead diagnosed or repaired, or its answer; required with --lead")
     prs = commands.add_parser("pr").add_subparsers(dest="pr_command", required=True, parser_class=ExampleParser)
     PR_RECOVERY_CLI["register"](prs)
-    inspection = prs.add_parser("check").add_mutually_exclusive_group(required=True)
+    check = prs.add_parser("check")
+    check.add_argument("--evidence", action="store_true", help="match published verification to current --issue")
+    inspection = check.add_mutually_exclusive_group(required=True)
     inspection.add_argument("--number", type=int)
     inspection.add_argument("--issue", type=int, help="the issue's canonical PR; prints PR_MERGED or PR_NONE when none is open")
     preview = prs.add_parser("visuals", example="helio pr visuals --issue 23")
     preview.add_argument("--issue", type=positive, required=True)
+    preview.add_argument("--fresh", action="store_true", help="recapture the full screen catalog")
     preview.add_argument("--worktree", type=Path, help="task worktree; otherwise discovered automatically")
+    propose = prs.add_parser("preview", help="render selected offline builder variants without publication")
+    propose.add_argument("--issue", type=positive, help="optional for proposals before issue creation")
+    propose.add_argument("--revision", default="origin/main", help="local commit or ref, default origin/main")
+    propose.add_argument("--screen", action="append", required=True, help="catalog key, repeat for relevant states")
+    propose.add_argument("--patch", type=Path, help="local proposal diff for a disposable tree")
+    propose.add_argument("--checks-file", type=Path)
     pr = prs.add_parser("submit", example='helio pr submit --issue 23 --result-file /tmp/result.json --report-file /tmp/report.json --worktree ~/.dori/elobot/state/worktrees/issue23-example')
     pr.add_argument("--example", action="store_true", help="print a valid result file and report file, then exit")
     pr.add_argument("--issue", type=positive)
+    pr.add_argument("--expect-scope", help="scope from the worker brief")
+    pr.add_argument("--fresh", action="store_true", help="recapture the catalog and run the full suite again")
     pr.add_argument("--result-file", type=Path)
     reports = pr.add_mutually_exclusive_group()
     reports.add_argument("--summary-file", type=Path)
@@ -1613,8 +1683,21 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
         if args.command == "pr" and args.pr_command == "check":
             readiness = runpy.run_path(str(HERE / "helio_pr_readiness.py"))
             if args.issue is not None:
-                print(readiness["for_issue"](gh.repo, args.issue, gh.run))
+                result = readiness["for_issue"](gh.repo, args.issue, gh.run)
+                print(result)
+                if args.evidence:
+                    if not result.startswith("FOLLOWUP_PR_READY "):
+                        raise Refused("No ready, open PR. Check readiness before reporting completion.")
+                    pull = json.loads(result.split(" ", 1)[1])
+                    store = ISSUES["Issues"](gh.repo, VISUALS["state_dir"](), command=gh.run)
+                    scope = ISSUES["digest"](ISSUES["split"](store.get(args.issue).get("body") or "")[0])
+                    verified = VERIFICATION["current_evidence"](store, args.issue, pull, scope, store.checks(args.issue, scope))
+                    print("PR_EVIDENCE", json.dumps({"scope": scope, "counts": verified["counts"],
+                          "screen_checks": verified.get("screen_checks", []), "finished_at": verified["finished_at"],
+                          "deployment": "unverified"}, ensure_ascii=False))
                 return 0
+            if args.evidence:
+                parser.error("--evidence requires --issue")
             if args.number < 1:
                 parser.error("--number must be positive")
             print(readiness["check"](gh.repo, args.number, gh.run))
@@ -1630,6 +1713,10 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
             lines = post(args, gh, discord, now)
         elif args.command == "approve":
             lines = approve(args, gh, discord, now)
+            if ARCH["mode"]() != "off":
+                lines.append(start_plan(gh, args.issue))
+        elif args.command == "pr" and args.pr_command == "preview":
+            lines = proposal(args)
         elif args.command == "pr" and args.pr_command == "visuals":
             lines = preview_visuals(args, review)
         elif args.command == "pr":
@@ -1702,7 +1789,7 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
         except (OSError, sqlite3.Error) as error:
             print(f"ISSUE_SYNC_PENDING issue={args.issue}: {type(error).__name__}; run helio issue sync")
     ok = ("PLAN_POSTED", "PLAN_APPROVED", "PLAN_ADOPTED", "PLAN_NONE", "PLAN_PR", "PLAN_DROPPED", "PLANS_AWAITING", "PLAN_REQUEST",
-          "WORK_AUTHORIZED", "WORK_STARTED", "WORK_IN_CUSTODY", "WORK_BLOCKED", "WORK_CLARIFY", "WORK_UNBLOCKED", "ENV_SYNCED",
+          "ARCHITECT_PENDING", "WORK_AUTHORIZED", "WORK_STARTED", "WORK_IN_CUSTODY", "WORK_BLOCKED", "WORK_CLARIFY", "WORK_UNBLOCKED", "ENV_SYNCED",
           "VISUALS_RENDERED", "VISUALS_NONE", "VISUALS_UNTOUCHED", "{")
     return 0 if lines and lines[0].startswith(ok) else 1
 

@@ -1,21 +1,23 @@
-import { Discord, discordText } from "./vendor/dori-mode/scripts/src/messenger/discord.ts";
+import { Discord } from "./vendor/dori-mode/scripts/src/messenger/discord.ts";
+import { outgoingText } from "./discord-text.ts";
 import { fetchHttp } from "./vendor/dori-mode/scripts/src/messenger/http.ts";
 import { realClock } from "./vendor/dori-mode/scripts/src/run.ts";
 
-/** `mentionUsers` may be pinged by name in `text`; every other mention stays silent. */
-export async function sendReply(
-  discord: Discord,
-  target: { readonly channel_id: string; readonly message_id: string },
-  text: string,
-  mentionUsers: readonly string[] = [],
-): Promise<string> {
+type Target = { readonly channel_id: string; readonly message_id: string };
+
+export async function sendReply(discord: Discord, target: Target, text: string, mentionUsers: readonly string[] = []) {
+  return postReply(discord, target, outgoingText(text), mentionUsers);
+}
+
+/** Send the exact text recorded for replay. Only explicitly allowed users can be pinged by name. */
+async function postReply(discord: Discord, target: Target, content: string, mentionUsers: readonly string[]) {
   if (!/^[0-9]+$/.test(target.channel_id) || !/^[0-9]+$/.test(target.message_id) ||
       mentionUsers.some((id) => !/^[0-9]+$/.test(id))) {
     throw new TypeError("Expected inbound Discord channel_id and message_id snowflakes");
   }
   const users = [...new Set(mentionUsers)].slice(0, 100);
   return (await discord.call<{ id: string }>("POST", `/channels/${target.channel_id}/messages`, {
-    content: discordText(text),
+    content,
     message_reference: {
       type: 0,
       channel_id: target.channel_id,
@@ -94,12 +96,9 @@ if (import.meta.main) {
     const rest = discordRest(token);
     await requireReplyChannel(args.channel_id, filterConfig(process.env), rest);
     const discord = new Discord(fetchHttp, realClock, token);
-    const send = (mentions: readonly string[], lead = "", text = args.text) =>
-      sendReply(discord, { channel_id: args.channel_id, message_id: args.message_id }, lead ? `${lead} ${text}` : text,
-        [...mentions, ...(args.ping ?? [])]);
     if (!state) {
       console.log("REPLY_WARN DORI_STATE_DIR is not set; sending without the newer-message check");
-      console.log(`SENT ${await send([])}`);
+      console.log(`SENT ${await sendReply(discord, args, args.text, args.ping)}`);
     } else {
       // Loaded only here, so sendReply stays usable without the intake package's dependencies.
       const [{ Delivery }, { Conversations }, { cleanupAttachments }, { guardedReply }, { sendOnce, findSentReply }, { closureNotes }, { personReferences }] = await Promise.all([
@@ -115,15 +114,15 @@ if (import.meta.main) {
         // Topics span channels, so any active topic may be continued here.
         const bot = store.list().length ?
           await rest<{ id: string }>("/users/@me") : undefined;
-        const content = discordText(args.text);
+        const content = outgoingText(args.text, args.meaning?.issue);
         const once = async (mentions: readonly string[], lead: string) => {
           // Name links are budgeted against the final message, after the mention lead and GitHub labels.
-          const text = personReferences(args.text, people, linked => discordText(lead ? `${lead} ${linked}` : linked).length <= 2000);
-          const final = discordText(text);
+          const text = personReferences(content, people, linked => (lead ? `${lead} ${linked}` : linked).length <= 2000);
+          const final = lead ? `${lead} ${text}` : text;
           const sent = await sendOnce({
             path: `${state}/reply-sends.sqlite`, target: args.message_id,
-            text: lead ? `${lead} ${final}` : final, ...(args.event ? { event: `${args.channel_id}:${args.event}` } : {}), now: () => Date.now(),
-            sleep: (ms) => Bun.sleep(ms), send: () => send(mentions, lead, text),
+            text: final, ...(args.event ? { event: `${args.channel_id}:${args.event}` } : {}), now: () => Date.now(),
+            sleep: (ms) => Bun.sleep(ms), send: () => postReply(discord, args, final, [...mentions, ...(args.ping ?? [])]),
             findSent: (original, otherReplyIds) => findSentReply(rest, { ...args, otherReplyIds }, original),
           });
           if (sent.duplicate) console.log(`REPLY_DUPLICATE ${sent.id} this reply was already sent; nothing was sent again`);
@@ -140,7 +139,7 @@ if (import.meta.main) {
             settlement: { path: `${state}/reply-sends.sqlite`, event: args.event, meaning: args.meaning },
           } : {}),
           ...(bot ? { replyEntry: {
-            author_id: bot.id, author: "Helio", bot: true, content: discordText(args.text), attachment_count: 0,
+            author_id: bot.id, author: "Helio", bot: true, content, attachment_count: 0,
           } } : {}),
         });
         for (const line of result.lines) console.log(line);

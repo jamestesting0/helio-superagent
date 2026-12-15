@@ -455,6 +455,12 @@ class InstallTests(unittest.TestCase):
         self.install('mongodb+srv://helio-read:pw@cluster/')
         self.assertEqual(self.calls, ['restart', 'start'])
 
+    def test_unchanged_reader_settings_can_be_published_with_read_only_service_files(self):
+        self.install('mongodb://local/')
+        with patch('os.chown', side_effect=OSError("read-only")), patch('os.replace', side_effect=OSError("read-only")):
+            self.install('mongodb://local/')
+        self.assertEqual(self.calls, ['restart', 'start'])
+
     def test_an_empty_setting_removes_the_credential_and_stops_the_service(self):
         self.install('mongodb+srv://helio-read:pw@cluster/')
         self.install('')

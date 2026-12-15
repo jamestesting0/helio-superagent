@@ -79,7 +79,7 @@ try {
       let bytes = 0, printed = 0;
       for (const row of rows.slice(offset, offset + 25)) {
         const line = `CONVERSATION ${JSON.stringify({
-          topic_id: row.anchor_message_id, title: row.topic, state: store.state(row), channel_id: row.channel_id,
+          topic_id: row.anchor_message_id, title: row.topic, state: store.displayState(row, now), channel_id: row.channel_id,
           opened_by: row.user_id, participants: store.participants(row.anchor_message_id).map(person => person.user_id),
           issue: row.issue, job: row.job, waiting_on: row.waiting_on, waiting_on_user: row.waiting_on_user,
           age_ms: Math.max(0, now - row.opened_at), idle_ms: Math.max(0, now - row.last_activity), summary: row.summary || row.topic,
@@ -99,7 +99,7 @@ try {
       const row = store.topic(topicId!);
       if (!row) throw new RangeError(`No retained topic ${topicId}`);
       console.log(`CONVERSATION_SHOW ${detailPage({
-        topic_id: row.anchor_message_id, ...row, state: store.state(row), idle_ms: Math.max(0, now - row.last_activity),
+        topic_id: row.anchor_message_id, ...row, state: store.displayState(row, now), idle_ms: Math.max(0, now - row.last_activity),
         participants: store.participants(row.anchor_message_id),
         subscriptions: followupStatus(`${state}/discord-conversations.sqlite`, row.anchor_message_id, now),
         transcript: store.transcriptOf(row),

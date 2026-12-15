@@ -45,10 +45,12 @@ IDS = ("DORI_DISCORD_OWNER_ID", "HELIO_ADMIN_GUILD", "DORI_DISCORD_SCOPE_CATEGOR
        "HELIO_STAFF_CHAT", "HELIO_BETA_BOT_ID")
 PATHS = ("HELIO_PROJECT", "HELIO_BROWSER_SKILL")
 FLAGS = ("HELIO_ANSWER_FOR_OWNER", "HELIO_AUTOFIX", "HELIO_PR_CUSTODY")
-CHOICES = {"HELIO_LANE_PROFILE": ("direct", "thorough")}
+CHOICES = {"HELIO_ARCHITECT": ("off", "advisory", "enforced"),
+           "HELIO_WORKSPACE_MODE": ("manual", "automatic", "always"),
+           "HELIO_AUTO_STOP": ("observe", "enabled"), "HELIO_LANE_PROFILE": ("direct", "thorough")}
 COUNTS = ("HELIO_OWNER_PRESENT_MINUTES", "HELIO_AUTOFIX_MAX_LINES", "HELIO_AUTOFIX_MAX_FILES", "HELIO_AUTOFIX_MAX_OPEN",
           "HELIO_PING_LIMIT_PER_HOUR", "HELIO_AUTOBLOCK_STRIKES", "HELIO_AUTOBLOCK_WINDOW_H", "HELIO_MAX_WORKERS",
-          "HELIO_HIBERNATE_AFTER_MIN", "HELIO_CONVERSATION_TIMEOUT_HOURS")
+          "HELIO_HIBERNATE_AFTER_MIN", "HELIO_CONVERSATION_TIMEOUT_HOURS", "HELIO_IDLE_HOURS")
 # Settings that no longer do anything; an existing helio.env may still contain them and keeps loading.
 RETIRED = ("HELIO_CONVERSATION_NUDGE_HOURS",)
 COUNT = re.compile(r"[1-9][0-9]{0,4}")
@@ -70,6 +72,7 @@ LISTS = (("trusted-users", "HELIO_TRUSTED_USERS"), ("report-channels", "HELIO_RE
          ("release-approvers", "HELIO_RELEASE_APPROVERS"))
 POLICY_KEYS: Final = tuple(key for key in RUNTIME if key not in SECRETS) + tuple(key for _, key in LISTS)
 TIMING: Final = {
+    "HELIO_IDLE_HOURS": ("Workspace idle timeout", "hours, 0 disables", 0, 99999),
     "HELIO_CONVERSATION_TIMEOUT_HOURS": ("Conversation timeout", "hours", 1, 99999),
     "HELIO_PING_LIMIT_PER_HOUR": ("Ping limit", "per hour", 1, 99999),
     "HELIO_AUTOBLOCK_STRIKES": ("Automatic block threshold", "pings", 1, 99999),
@@ -169,10 +172,10 @@ def problems(values: dict[str, str], require_secrets: bool = True) -> list[str]:
         if merged.get(key) not in allowed:
             found.append(f"{key} must be one of: {', '.join(allowed)}")
     for key in COUNTS:
-        if key == "HELIO_HIBERNATE_AFTER_MIN" and merged.get(key) == "0":
+        if key in ("HELIO_HIBERNATE_AFTER_MIN", "HELIO_IDLE_HOURS") and merged.get(key) == "0":
             continue
         if not COUNT.fullmatch(merged.get(key, "")):
-            found.append(f"{key} must be a positive whole number" + (" or 0 to disable hibernation" if key == "HELIO_HIBERNATE_AFTER_MIN" else ""))
+            found.append(f"{key} must be a positive whole number" + (" or 0 to disable hibernation" if key in ("HELIO_HIBERNATE_AFTER_MIN", "HELIO_IDLE_HOURS") else ""))
     if not all(GLOB.fullmatch(item) for item in merged.get("HELIO_AUTOFIX_DENY", "").split(",")):
         found.append("HELIO_AUTOFIX_DENY must be comma-separated repository paths or globs without spaces")
     allowed = set(merged["DORI_DISCORD_ALLOWED"].split(","))
@@ -396,6 +399,10 @@ def change(home: Path, operation: str, actor: str, expected: str,
 
 
 def setting_patch(values: Mapping[str, str], action: str, target: str, value: str) -> dict[str, str]:
+    if action == "automation.set":
+        if target not in ("HELIO_WORKSPACE_MODE", "HELIO_AUTO_STOP") or value not in CHOICES[target]:
+            raise ConfigConflict("Invalid automation setting")
+        return {target: value}
     if action == "timeout.set":
         if target not in TIMING or not value.isascii() or not value.isdecimal():
             raise ConfigConflict("Unknown timing setting or invalid integer")

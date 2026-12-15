@@ -105,8 +105,9 @@ def excerpt(text: str, limit: int) -> str:
 
 
 def wording(wait: Wait, detail: str, options: list[str], again: bool = False) -> str:
-    pr = f" (PR {wait.data['pr']})" if wait.data["pr"] else ""
-    lines = [f"Issue #{wait.issue}, {wait.data['title']}{pr}, needs your decision.", excerpt(detail, 900),
+    issue = f"<https://github.com/{wait.repo}/issues/{wait.issue}>"
+    pr = f" (<{wait.data['pr']}>)" if wait.data["pr"] else ""
+    lines = [f"{issue}, {wait.data['title']}{pr}, needs your decision.", excerpt(detail, 900),
              "Options: " + "; ".join(f"{index}) {option}" + (" (recommended)" if index == 1 else "")
                                      for index, option in enumerate(options, 1)),
              "Tap an option or reply to this message."]

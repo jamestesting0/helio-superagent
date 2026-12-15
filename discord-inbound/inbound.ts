@@ -587,9 +587,10 @@ enqueue("catch-up", async () => {
   const upkeep = async () => {
     await refreshPolicy();
     await reconcileBlocks({ delivery, conversations, rest, stateDir, warn });
+    const pendingInput = delivery.pending("inbound");
     await sweepConversations({
       store: conversations, now: Date.now(), emit: (line) => console.log(line),
-      hasNewInput: row => newerInputPending(delivery.pending("inbound"), conversations, row,
+      hasNewInput: row => newerInputPending(pendingInput, conversations, row,
         [row.latest_input_id ?? row.anchor_message_id]),
     });
     await sweepWorking({ store: conversations, delivery, rest, now: Date.now(), warn });

@@ -61,13 +61,16 @@ test("a question settled late (recovery) times out 72 hours after Discord showed
   });
 });
 
-test("waiting on Helio is listed once per UTC day and remains open after long silence", async () => {
+test("unchanged waiting work is listed once and stays open until settled", async () => {
   await scenario(async (store, sweep, lines) => {
     store.open("100", "99", "10", "request", NOW);
     store.claim("100", "99", entry("99", "11"), NOW);
     await sweep(NOW + DAY_MS);
     await sweep(NOW + DAY_MS + 1000);
     await sweep(NOW + 2 * DAY_MS);
+    expect(lines.filter((line) => line.startsWith("INBOUND_CONVERSATION_WAITING "))).toHaveLength(1);
+    store.claim("100", "99", { ...entry("99", "12"), reply_to: "10" }, NOW + 2 * DAY_MS);
+    await sweep(NOW + 3 * DAY_MS);
     expect(lines.filter((line) => line.startsWith("INBOUND_CONVERSATION_WAITING "))).toHaveLength(2);
     expect(store.get("100", "99")?.status).toBe("open");
   });

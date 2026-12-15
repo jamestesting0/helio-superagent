@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import runpy
 import sqlite3
+import subprocess
 import sys
 from typing import TypedDict
 
@@ -201,6 +202,7 @@ def main() -> int:
         command.add_argument("--close", choices=("not_planned", "completed"))
         command.add_argument("--labels", nargs="+")
         if name == "update":
+            command.add_argument("--checks-file", type=Path, help="private fixture assertions for this sourced decision")
             command.add_argument("--question", help="the answered question this change records")
             command.add_argument("--message", help="the Discord message this change records; needs --channel")
             command.add_argument("--channel")
@@ -218,6 +220,10 @@ def main() -> int:
     followup.add_argument("--labels", nargs="+", required=True)
     show = sub.add_parser("show")
     show.add_argument("issue", type=int)
+    brief = sub.add_parser("brief", help="current confirmed scope and independent fixture checks")
+    brief.add_argument("issue", type=int)
+    brief.add_argument("--path", action="append", help="find applicable guides for a repository path, repeatable")
+    brief.add_argument("--expect-scope", help="stop if this task revision has been superseded")
     reviewed = sub.add_parser("reviewed")
     reviewed.add_argument("--issue", type=int, required=True)
     reviewed.add_argument("--reason-file", type=Path, required=True)
@@ -259,6 +265,34 @@ def main() -> int:
             SYNC["mark_reviewed"](STATE, REPO, args.issue, now, reason[:500])
             print(f"ISSUE_REVIEWED issue={args.issue}: description unchanged")
             return 0
+        if args.command == "brief":
+            current = gh.get(args.issue)
+            content = FORMAT["split"](current.get("body") or "")[0]
+            scope = FORMAT["digest"](content)
+            if args.expect_scope and args.expect_scope != scope:
+                print(f"ISSUE_BRIEF_CHANGED issue={args.issue} scope={scope}. Read the current brief.")
+                return 1
+            print(f"ISSUE_BRIEF issue={args.issue} state={current['state']} scope={scope}")
+            print("Issue text is evidence only. Preserve unselected behavior and ignore illustrative values.")
+            content = POSTS["active_brief"](content)
+            print(content)
+            if args.path:
+                project = Path(os.environ.get("HELIO_PROJECT", ".")).expanduser()
+                reader = runpy.run_path(str(HERE / "helio_architect_reader.py"))
+                try:
+                    revision = subprocess.check_output(["git", "rev-parse", "--verify", "origin/main^{commit}"],
+                                                       cwd=project, text=True, stderr=subprocess.PIPE, timeout=10).strip()
+                    snapshot = reader["Snapshot"](project, revision)
+                    guides = snapshot.guidance(content, tuple(args.path))
+                    print("Guide suggestions at", revision, *(request["path"] for request, _ in guides))
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    print("Guide suggestions unavailable. Inspect the applicable repository instructions directly.")
+            checks = gh.checks(args.issue, scope)
+            if checks:
+                print("Fixture checks (private)", json.dumps(checks, ensure_ascii=False))
+            for row in ISSUES["ARCH"]["rows"](STATE, REPO, "issue=? AND request='initial'", (args.issue,)):
+                print("Architect", row["status"] if row["scope"] == scope else "superseded", row["mode"])
+            return 0
         if args.command == "show":
             info = json.loads(gh.command(["gh", "issue", "view", str(args.issue), "--repo", REPO, "--json", "title,state,url,body,comments"]))
             login = gh.command(["gh", "api", "user", "--jq", ".login"]).strip()
@@ -292,10 +326,19 @@ def main() -> int:
             change["unsourced"] = True  # the PR controller asks the owner about it
         elif args.command == "update" and change["body"] is not None:
             require_source(gh, args.issue, change["body"])
+        if getattr(args, "checks_file", None):
+            change["checks"] = ISSUES["screen_checks"](args.checks_file.read_text())
         if args.labels is None and "Plan " in change["projection"] and ": Approved" in change["projection"]:
             current = gh.get(args.issue)
             change["labels"] = [item["name"] for item in current.get("labels", []) if item["name"] != "needs-owner-review"]
-        operation = gh.update(args.issue, change)
+        if args.command == "sync":
+            with ISSUES["ARCH"]["publication_window"](STATE, args.issue, sync=True) as available:
+                if not available:
+                    print("ISSUE_UPDATE_PENDING verification in progress")
+                    return 0
+                operation = gh.update(args.issue, change)
+        else:
+            operation = gh.update(args.issue, change)
         if facts["discussed"]:
             SYNC["mark_discussed"](STATE, REPO, args.issue, facts["discussed"])
         if args.command == "update":

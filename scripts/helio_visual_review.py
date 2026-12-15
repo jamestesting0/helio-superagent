@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import sys
 import subprocess
 import tempfile
 import time
@@ -36,7 +37,7 @@ SCREEN_FIXTURE: Final = re.compile(r"tests/_(?!_)[^/]*\.py")
 MARKER: Final = "<!-- helio-visuals:"
 # Part of the comment's identity: a comment posted by an older layout or renderer for the same screens is replaced.
 # Raise it whenever comment() or discord-inbound/visuals changes what is posted.
-LAYOUT: Final = 2
+LAYOUT: Final = 3
 SHOWN: Final = 20  # screens with images per comment; gh attaches at most 50 files per command
 ATTACHMENT: Final = "](https://github.com/user-attachments/assets/"
 LOCAL_IMAGE: Final = re.compile(r"!\[[^\]]*\]\(\./")
@@ -47,6 +48,7 @@ RUNNER: Final = r'''
 import hashlib, importlib, json, re, socket, sys, traceback
 from pathlib import Path
 tree, captures, results_path = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+selected = set(sys.argv[4:])
 sys.path.insert(0, str(tree))
 def offline(*args, **kwargs):
     raise OSError("visual screens run offline; mock this network call")
@@ -74,7 +76,11 @@ for module_path in sorted((tree / "tests").glob("_visual_*.py")):
         results[module_path.stem] = {"error": traceback.format_exc().strip().splitlines()[-1]}
         continue
     for key, build in screens.items():
+        if selected and key not in selected:
+            continue
         try:
+            if key in results:
+                raise ValueError(f"duplicate screen key {key!r}")
             if not re.fullmatch(r"[a-z0-9_]+", key):
                 raise ValueError(f"screen key {key!r} must be lowercase letters, digits and underscores")
             data = build()
@@ -127,6 +133,35 @@ class Review:
     digest: str = ""
     directory: Path | None = None
     counts: dict[str, int] = field(default_factory=dict)
+    messages: dict[str, dict] = field(default_factory=dict)
+
+
+def screen_payload(path: Path) -> dict:
+    screen = json.loads(path.read_text())
+    payload = screen.get("modal", screen.get("message"))
+    if not isinstance(payload, dict):
+        raise Refused(f"{path.name} has no message or modal payload")
+    return payload
+
+
+def verify_messages(messages: dict[str, dict], checks: list) -> None:
+    """Compare only selected properties of fixture payloads, never execute a user-supplied expression."""
+    for check in checks:
+        key, path = check["screen"], check["path"]
+        try:
+            value = messages[key]
+            for step in path:
+                if not isinstance(value, (dict, list)):
+                    raise TypeError
+                value = value[step]
+        except (IndexError, TypeError, KeyError):
+            raise Refused(f"missing visual evidence for {key} at {path}") from None
+        if "equals" in check:
+            passed = json.dumps(value, sort_keys=True) == json.dumps(check["equals"], sort_keys=True)
+        else:
+            passed = isinstance(value, str) and check["contains"] in value
+        if not passed:
+            raise Refused(f"visual mismatch on {key} at {path}: {check['label']}. Inspect the captured payload.")
 
 
 def run(argv: list[str], cwd: Path, timeout: int = 600, env: dict[str, str] | None = None) -> str:
@@ -145,70 +180,142 @@ def touched(project: Path, base: str, head: str) -> bool:
     return any(SCREEN_FIXTURE.fullmatch(path) or not NOT_DEPLOYED.fullmatch(path) for path in paths if path)
 
 
-def capture(python: Path, tree: Path, captures: Path) -> dict[str, dict]:
+def capture(python: Path, tree: Path, captures: Path, selected: tuple[str, ...] = ()) -> dict[str, dict]:
     """Screens run with an empty environment (no tokens or settings from Helio's) and a throwaway HOME."""
     results = captures / "results.json"
     captures.mkdir(parents=True)
     home = captures.parent / f"{captures.name}-home"
     home.mkdir()
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "TZ": "UTC"}
-    run([str(python), "-I", "-c", RUNNER, str(tree), str(captures), str(results)], tree, env=env)
+    run([str(python), "-I", "-c", RUNNER, str(tree), str(captures), str(results), *selected], tree, env=env)
     return json.loads(results.read_text())
 
 
+def proposal(project: Path, revision: str, python: Path, out: Path, keys: list[str], patch: Path | None = None,
+             render: Callable | None = None) -> None:
+    """Run selected repository builders on a disposable revision, outside the implementation checkout."""
+    if not keys or any(not re.fullmatch("[a-z0-9_]+", key) for key in keys) or len(set(keys)) != len(keys):
+        raise Refused("select distinct catalog screen keys")
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="helio-proposal-") as tmp:
+        tree, captures = Path(tmp) / "tree", Path(tmp) / "screens"
+        run(["git", "worktree", "add", "--detach", str(tree), revision], project)
+        try:
+            if patch:
+                run(["git", "apply", "--", str(patch.resolve())], tree)
+            results = capture(python, tree, captures, tuple(keys))
+        finally:
+            run(["git", "worktree", "remove", "--force", str(tree)], project)
+        for key in keys:
+            if "digest" not in results.get(key, {}):
+                raise Refused(f"{key}: " + results.get(key, {}).get("error", "no capture for this screen"))
+            shutil.copyfile(captures / key / "screen.json", out / f"{key}.json")
+        (captures / "results.json").unlink()
+        (render or render_captures)(captures, out)
+
+
+def collect(project: Path, base: str, head: str, python: Path, root: Path) -> dict:
+    trees: list[Path] = []
+    try:
+        for name, revision in (("before", base), ("after", head)):
+            tree = root / name
+            run(["git", "worktree", "add", "--detach", str(tree), revision], project)
+            trees.append(tree)
+        # Base's own catalog first: a head screen module that imports code new on head fails to import on base,
+        # and its existing screens would otherwise all look new.
+        own = capture(python, trees[0], root / "captures/base")
+        # Head's new or edited screens run against base's code, as the regression proof runs head's tests.
+        for path in PROOF["changed_tests"](trees[1], base, head):
+            destination = trees[0] / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes((trees[1] / path).read_bytes())
+        before = capture(python, trees[0], root / "captures/before")
+        after = capture(python, trees[1], root / "captures/after")
+    finally:
+        for tree in reversed(trees):
+            run(["git", "worktree", "remove", "--force", str(tree)], project)
+    failed = {key: value["error"] for key, value in after.items() if "error" in value}
+    if failed:
+        raise Refused("visual screens fail on the task head: "
+                      + "; ".join(f"{key}: {error}" for key, error in sorted(failed.items()))[:900])
+    messages = {key: screen_payload(root / "captures/after" / key / "screen.json")
+                for key in after}
+    pending = root / "pending"
+    pending.mkdir()
+    source = {key: "before" if "digest" in before.get(key, {}) else "base" for key in after}
+    before = {key: before.get(key, {}) if source[key] == "before" else own.get(key, {}) for key in after}
+    shown: list[tuple[str, dict, bool]] = []
+    for key, screen in after.items():
+        old = before[key]
+        if old.get("digest") == screen["digest"]:
+            continue
+        had_before = "digest" in old
+        shown.append((key, screen, had_before))
+        shutil.copytree(root / "captures/after" / key, pending / f"{key}--after")
+        if had_before:
+            shutil.copytree(root / "captures" / source[key] / key, pending / f"{key}--before")
+    identity = [LAYOUT, *((key, before.get(key, {}).get("digest"), after[key]["digest"]) for key, _, _ in shown)]
+    return {"shown": shown, "messages": messages, "identity": identity}
+
+
+def capture_digest(root: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise Refused("unexpected link in screen captures")
+        if path.is_file():
+            digest.update(path.relative_to(root).as_posix().encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def review(project: Path, base: str, head: str, python: Path, out: Path,
-           render: Callable[[Path, Path], None] | None = None) -> Review:
-    """Capture every catalog screen on base and head; render the changed and new ones into `out`."""
+           render: Callable | None = None, *, inputs: dict | None = None, fresh: bool = False) -> Review:
+    """Reuse the catalog on an identical retry. Always render again with the current browser and fonts."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
+    cache = state_dir() / "visuals" / "captures"
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    key = hashlib.sha256(json.dumps([str(project), base, head, inputs, Path(__file__).read_text(),
+                                      Path(PROOF["__file__"]).read_text()], sort_keys=True).encode()).hexdigest()
+    slot = cache / key
     with tempfile.TemporaryDirectory(prefix="helio-visuals-") as temporary:
         root = Path(temporary)
-        trees: list[Path] = []
-        try:
-            for name, revision in (("before", base), ("after", head)):
-                tree = root / name
-                run(["git", "worktree", "add", "--detach", str(tree), revision], project)
-                trees.append(tree)
-            # Base's own catalog first: a head screen module that imports code new on head fails to import on base,
-            # and its existing screens would otherwise all look new.
-            own = capture(python, trees[0], root / "captures/base")
-            # Head's new or edited screens run against base's code, as the regression proof runs head's tests.
-            for path in PROOF["changed_tests"](trees[1], base, head):
-                destination = trees[0] / path
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes((trees[1] / path).read_bytes())
-            before = capture(python, trees[0], root / "captures/before")
-            after = capture(python, trees[1], root / "captures/after")
-        finally:
-            for tree in reversed(trees):
-                run(["git", "worktree", "remove", "--force", str(tree)], project)
-        failed = {key: value["error"] for key, value in after.items() if "error" in value}
-        if failed:
-            raise Refused("visual screens fail on the task head: "
-                          + "; ".join(f"{key}: {error}" for key, error in sorted(failed.items()))[:900])
         pending = root / "pending"
-        pending.mkdir()
-        source = {key: "before" if "digest" in before.get(key, {}) else "base" for key in after}
-        before = {key: before.get(key, {}) if source[key] == "before" else own.get(key, {}) for key in after}
-        shown: list[tuple[str, dict, bool]] = []
-        for key, screen in after.items():
-            old = before[key]
-            if old.get("digest") == screen["digest"]:
-                continue
-            had_before = "digest" in old
-            shown.append((key, screen, had_before))
-            shutil.copytree(root / "captures/after" / key, pending / f"{key}--after")
-            if had_before:
-                shutil.copytree(root / "captures" / source[key] / key, pending / f"{key}--before")
+        data = None
+        with (cache / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for old in cache.iterdir():
+                if re.fullmatch("[0-9a-f]{64}", old.name) and not 0 <= time.time() - old.stat().st_mtime <= 1800:
+                    shutil.rmtree(old, ignore_errors=True)
+            if inputs and not fresh and slot.is_dir():
+                try:
+                    shutil.copytree(slot / "bundle", root / "bundle", symlinks=True)
+                    if capture_digest(root / "bundle") == (slot / "checksum").read_text():
+                        data = json.loads((root / "bundle/meta.json").read_text())
+                        pending = root / "bundle/pending"
+                        print(f"VISUAL_CAPTURE_REUSED head={head}", file=sys.stderr)
+                except (OSError, ValueError, Refused):
+                    data = None
+            if data is None:
+                shutil.rmtree(slot, ignore_errors=True)
+        if data is None:
+            data = collect(project, base, head, python, root)
+            if inputs:
+                with (cache / ".lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    shutil.rmtree(slot, ignore_errors=True)
+                    shutil.copytree(pending, slot / "bundle/pending")
+                    (slot / "bundle/meta.json").write_text(json.dumps(data))
+                    (slot / "checksum").write_text(capture_digest(slot / "bundle"))
+        shown, messages, identity = data["shown"], data["messages"], data["identity"]
         if shown:
             (render or render_captures)(pending, out)
     screens = tuple(Screen(key, screen["title"], screen["where"],
                            out / f"{key}--before.png" if had_before else None, out / f"{key}--after.png")
                     for key, screen, had_before in shown)
-    identity = [LAYOUT, *((key, before.get(key, {}).get("digest"), after[key]["digest"]) for key, _, _ in shown)]
     changed = sum(screen.before is not None for screen in screens)
     return Review(screens, hashlib.sha256(json.dumps(identity).encode()).hexdigest() if screens else "", out,
-                  {"changed": changed, "new": len(screens) - changed})
+                  {"changed": changed, "new": len(screens) - changed}, messages)
 
 
 def render_captures(captures: Path, out: Path) -> None:

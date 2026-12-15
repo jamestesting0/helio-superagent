@@ -2,6 +2,7 @@
 // Usage: bun evidence.ts CHANNEL_ID MESSAGE_ID --text-file PATH [--owner-only] FILE...
 import { lstat } from "node:fs/promises";
 import { extname, basename, join } from "node:path";
+import { outgoingText } from "./discord-text.ts";
 
 export type Place = { readonly kind: "dm" | "trusted" | "normal" };
 export type Route =
@@ -165,7 +166,7 @@ async function main(): Promise<void> {
   }
   const footer = plan.send === "owner-dm" && !(place.kind === "dm" && request.author.id === owner) ?
     `\n\nRequest: <https://discord.com/channels/${request.guild_id ?? "@me"}/${args.channel}/${args.message}>` : "";
-  const text = personReferences(written, people, linked => linked.length + footer.length <= 2000);
+  const text = personReferences(outgoingText(written, args.meaning?.issue), people, linked => linked.length + footer.length <= 2000);
   const event = args.event && state ? { key: args.event, state } : undefined;
   const identity = { source: args.message, ...(event ? { event } : {}) };
   // Resolve every destination before taking the topic snapshot or posting any part of the report.

@@ -65,7 +65,7 @@ export async function syncReceipts(o: ReceiptContext, force = true): Promise<Rea
 export async function showWorking(o: ReceiptContext, message: ClaimMessage): Promise<WorkingReaction> {
   if (message.role === "BOT_BUG_REPORT" || message.scope === "evidence-only") return "skipped";
   if (message.entry) {
-    o.store.claim(message.channel_id, message.author_id, message.entry, o.now,
+    o.store.claim(message.channel_id, message.author_id, message.pinged ? { ...message.entry, pinged: true } : message.entry, o.now,
       { channel: message.channel_id, audience: audienceOf(message as unknown as Record<string, unknown>) });
   }
   const row = o.store.claimWorking(message.channel_id, message.author_id, message.message_id, o.now);

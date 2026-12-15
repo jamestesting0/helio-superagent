@@ -102,11 +102,12 @@ def snapshot(home: Path, *, runtime_home: Path | None = None, processes: list[di
     queries = {
         "pending_inbound": ("discord-delivery.sqlite", "SELECT count(*) n FROM delivery WHERE stream='inbound' AND payload IS NOT NULL"),
         "pending_context": ("discord-delivery.sqlite", "SELECT count(*) n FROM delivery WHERE stream='context' AND payload IS NOT NULL"),
-        "recovery_pending": ("discord-delivery.sqlite", "SELECT count(*) n FROM inbound_recovery WHERE reviewed_at IS NULL OR outcome='needs-review'"),
+        "recovery_pending": ("discord-delivery.sqlite", "SELECT count(*) n FROM inbound_recovery WHERE (reviewed_at IS NULL OR outcome='needs-review') AND NOT EXISTS (SELECT 1 FROM expiry e WHERE e.stream='inbound' AND e.id=inbound_recovery.id)"),
         "claims_in_progress": ("discord-conversations.sqlite", "SELECT count(*) n FROM working WHERE closed_at IS NULL AND claimed_at IS NOT NULL"),
+        "expired_recovery": ("discord-delivery.sqlite", """SELECT count(*) n FROM inbound_recovery r JOIN expiry e ON e.id=r.id
+            AND e.stream='inbound' WHERE r.reviewed_at IS NULL OR r.outcome='needs-review'"""),
         "waiting_on_helio": ("discord-conversations.sqlite", """SELECT count(*) n FROM conversations c WHERE status='open' AND
-            (c.user_id=(SELECT author_id FROM transcript t WHERE t.channel_id=c.channel_id AND t.user_id=c.user_id
-             AND t.opened_at=c.opened_at ORDER BY t.rowid DESC LIMIT 1) OR (c.waiting_on='' AND c.request!=''))"""),
+            NOT (coalesce(c.reply_disposition,'')='question' AND c.waiting_on!='' AND c.question_started_at IS NOT NULL)"""),
         "answered_questions": ("discord-questions.sqlite", "SELECT count(*) n FROM questions WHERE status='answered'"),
         "followups": ("discord-conversations.sqlite", "SELECT count(*) n FROM followups WHERE status!='done'"),
     }

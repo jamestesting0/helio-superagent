@@ -143,3 +143,63 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(self.workspace.status()["state"], "running")
             self.assertEqual(self.workspace.action("start", OWNER, "warm"), "running")
             self.assertEqual(commands, ["helio start"])
+
+
+class AutomationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workspace = Workspace(Path(directory.name))
+        self.automation = MODULE["Automation"](self.workspace)
+        self.values = {"HELIO_WORKSPACE_MODE": "automatic", "HELIO_IDLE_HOURS": "8"}
+        self.seen = Observation("running", WORKSPACE, "lead", pane="one")
+        self.now = 0
+        self.actions = []
+        self.probe = ("", "one")
+        self.workspace.action = lambda *args: self.actions.append(args) or "stop-pending"
+        self.automation.probe = lambda _: self.probe
+        observed = patch.dict(HOST, {"observe": lambda: self.seen})
+        observed.start()
+        self.addCleanup(observed.stop)
+        clock = patch.object(HOST["time"], "clock_gettime", side_effect=lambda _: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def advance(self, minutes):
+        for _ in range(minutes):
+            self.automation.tick(self.values, "revision")
+            self.now += 60
+
+    def test_observation_never_stops_and_work_restarts_the_idle_window(self):
+        self.advance(1)
+        self.automation.idle_since -= 8 * 3600
+        self.advance(1)
+        self.assertIn("ready to sleep", self.automation.note)
+        self.assertEqual(self.actions, [])
+        self.values["HELIO_AUTO_STOP"] = "enabled"
+        self.probe = ("jobs", "one")
+        self.advance(1)
+        self.probe = ("", "two")
+        self.advance(1)
+        self.automation.idle_since -= 8 * 3600 - 120
+        self.advance(1)
+        self.assertEqual(self.actions, [])
+        self.advance(1)
+        self.assertEqual([a[0] for a in self.actions], ["stop"])
+
+    def test_manual_stop_survives_broker_restart_and_overrides_wake(self):
+        with self.workspace.database() as db:
+            db.execute("INSERT INTO workspace_operations VALUES ('m','owner','stop','','stopped','workspace',NULL,NULL,0)")
+        self.seen = Observation("stopped")
+        self.assertFalse(MODULE["Automation"](self.workspace).wake("42", "revision"))
+        self.values["HELIO_WORKSPACE_MODE"] = "always"
+        self.advance(1)
+        self.assertEqual(self.actions, [])
+
+    def test_changed_session_during_final_check_cancels_shutdown(self):
+        self.values["HELIO_AUTO_STOP"] = "enabled"
+        self.advance(1)
+        self.automation.idle_since -= 8 * 3600
+        with patch.object(self.automation, "probe", side_effect=[("", "one"), ("session", "two")]):
+            self.advance(1)
+        self.assertEqual(self.actions, [])

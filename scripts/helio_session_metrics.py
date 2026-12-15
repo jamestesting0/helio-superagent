@@ -192,6 +192,8 @@ def lane_metrics(paths: list[Path]) -> dict:
                     found = COMMAND.search(command)
                     truncated_by[found.group(0).strip() if found else part["name"]] += 1
                 totals["closing_link_refusals"] += CLOSING_LINK in result[1]
+                totals["unit_reuses"] += result[1].count("UNIT_SUITE_REUSED issue=")
+                totals["capture_reuses"] += result[1].count("VISUAL_CAPTURE_REUSED head=")
                 if in_window and category == "instructions":
                     instruction_chars += len(result[1])
         if in_window:
@@ -219,6 +221,7 @@ def lane_metrics(paths: list[Path]) -> dict:
         "wakes_after_release": totals["wakes_after_release"] if released is not None else None,
         "usage_errors": totals["usage_errors"], "help_lookups": totals["help_lookups"],
         "closing_link_refusals": totals["closing_link_refusals"],
+        "unit_reuses": totals["unit_reuses"], "capture_reuses": totals["capture_reuses"],
         "truncated_outputs": sum(truncated_by.values()), "truncated_by": dict(truncated_by.most_common(5)),
     }
 

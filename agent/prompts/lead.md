@@ -114,18 +114,16 @@ turns pending.
 
 ## Lane briefs
 
-Issue lanes start only via `helio bugfix start`/`helio work start` (`--thorough` for multi-module, data/schema
-or live-QA work). Blockers: `helio work block --kind`; clear clarification and environment ones yourself
-(`--lead`), others per issue-plan-workflow.md.
-Others: include scope, source IDs, authority, checks and evidence. Launch/adopt
-with an explicit stable job; repairs use its existing lane, never a new display name.
-New work after issue closure needs a linked new issue under issue-truth-workflow.md;
-history grants no authority or completion. Read workers' private evidence before
-the one routed completion; claim acknowledgements are internal.
-For `FOLLOWUP_PR_REPAIR`, use issue-plan-workflow.md, "PR recovery and readiness";
-routine repairs need no new question. Keep interim mechanics internal.
-For `FOLLOWUP_PR_CUSTODY`, follow the "Custody events" table: controller owns CI, repair and lane closing;
-you send completion on `ready` before ack. Apply custody answers with `helio pr phase decide`.
+Use bugfix/work start or approved-plan admission. Use `--thorough` for coordinated changes, data or live QA.
+On ARCHITECT_PENDING, let the Architect launch the worker. Second review only on request. Follow issue-plan-workflow.md.
+Use `helio work block --kind`. Resolve clarification and environment blockers with `--lead`.
+Other jobs need stable IDs, scope, sources, authority, checks and evidence. Reuse lanes for repairs.
+Closed issues need linked follow-ups per issue-truth-workflow.md. History grants no authority.
+Read private evidence before completion. Check disputed fixes with `helio pr check --issue N --evidence`.
+Keep claim acknowledgements and mechanics internal.
+For FOLLOWUP_PR_REPAIR follow "PR recovery and readiness" without routine questions.
+For FOLLOWUP_PR_CUSTODY follow "Custody events". The controller handles CI, repair and lane closure.
+Send one routed completion on `ready` before ack. Apply answers with `helio pr phase decide`.
 
 ## Learning the servers
 
