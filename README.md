@@ -1,48 +1,42 @@
 # Helio
 
-Helio helps the EloBot team investigate reports, review changes and approve
-releases from Discord. It keeps the request in a GitHub issue, opens a tested
-pull request and brings the decision back to the conversation.
+Helio turns Discord bug reports into tested pull requests for EloBot. The team
+can review a change in the same conversation and approve the exact revision
+to merge or deploy.
 
 [Setup](docs/setup.md) · [Operator guide](docs/operator-guide.md) · [Discord administration](docs/helio-admin.md) · [Architecture](docs/architecture.md)
 
-<p align="center">
-  <a href="docs/images/merge-approval.png"><img src="docs/images/merge-approval.png" width="640" alt="Helio asks whether to merge PR #84, shows the tested commit and passing checks, and offers Merge and Cancel buttons."></a>
-</p>
+## How the team works
 
-This repository contains the deployment kit for Helio, including the
-[maintained Dori fork](vendor/dori-mode/FORK.md), agent instructions, Discord
-integration and isolated runtime. The EloBot application lives in a separate
-repository.
+[![The Lead coordinates Discord requests, optional Architect reviews and four worker slots. The PR controller tracks CI and resumes the same worker for repairs.](docs/images/agent-team.svg)](docs/images/agent-team.svg)
 
-## From report to release
+Anyone can report a bug. The Lead checks the running revision and existing
+issues, then records the agreed scope in GitHub. Owners and trusted contributors
+can authorize implementation through PR creation. Small confirmed bugs qualify
+for [autofix](agent/runbooks/autofix-workflow.md) only with a regression test
+that fails before the fix and passes afterward.
 
-1. **Triage the request.** Anyone can report a problem. The Lead checks the
-   running revision and existing issues, asks for missing details and records
-   the agreed scope. Owners and trusted contributors can request implementation.
-   Small confirmed bugs can use a
-   [limited autofix path](agent/runbooks/autofix-workflow.md) that requires a
-   regression test to fail before the fix and pass afterward.
-2. **Choose an approach.** The [Architect](docs/operator-guide.md#architect-rollout-and-recovery)
-   checks repository guidance, existing components and related code paths.
-   By default, it reviews a sample of tasks privately while workers proceed.
-   In enforced mode, workers receive the design decision before starting.
-   A second review runs only on request.
-3. **Implement and verify.** Workers share a brief that separates requested
-   changes from examples and records what to preserve. Helio checks for
-   changed requirements at submission and compares saved UI expectations
-   with the actual Discord payload. Live beta testing runs on request.
-4. **Approve the exact revision.** An authorized implementation request covers
-   the work through the pull request. Helio asks for explicit approval to
-   merge or restart production and identifies the commit and checks involved.
+The [Architect](docs/operator-guide.md#architect-rollout-and-recovery) checks
+repository conventions, reusable components and related bugs. The default
+pilot reviews up to ten tasks per repository privately, without delaying workers.
+Enforced mode puts the design in the brief before dispatch. A second review
+runs only on request.
 
-## In Discord
+Each worker gets a Git worktree and a brief that separates examples from
+requirements and lists what to preserve. Helio checks for scope changes and
+compares the Discord payload with saved UI expectations before submission.
+
+The default limit is four concurrent workers. With [PR custody](agent/runbooks/issue-plan-workflow.md#pr-recovery-and-readiness)
+enabled, a worker releases its slot while CI runs. If a check needs a code fix,
+the controller resumes the same session.
+
+## Helio in Discord
 
 ### Preview a change
 
-For PR #84, the team wanted the match heading directly above a seven-image
-gallery. Helio showed the proposed layout and explained which interactions
-had been tested on an earlier beta build.
+[Offline previews](agent/runbooks/github-writing-workflow.md#visual-review)
+use EloBot’s message builders and sample data. For PR #84, Helio showed the
+heading above all seven images and identified what an earlier beta test covered.
 
 <details>
 <summary>View the gallery preview and verification notes</summary>
@@ -53,17 +47,19 @@ had been tested on an earlier beta build.
 
 </details>
 
-[Offline previews](agent/runbooks/github-writing-workflow.md#visual-review)
-use EloBot’s own message builders and sample data. On unchanged retries, Helio
-can reuse passing unit results and screen captures for up to 30 minutes.
-It renders the images again and rechecks authorization before publication.
+On unchanged retries, Helio can reuse passing unit results and screen captures
+for 30 minutes. It renders the images again and rechecks authorization before
+publishing the PR. Merging requires separate approval.
 
-### Test a change on Elo Beta
+<p align="center">
+  <a href="docs/images/merge-approval.png"><img src="docs/images/merge-approval.png" width="640" alt="Helio asks whether to merge PR #84, shows the tested commit and passing checks, and offers Merge and Cancel buttons."></a>
+</p>
 
-On request, Helio [runs the command in Discord](agent/runbooks/discord-qa-workflow.md#live-beta-testing)
-using a QA account and reports the revision it tested. For PR #91, Helio
-checked `/base view` on commit `13d7f99`. All three star rates fit on one
-line, and the Elo rating appeared as `1462` without a thousands separator.
+### Test on Elo Beta
+
+On request, Helio [tests in Discord](agent/runbooks/discord-qa-workflow.md#live-beta-testing)
+with a QA account. On PR #91 at `13d7f99`, `/base view` showed all three star
+rates on one line and displayed the Elo rating as `1462` without a comma.
 
 <details>
 <summary>View the live beta test for /base view</summary>
@@ -77,9 +73,8 @@ line, and the Elo rating appeared as `1462` without a thousands separator.
 ### Approve a merge and restart
 
 PR #91 changed after the beta test. Helio reported passing unit and integration
-tests for `0369c35` and asked the owner to approve both the merge and the
-production restart. After approval, Helio merged the PR and confirmed that
-EloBot was back online on `ee10ddc`.
+tests for `0369c35`. The owner approved the merge and restart. Helio then
+confirmed that EloBot was back online on `ee10ddc`.
 
 <p align="center">
   <a href="docs/images/merge-and-restart.svg"><img src="docs/images/merge-and-restart.svg" width="720" alt="Discord thread showing the release request, owner approval and confirmation that PR #91 was merged and EloBot restarted on ee10ddc."></a>
@@ -87,9 +82,8 @@ EloBot was back online on `ee10ddc`.
 
 ### Ask a follow-up question
 
-A season report counted 247 entries rated Great. When asked how many were
-Dragon Cliffs, Helio kept the same cutoff and found 36 such entries. It also
-explained why those entries could include repeated layouts.
+How many of the 247 Great-tier entries were Dragon Cliffs? Helio used the
+same season cutoff and found 36. The records could include repeat layouts.
 
 <details>
 <summary>View the season breakdown and follow-up</summary>
@@ -100,29 +94,33 @@ explained why those entries could include repeated layouts.
 
 ## Running Helio
 
-- **Discord controls.** Use `/status`, `/lanes`, `/trusted` and `/settings` in
-  private panels. Helio rechecks permissions on each action.
-- **[Workspace automation](docs/helio-admin.md#automatic-operation).** Choose Manual,
-  Automatic or Always on. In Automatic mode, eligible messages can wake Helio.
-  Idle shutdown defaults to observation only, with an eight-hour idle window.
-- **Conversation upkeep.** [Unanswered questions](docs/operator-guide.md#conversations)
-  close after 72 hours by default when the requester owes a reply. Work that
-  Helio still owes moves to review after seven days.
-- **Worker capacity.** The Lead coordinates up to four workers by default.
-  Idle workers can release their slot and resume later with their files and
-  session intact. A durable queue preserves waiting work across restarts.
-- **Isolation.** A dedicated Linux account, Bubblewrap and network restrictions
-  separate Helio from the host. Protected services handle beta maintenance
-  and production restarts without sharing their credentials with the agent.
+Use `/status`, `/lanes`, `/trusted` and `/settings` in private Discord panels.
+Helio rechecks permissions on each action.
+
+- [Workspace modes](docs/helio-admin.md#automatic-operation) include Manual,
+  Automatic and Always on. In Automatic mode, eligible messages wake Helio.
+  Idle shutdown starts in observation mode with an eight-hour window.
+- [Conversations](docs/operator-guide.md#conversations) waiting for a requester
+  close after 72 hours by default. If Helio owes the reply, the conversation
+  moves to review after seven days.
+- Idle workers can release their slots and resume with their files and sessions
+  intact. Queued work survives restarts.
+
+Helio runs under a dedicated Linux account with Bubblewrap and network
+restrictions. Separate services hold the credentials for beta maintenance
+and production restarts.
 
 ## Quick start
 
-Helio runs on **Windows with WSL Ubuntu 22.04 and systemd**. Follow the
-[setup guide](docs/setup.md) to install omo, herdr, Bun, Python 3.12, Node 24
-and the GitHub CLI, configure the Discord bot and provision the isolated account.
+This repository contains Helio’s deployment kit, including its
+[maintained Dori fork](vendor/dori-mode/FORK.md), agent instructions and
+Discord integration. EloBot lives in a separate repository.
 
-To create the configuration and preview the owner installation, run the
-following from the repository root.
+Follow the [setup guide](docs/setup.md) for Windows with WSL Ubuntu 22.04 and
+systemd. It covers omo, herdr, Bun, Python 3.12, Node 24, the GitHub CLI,
+the Discord bot and the isolated account.
+
+From the repository root, create the configuration and preview the owner installation.
 
 ```sh
 python3 scripts/helio_config.py init
@@ -130,10 +128,10 @@ python3 scripts/helio_config.py init
 python3 scripts/install.py --profile owner
 ```
 
-Review the proposed changes before running `python3 scripts/install.py --profile owner --apply`.
-Complete the isolated runtime and service setup before the first `helio start`.
-Run `helio doctor` from another terminal to check readiness.
-See [`helio.env.example`](helio.env.example) for the available settings.
+Check the settings in [`helio.env.example`](helio.env.example) and review the
+proposed changes before running `python3 scripts/install.py --profile owner --apply`. Finish
+the isolated runtime and service setup before the first `helio start`.
+Check readiness with `helio doctor` in another terminal.
 
 | Command | Purpose |
 |---|---|
@@ -171,6 +169,8 @@ See [`helio.env.example`](helio.env.example) for the available settings.
 
 ## Testing
 
+The offline suites use disposable state and leave live Discord and production untouched.
+
 ```sh
 PYTHONDONTWRITEBYTECODE=1 ~/PythonProjects/elo-bot/.venv/bin/python -m unittest discover -s tests
 (cd discord-inbound && bun test --timeout 60000)
@@ -194,8 +194,4 @@ PYTHONDONTWRITEBYTECODE=1 ~/PythonProjects/elo-bot/.venv/bin/python -m unittest 
 
 </details>
 
-Offline suites use disposable state and never touch live Discord or production
-services.
-
-Credentials, runtime state and the private `memory/` snapshot stay local and
-must never be committed.
+Keep credentials, runtime state and the private `memory/` snapshot out of Git.

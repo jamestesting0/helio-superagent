@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="912" height="500" viewBox="0 0 912 500" role="img" aria-labelledby="title description">
+  <title id="title">Helio agent team</title>
+  <desc id="description">The Lead handles requests and approvals in Discord, consults an optional read-only Architect and dispatches tasks to up to four workers by default. With PR custody enabled, the controller watches GitHub checks and resumes the same worker for repairs.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#111d32"/><stop offset="1" stop-color="#090f1c"/>
+    </linearGradient>
+    <linearGradient id="lead" x2="0" y2="1">
+      <stop stop-color="#233e67"/><stop offset="1" stop-color="#162940"/>
+    </linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="6" cy="6" r="1" fill="#809ecb" opacity=".16"/>
+    </pattern>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse">
+      <path d="M1 1 6 4 1 7" fill="none" stroke="#85bbff" stroke-width="1.5" stroke-linejoin="round"/>
+    </marker>
+    <marker id="back" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M1 1 6 4 1 7" fill="none" stroke="#52debc" stroke-width="1.5" stroke-linejoin="round"/>
+    </marker>
+    <g id="terminal">
+      <rect width="189" height="60" rx="10" fill="#102b30" stroke="#32625f"/>
+      <path d="m19 22 9 8-9 8m14 0h11" fill="none" stroke="#52debc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <style>
+      text {font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;fill:#f4f8ff}
+      .role {font-size:24px;font-weight:650}
+      .note {font-size:18px;fill:#c0ccdf}
+      .worker {font-size:20px;font-weight:600;fill:#dcfff6}
+      .route {font-size:16px;font-weight:600;fill:#a5cdff}
+      .icon {fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+      .flow {fill:none;stroke:#85bbff;stroke-width:2;marker-end:url(#arrow)}
+    </style>
+  </defs>
+
+  <rect width="912" height="500" rx="20" fill="url(#background)"/>
+  <rect width="912" height="500" rx="20" fill="url(#grid)"/>
+
+  <!-- Requests and decisions -->
+  <g transform="translate(30 28)">
+    <rect width="244" height="108" rx="14" fill="#18243a" stroke="#41516c"/>
+    <path class="icon" stroke="#a8bdff" d="M25 25h23a4 4 0 0 1 4 4v13a4 4 0 0 1-4 4H35l-9 7v-7h-1a4 4 0 0 1-4-4V29a4 4 0 0 1 4-4Zm4 8h15m-15 6h9"/>
+    <text class="role" x="67" y="46">Discord</text>
+    <text class="note" x="21" y="82">Requests &amp; approvals</text>
+  </g>
+  <path class="flow" d="M283 82h42" marker-start="url(#arrow)"/>
+  <g transform="translate(334 28)">
+    <rect width="244" height="108" rx="14" fill="url(#lead)" stroke="#77baff" stroke-width="2"/>
+    <g class="icon" stroke="#93c9ff">
+      <circle cx="37" cy="26" r="5"/><circle cx="26" cy="48" r="5"/><circle cx="48" cy="48" r="5"/>
+      <path d="M37 31v6M26 43v-6h22v6"/>
+    </g>
+    <text class="role" x="67" y="46">Lead</text>
+    <text class="note" x="21" y="82">Scope &amp; dispatch</text>
+  </g>
+  <path d="M586 82h44" fill="none" stroke="#bc9cff" stroke-width="2" stroke-dasharray="6 5"/>
+  <g transform="translate(638 28)">
+    <rect width="244" height="108" rx="14" fill="#231f39" stroke="#7257a5"/>
+    <path class="icon" stroke="#c3a6ff" d="m21 31 16-9 16 9-16 9Zm0 7 16 9 16-9m-32 7 16 9 16-9"/>
+    <text class="role" x="67" y="46">Architect</text>
+    <text class="note" x="21" y="82">Read-only review</text>
+  </g>
+
+  <!-- Each slot runs a separate task session. -->
+  <path class="flow" d="M456 136v60"/>
+  <text class="route" x="470" y="172">Issue brief</text>
+  <g transform="translate(30 204)">
+    <rect width="852" height="140" rx="15" fill="#101f2c" stroke="#32545f"/>
+    <text class="role" x="24" y="39">Worker pool</text>
+    <text class="note" x="828" y="38" text-anchor="end">One Git worktree per task</text>
+    <g transform="translate(24 58)">
+      <use href="#terminal"/><text class="worker" x="62" y="37">Worker 1</text>
+      <use href="#terminal" x="205"/><text class="worker" x="267" y="37">Worker 2</text>
+      <use href="#terminal" x="410"/><text class="worker" x="472" y="37">Worker 3</text>
+      <use href="#terminal" x="615"/><text class="worker" x="677" y="37">Worker 4</text>
+    </g>
+  </g>
+
+  <!-- PR custody lets a worker release its slot while CI runs. -->
+  <path class="flow" d="M149 344v62"/>
+  <text class="route" x="164" y="382">PR &amp; test results</text>
+  <path d="M763 414v-62" stroke="#52debc" stroke-width="2" marker-end="url(#back)"/>
+  <text class="route" x="748" y="382" text-anchor="end" style="fill:#72ebcd">Resume for repair</text>
+  <g transform="translate(30 414)">
+    <rect width="852" height="62" rx="13" fill="#172538" stroke="#41516c"/>
+    <g class="icon" stroke="#93c9ff">
+      <circle cx="28" cy="20" r="4"/><circle cx="28" cy="42" r="4"/><circle cx="48" cy="42" r="4"/>
+      <path d="M28 24v14m20 0V26q0-6-6-6h-5m5-5-5 5 5 5"/>
+    </g>
+    <text class="role" x="69" y="39">PR controller</text>
+    <text class="note" x="828" y="38" text-anchor="end">Tracks CI after the worker releases its slot</text>
+  </g>
+</svg>
