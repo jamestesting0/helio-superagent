@@ -94,8 +94,16 @@ same season cutoff and found 36. The records could include repeat layouts.
 
 ## Running Helio
 
-Use `/status`, `/lanes`, `/trusted` and `/settings` in private Discord panels.
-Helio rechecks permissions on each action.
+Use `/status` to check the Lead and Architect, then `/lanes list` to see
+which issues workers are handling. Only you can see your panel. Helio
+rechecks permissions on every action.
+
+<p align="center">
+  <a href="docs/images/slash-status.png"><img src="docs/images/slash-status.png" width="412" alt="The /status panel shows a verified Lead, an Architect designing a change for issue #93, and Start, Stop and Refresh controls."></a>
+  <a href="docs/images/slash-lanes.png"><img src="docs/images/slash-lanes.png" width="412" alt="The /lanes list panel shows two working lanes and one hibernated lane, with issue links, filters and a menu to open a lane."></a>
+  <br>
+  <em>Offline previews with sample data · <a href="docs/helio-admin.md">All slash commands</a></em>
+</p>
 
 - [Workspace modes](docs/helio-admin.md#automatic-operation) include Manual,
   Automatic and Always on. In Automatic mode, eligible messages wake Helio.
