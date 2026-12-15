@@ -96,6 +96,35 @@ def guidance(number: int) -> str:
                          if item["scope"] in ("global", "project", f"issue:{number}"))
 
 
+def relevant_change(revision: str, current_main: str, result: dict) -> bool:
+    """Return True if moving main from `revision` to `current_main` may affect this design (fail closed)."""
+    if not revision:
+        return True
+    if current_main == revision:
+        return False
+    refs = result.get("references") or []
+    referenced = {str(ref).split(":", 1)[0] for ref in refs if ":" in str(ref)}
+    if not referenced:
+        return True
+    try:
+        raw = git("diff", "--name-only", "--no-renames", "-z", f"{revision}..{current_main}")
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return True
+    changed = [path for path in raw.split("\0") if path]
+    if not changed:
+        return True
+    ref_dirs = {Path(path).parent for path in referenced if Path(path).parent != Path(".")}
+    manifests = {"pyproject.toml", "uv.lock", "poetry.lock", "Pipfile.lock", "setup.py", "setup.cfg"}
+    for path in changed:
+        p = Path(path)
+        name = p.name
+        if (path in referenced or p.parent in ref_dirs or any(p.is_relative_to(d) for d in ref_dirs)
+                or name == "AGENTS.md" or path.startswith("docs/") or name in manifests
+                or (name.startswith("requirements") and name.endswith(".txt"))):
+            return True
+    return False
+
+
 def dispatch(row: dict) -> None:
     task = LANE["Task"](**json.loads(row["task"]))
     result = json.loads(row["result"])
@@ -103,7 +132,8 @@ def dispatch(row: dict) -> None:
         result = {}
     if result:
         git("fetch", "--quiet", "origin", "main")
-        if git("rev-parse", "origin/main") != row["revision"] or result["guidance"] != P["ISSUES"]["digest"](guidance(task.issue)):
+        current_main = git("rev-parse", "origin/main")
+        if relevant_change(row["revision"], current_main, result) or result["guidance"] != P["ISSUES"]["digest"](guidance(task.issue)):
             raise Superseded("Main or applicable guidance changed. Reconcile the saved design.")
         task = replace(task, design=LANE["design_text"](task.issue, result, row["revision"], row["scope"]),
                        design_revision=row["revision"], design_scope=row["scope"])
@@ -169,42 +199,100 @@ def process(row: dict) -> None:
     A["update"](STATE, row, status, result=json.dumps(result), revision=revision)
 
 
-def drain() -> None:
-    # Kernel lease releases on process exit. Never hold a SQLite transaction across model or network I/O.
-    STATE.mkdir(parents=True, exist_ok=True)
-    with (STATE / "architect.lock").open("a") as lock:
+ARCHITECT_SLOTS = 2
+
+
+def _acquire_slot(state: Path):
+    for slot in range(ARCHITECT_SLOTS):
+        fh = (state / f"architect-slot-{slot}.lock").open("a")
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
         except BlockingIOError:
-            return
+            fh.close()
+    return None
+
+
+def _claim_job(state: Path, row: dict):
+    locks = state / "architect-locks"
+    locks.mkdir(parents=True, exist_ok=True, mode=0o700)
+    safe_req = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in str(row["request"]))[:64]
+    fh = (locks / f"job-{row['issue']}-{safe_req}.lock").open("a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except BlockingIOError:
+        fh.close()
+        return None
+
+
+def drain() -> None:
+    # Kernel leases release on process exit. Up to two read-only Architect reviews may run concurrently,
+    # while per-job locks prevent two workers from colliding or falsely marking a live review interrupted.
+    STATE.mkdir(parents=True, exist_ok=True)
+    slot_lock = _acquire_slot(STATE)
+    if slot_lock is None:
+        return
+    try:
         while True:
             # One prepared design can wait behind busy workers. Assessments do not consume a worker.
             queue = STATE / "launch-queue.json"
             queued = json.loads(queue.read_text()) if queue.exists() else []
             capacity = "AND (mode!='enforced' OR status!='queued')" if queued else ""
             jobs = A["rows"](STATE, REPO, f"""status IN ('queued','designing','handoff') {capacity}
-                ORDER BY status='handoff' DESC, (priority='owner' OR created<=?) DESC,created LIMIT 1""",
+                ORDER BY status='handoff' DESC, (priority='owner' OR created<=?) DESC,created LIMIT 8""",
                 (time.time() - 180,))
             if not jobs:
                 return
-            row = jobs[0]
-            if row["status"] == "designing" and row["mode"] == "requested":
-                A["update"](STATE, row, "unavailable", detail="Interrupted assessment. Check before requesting another.")
+            claimed_row = None
+            job_lock = None
+            for candidate_row in jobs:
+                lock = _claim_job(STATE, candidate_row)
+                if lock is None:
+                    continue  # another live Architect slot owns this job right now
+                current_rows = A["rows"](STATE, REPO, "issue=? AND request=? AND status=? AND updated=?",
+                                         (candidate_row["issue"], candidate_row["request"],
+                                          candidate_row["status"], candidate_row["updated"]))
+                if not current_rows:
+                    lock.close()
+                    continue  # another slot transitioned this job while we waited to claim it
+                candidate_row = current_rows[0]
+                if candidate_row["status"] == "designing" and candidate_row["mode"] == "requested":
+                    try:
+                        A["update"](STATE, candidate_row, "unavailable", detail="Interrupted assessment. Check before requesting another.")
+                    finally:
+                        lock.close()
+                    claimed_row = "continued"
+                    break
+                if candidate_row["status"] == "queued":
+                    if not A["update"](STATE, candidate_row, "designing"):
+                        lock.close()
+                        continue
+                    found = A["rows"](STATE, REPO, "issue=? AND request=? AND status='designing'",
+                                      (candidate_row["issue"], candidate_row["request"]))
+                    if not found:
+                        lock.close()
+                        continue
+                    claimed_row, job_lock = found[0], lock
+                    break
+                claimed_row, job_lock = candidate_row, lock
+                break
+            if claimed_row == "continued":
                 continue
-            if row["status"] == "queued":
-                if not A["update"](STATE, row, "designing"):
-                    continue
-                found = A["rows"](STATE, REPO, "issue=? AND request=? AND status='designing'", (row["issue"], row["request"]))
-                if not found:
-                    continue
-                row = found[0]
+            if claimed_row is None or job_lock is None:
+                return
             try:
-                process(row)
-            except Superseded as error:
-                A["update"](STATE, row, "superseded", detail=str(error))
-            except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError) as error:
-                status = "dispatch_failed" if row["status"] == "handoff" else "unavailable"
-                A["update"](STATE, row, status, detail=f"{type(error).__name__} during {row['status']}")
+                try:
+                    process(claimed_row)
+                except Superseded as error:
+                    A["update"](STATE, claimed_row, "superseded", detail=str(error))
+                except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError) as error:
+                    status = "dispatch_failed" if claimed_row["status"] == "handoff" else "unavailable"
+                    A["update"](STATE, claimed_row, status, detail=f"{type(error).__name__} during {claimed_row['status']}")
+            finally:
+                job_lock.close()
+    finally:
+        slot_lock.close()
 
 
 def request(args) -> None:
@@ -285,8 +373,10 @@ def main() -> None:
             raise Superseded("Brief has been superseded")
         check(rows[0])
         git("fetch", "--quiet", "origin", "main")
-        if (git("rev-parse", "origin/main") != args.revision or
-                json.loads(rows[0]["result"])["guidance"] != P["ISSUES"]["digest"](guidance(args.issue))):
+        current_main = git("rev-parse", "origin/main")
+        saved_result = json.loads(rows[0]["result"])
+        if (relevant_change(args.revision, current_main, saved_result) or
+                saved_result["guidance"] != P["ISSUES"]["digest"](guidance(args.issue))):
             A["update"](STATE, rows[0], "ready", summary="", synced=0, detail="Earlier design · refresh with Lead")
             P["ISSUES"]["SYNC"]["schedule"](REPO, args.issue)
             print("ARCHITECT_STALE Discard the design. Reconcile current main and guidance with the Lead before editing.")

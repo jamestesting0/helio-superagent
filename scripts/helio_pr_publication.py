@@ -48,13 +48,14 @@ def identity(pull: dict, change: dict, landed: bool = False) -> None:
 
 
 LINK_READS, LINK_DELAY = 6, 5.0
+LINK_DELAYS = (1.0, 2.0, 3.0, 5.0, 5.0, 5.0)
 pause = time.sleep
 
 
 def settle_link(store: Store, change: dict, pull: dict) -> dict:
     """GitHub can lag when adding or removing this task's closing link. Never wait on a different issue."""
     body = pull.get("body") or ""
-    for _ in range(LINK_READS):
+    for attempt in range(LINK_READS):
         try:
             marker = LINK["parse"](body)
         except LINK["Refused"]:
@@ -63,7 +64,8 @@ def settle_link(store: Store, change: dict, pull: dict) -> dict:
         if (len(LINK["MARKER"].findall(body)) != 1 or marker is None or marker.issue != change["issue"]
                 or links != (set() if marker.complete else {marker.issue})):
             return pull
-        pause(LINK_DELAY)
+        delay = LINK_DELAYS[attempt] if attempt < len(LINK_DELAYS) else LINK_DELAY
+        pause(min(delay, LINK_DELAY))
         pull = view(store, change["url"])
         identity(pull, change)
         if (pull.get("body") or "") != body:

@@ -184,7 +184,8 @@ class Case(unittest.TestCase):
                                 ("failure" if conclusion != "success" and index == 0 else "success")}]}
                     for index, name in enumerate(self.gh.jobs)]
             return json.dumps({"status": "completed", "conclusion": conclusion, "headSha": record["headSha"],
-                               "attempt": record["attempt"], "jobs": jobs})
+                               "attempt": record["attempt"], "jobs": jobs,
+                               "event": record.get("event", "workflow_dispatch")})
         if args[:2] == ["run", "rerun"]:
             record = next(r for r in self.gh.runs if r["databaseId"] == int(args[2]))
             record["attempt"] += 1
@@ -192,6 +193,18 @@ class Case(unittest.TestCase):
             return ""
         if args[0] == "api":
             path = next(a for a in args if a.startswith("repos/"))
+            if "/actions/runs/" in path:
+                run_id = int(path.rsplit("/", 1)[1])
+                record = next(r for r in self.gh.runs if r["databaseId"] == run_id)
+                pr_num = record.get("pr")
+                if pr_num is None:
+                    pr_num = next((n for n, p in self.gh.pulls.items() if p["headRefName"] == record.get("branch")), None)
+                base_ref = record.get("base_ref", "main")
+                base_sha = record.get("base_sha", self.gh.sha("main"))
+                prs = ([{"number": pr_num, "head": {"sha": record["headSha"]},
+                         "base": {"ref": base_ref, "sha": base_sha}}] if pr_num is not None else [])
+                return json.dumps({"id": run_id, "event": record.get("event", "workflow_dispatch"),
+                                   "head_sha": record["headSha"], "pull_requests": prs})
             if path.endswith("/branches/main"):
                 return self.gh.sha("main")
             if "/compare/" in path:
@@ -780,6 +793,125 @@ class MergeTrainTests(Case):
         self.assertEqual(TRAIN["frozen"](self.state, REPO), {"helio/issue-18"})
         TRAIN["save"](self.world, {**train, "status": "done"})
         self.assertEqual(TRAIN["frozen"](self.state, REPO), set())
+
+    def test_single_up_to_date_pr_reuses_fresh_green_pr_ci_and_skips_push(self):
+        head = self.gh.open_pr(18, "a.py", "x = 18\n")
+        created = datetime.datetime.fromtimestamp(self.clock[0] - 60, datetime.timezone.utc).isoformat()
+        pr_run = {"databaseId": 777, "headSha": head, "branch": "helio/issue-18", "attempt": 1,
+                  "status": "completed", "conclusion": "success", "createdAt": created, "event": "pull_request"}
+        self.gh.runs.append(pr_run)
+        orig_command = self.command
+        def command_with_pr_ci(argv, cwd=None, input=None, ok=(0,)):
+            if argv[:3] == ["gh", "run", "list"] and "--event" in argv and argv[argv.index("--event") + 1] == "pull_request":
+                self.calls.append(argv)
+                branch = argv[argv.index("--branch") + 1]
+                return json.dumps([r for r in self.gh.runs if r["branch"] == branch and r.get("event") == "pull_request"])
+            return orig_command(argv, cwd=cwd, input=input, ok=ok)
+        self.world.run = command_with_pr_ci
+        ready = self.plan(18, restart=False)
+        self.assertEqual(ready["run"], 777)
+        self.assertFalse(any(c[:3] == ["gh", "workflow", "run"] for c in self.calls))
+        self.assertFalse(any(c[:2] == ["git", "push"] for c in self.calls))
+        train = TRAIN["load"](self.world, ready["id"])
+        self.assertTrue(train["ci"].get("reused_pr_ci"))
+        self.approve(ready["id"])
+        done = json.loads(TRAIN["run"](self.world, ready["id"])[-1].split(" ", 1)[1])
+        self.assertEqual(done["merged"], [18])
+        # Marker file is queued for async refresh instead of blocking finish().
+        self.assertTrue((self.state / "worktree-refresh-due").is_file())
+        self.assertFalse(any(c[:3] == ["gh", "api", "-X"] for c in self.calls))
+
+    def test_pr_ci_fast_path_rejects_behind_main_stale_multi_pr_and_missing_shard(self):
+        head = self.gh.open_pr(18, "a.py", "x = 18\n")
+        orig_command = self.command
+        def command_with_pr_ci(argv, cwd=None, input=None, ok=(0,)):
+            if argv[:3] == ["gh", "run", "list"] and "--event" in argv and argv[argv.index("--event") + 1] == "pull_request":
+                self.calls.append(argv)
+                branch = argv[argv.index("--branch") + 1]
+                return json.dumps([r for r in self.gh.runs if r["branch"] == branch and r.get("event") == "pull_request"])
+            return orig_command(argv, cwd=cwd, input=input, ok=ok)
+        self.world.run = command_with_pr_ci
+        # 1. Stale PR CI (>24h) is rejected.
+        stale = datetime.datetime.fromtimestamp(self.clock[0] - 25 * 3600, datetime.timezone.utc).isoformat()
+        self.gh.runs.append({"databaseId": 701, "headSha": head, "branch": "helio/issue-18", "attempt": 1,
+                             "status": "completed", "conclusion": "success", "createdAt": stale, "event": "pull_request"})
+        self.plan(18, restart=False)
+        self.assertEqual(sum(1 for c in self.calls if c[:3] == ["gh", "workflow", "run"]), 1)
+        # 2. Behind main is rejected even with fresh PR CI.
+        self.calls.clear()
+        fresh = datetime.datetime.fromtimestamp(self.clock[0] - 60, datetime.timezone.utc).isoformat()
+        self.gh.runs = [{"databaseId": 702, "headSha": head, "branch": "helio/issue-18", "attempt": 1,
+                         "status": "completed", "conclusion": "success", "createdAt": fresh, "event": "pull_request"}]
+        self.gh.push_main("other.py", "o = 1\n")
+        self.plan(18, restart=False)
+        self.assertEqual(sum(1 for c in self.calls if c[:3] == ["gh", "workflow", "run"]), 1)
+        # 3. Missing required job shard is rejected.
+        self.calls.clear()
+        head2 = self.gh.open_pr(19, "b.py", "y = 19\n")
+        self.gh.runs = [{"databaseId": 703, "headSha": head2, "branch": "helio/issue-19", "attempt": 1,
+                         "status": "completed", "conclusion": "success", "createdAt": fresh, "event": "pull_request"}]
+        self.gh.jobs = ("Unit tests",)
+        blocked = self.plan(19, restart=False)
+        self.assertIn("CI did not run Integration tests", blocked["reason"])
+        self.assertEqual(sum(1 for c in self.calls if c[:3] == ["gh", "workflow", "run"]), 1)
+        # 4. A previously pushed train keeps pushed=True across a later PR-CI-reusing rebuild so delete_branch cleans up.
+        self.calls.clear()
+        self.gh.jobs = ("Unit tests", "Integration tests (1/2)", "Integration tests (2/2)")
+        head3 = self.gh.open_pr(20, "c.py", "z = 20\n")
+        self.gh.runs = [{"databaseId": 704, "headSha": head3, "branch": "helio/issue-20", "attempt": 1,
+                         "status": "completed", "conclusion": "success", "createdAt": fresh, "event": "pull_request"}]
+        train = {"id": "prev-push", "repo": REPO, "base": self.gh.sha("main"), "branch": "helio-merge/prev-push",
+                 "members": [{"pr": 20, "head": head3, "branch": "helio/issue-20", "title": "PR #20"}],
+                 "excluded": [], "pushed": True}
+        TRAIN["build"](self.world, train)
+        self.assertTrue(train["ci"].get("reused_pr_ci"))
+        self.assertTrue(train["pushed"])
+        TRAIN["delete_branch"](self.world, train)
+        self.assertTrue(any(c[:3] == ["gh", "api", "-X"] for c in self.calls))
+        # 5. A PR CI run whose base_ref was not main (retargeted PR) is rejected.
+        self.calls.clear()
+        head4 = self.gh.open_pr(21, "d.py", "w = 21\n")
+        self.gh.runs = [{"databaseId": 705, "headSha": head4, "branch": "helio/issue-21", "attempt": 1,
+                         "status": "completed", "conclusion": "success", "createdAt": fresh,
+                         "event": "pull_request", "base_ref": "feature-other"}]
+        self.plan(21, restart=False)
+        self.assertEqual(sum(1 for c in self.calls if c[:3] == ["gh", "workflow", "run"]), 1)
+
+    def test_restart_skips_observe_when_broker_already_observed_login_and_tip(self):
+        self.gh.open_pr(18, "a.py", "x = 18\n")
+        ready = self.plan(18)
+        self.approve(ready["id"])
+        observe_calls = []
+        self.world.release["observe"] = lambda inv: observe_calls.append(inv) or self.observe(inv)
+        def fast_exchange(req):
+            self.restarts.append(req)
+            tip = self.gh.sha("main")
+            return {"status": "restarted", "invocation": "inv-fast", "bot_login_verified": True,
+                    "observation": {"running_revision": tip, "login_evidence": "observed", "active": True}}
+        self.world.release["exchange"] = fast_exchange
+        done = json.loads(TRAIN["run"](self.world, ready["id"])[-1].split(" ", 1)[1])
+        self.assertIn("is back online", done["message"])
+        self.assertEqual(observe_calls, [])
+
+    def test_broker_matches_prefers_local_version_action(self):
+        calls = []
+        expected = TRAIN["expected_broker_version"]()
+        class FakeReleaseError(Exception):
+            pass
+        FakeReleaseError.__name__ = "ReleaseError"
+        def exchange(req, **kw):
+            calls.append(req["action"])
+            return {"broker_version": expected}
+        self.assertTrue(TRAIN["broker_matches"]({"exchange": exchange}))
+        self.assertEqual(calls, ["version"])
+        calls.clear()
+        def old_exchange(req, **kw):
+            calls.append(req["action"])
+            if req["action"] == "version":
+                raise FakeReleaseError("unsupported action")
+            return {"broker_version": expected}
+        self.assertTrue(TRAIN["broker_matches"]({"exchange": old_exchange}))
+        self.assertEqual(calls, ["version", "inspect"])
 
 
 if __name__ == "__main__":

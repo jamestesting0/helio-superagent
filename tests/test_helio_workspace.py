@@ -144,6 +144,64 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(self.workspace.action("start", OWNER, "warm"), "running")
             self.assertEqual(commands, ["helio start"])
 
+    def test_observe_reports_starting_when_pane_has_only_shell_and_lead_lock_is_held(self):
+        # Gate review: when lead pane exists with only its shell_pid while helio start holds lead.lock,
+        # observe() must still report "starting", never "idle".
+        import fcntl, os, types
+        scope = self.root / "cgroup.procs"
+        scope.write_text("999999\n")
+        payload = MODULE["json"].dumps({
+            "pane": "w1:p1", "generation": "gen1",
+            "info": {"shell_pid": 42, "foreground_processes": [{"pid": 42, "argv": ["-bash"]}]},
+            "locked": True,
+        })
+        proc_result = subprocess.CompletedProcess(["nsenter"], 0, payload, "")
+        real_read_bytes = Path.read_bytes
+        real_stat = Path.stat
+        fake_cmd = b"\0".join([b"/usr/bin/python3", b"-I", os.fsencode(HOST["LAUNCHER"]), b"--start", b""])
+        def fake_read_bytes(p):
+            return fake_cmd if str(p) == "/proc/999999/cmdline" else real_read_bytes(p)
+        def fake_stat(p, *a, **k):
+            return types.SimpleNamespace(st_uid=0) if str(p) == "/proc/999999" else real_stat(p, *a, **k)
+        with (patch.dict(HOST, {
+                "SCOPE": scope,
+                "process": lambda pid: WORKSPACE,
+                "runtime_command": lambda argv, **kw: proc_result,
+              }), patch.object(Path, "read_bytes", fake_read_bytes), patch.object(Path, "stat", fake_stat)):
+            obs = MODULE["observe"]()
+        self.assertEqual(obs.state, "starting")
+        self.assertEqual(obs.lead, "gen1")
+        # Also verify OBSERVE_SCRIPT itself checks lead.lock even when pane info is present.
+        state_dir = self.root / "state"
+        state_dir.mkdir()
+        (state_dir / "lead-pane").write_text("w1:p1\n")
+        (state_dir / "lead-start.json").write_text('{"at":"2026-12-15"}\n')
+        fake_herdr = self.root / "fake-herdr"
+        fake_herdr.write_text(
+            "#!/usr/bin/env python3\nimport json, sys\n"
+            "if sys.argv[2] == 'list': print(json.dumps({'result': {'panes': [{'pane_id': 'w1:p1'}]}}))\n"
+            "else: print(json.dumps({'result': {'process_info': {'shell_pid': 42, 'foreground_processes': [{'pid': 42, 'argv': ['-bash']}]}}}))\n"
+        )
+        fake_herdr.chmod(0o755)
+        script = (HOST["OBSERVE_SCRIPT"]
+                  .replace("/home/james/.local/bin/herdr", str(fake_herdr))
+                  .replace("/home/james/.dori/elobot/state", str(state_dir)))
+        with (state_dir / "lead.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            out = subprocess.run([__import__("sys").executable, "-I", "-B", "-c", script],
+                                 capture_output=True, text=True, check=True)
+        parsed = MODULE["json"].loads(out.stdout)
+        self.assertIsInstance(parsed["info"], dict)
+        self.assertTrue(parsed["locked"])
+        # Symlinks and FIFOs in agent-owned state_dir are safely ignored without blocking.
+        outside = self.root / "secret.txt"
+        outside.write_text("w9:p9\n")
+        (state_dir / "lead-pane").unlink()
+        (state_dir / "lead-pane").symlink_to(outside)
+        out2 = subprocess.run([__import__("sys").executable, "-I", "-B", "-c", script],
+                              capture_output=True, text=True, check=True)
+        self.assertEqual(MODULE["json"].loads(out2.stdout)["pane"], "")
+
 
 class AutomationTests(unittest.TestCase):
     def setUp(self):

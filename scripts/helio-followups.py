@@ -23,6 +23,7 @@ import runpy
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -31,6 +32,12 @@ PROJECT = os.environ.get("HELIO_PROJECT", str(Path.home() / "PythonProjects/elo-
 STATE = Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state")))
 KINDS = ("bug", "qol", "feature")
 DELIVERY = runpy.run_path(str(Path(__file__).with_name("helio_followup_delivery.py")))
+_PRINT_LOCK = threading.Lock()
+
+
+def emit_line(text: str) -> None:
+    with _PRINT_LOCK:
+        print(text, flush=True)
 
 
 def read_stamp() -> str:
@@ -174,7 +181,7 @@ def news(row: tuple, head_cache: dict) -> dict | None:
 def check(db: sqlite3.Connection, include_announced: bool, observation: dict | None = None) -> int:
     pending = db.execute("SELECT count(*) FROM followups WHERE repo = ? AND status = 'announced'", (REPO,)).fetchone()[0]
     if pending:
-        print(f'FOLLOWUP_PENDING count={pending} read="helio followups list"', flush=True)
+        emit_line(f'FOLLOWUP_PENDING count={pending} read="helio followups list"')
     statuses = ("open", "announced") if include_announced else ("open",)
     rows = db.execute(f"SELECT issue, anchor_message_id, kind, created_at FROM followups WHERE repo = ? AND status IN ({','.join('?' * len(statuses))}) AND (status = 'open' OR announcement IS NULL) ORDER BY created_at",
                       (REPO, *statuses)).fetchall()
@@ -187,7 +194,7 @@ def check(db: sqlite3.Connection, include_announced: bool, observation: dict | N
             event = news(row, head_cache)
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             failed += 1
-            print(f"FOLLOWUP_WARN issue={row[0]} check unavailable: {error}".replace("\n", " ")[:1000], flush=True)
+            emit_line(f"FOLLOWUP_WARN issue={row[0]} check unavailable: {error}".replace("\n", " ")[:1000])
             continue
         if event and event["event"] == "FOLLOWUP_ALREADY_CLOSED":
             # Closed before Helio linked it: the linking reply already stated the outcome, so nobody is told twice.
@@ -208,24 +215,34 @@ def check(db: sqlite3.Connection, include_announced: bool, observation: dict | N
             db.commit()
             sync = runpy.run_path(str(Path(__file__).with_name("helio_issue_sync.py")))
             sync["schedule"](REPO, row[0])
-            print(f"{prefix} {encoded}", flush=True)
+            emit_line(f"{prefix} {encoded}")
     return 1 if failed else 0
 
 
-def check_prs(custody_seen: set[str] | None = None) -> None:
+def check_prs(custody_seen: set[str] | None = None, *, observation: dict | None = None,
+              cycle_cache: dict | None = None) -> None:
     readiness = runpy.run_path(str(Path(__file__).with_name("helio_pr_readiness.py")))
     recovery = runpy.run_path(str(Path(__file__).with_name("helio_pr_recovery.py")))
     issues = runpy.run_path(str(Path(__file__).with_name("helio_issues.py")))
+    cache = cycle_cache if cycle_cache is not None else {}
+    if "open_pulls" not in cache:
+        try:
+            cache["open_pulls"] = json.loads(run(
+                ["gh", "pr", "list", "--repo", REPO, "--state", "open", "--base", "main", "--limit", "10000",
+                 "--json", readiness["FIELDS"] + ",labels"]))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            pass  # Individual consumers handle and report GitHub unavailability cleanly.
     store = issues["Issues"](REPO, STATE, command=lambda argv, _stdin=None: run(argv))
-    for line in recovery["watch"](store, run, custody_seen if custody_seen is not None else set()):
-        print(line, flush=True)
-    for line in readiness["watch"](REPO, run, set(recovery["S"]["issues"](store))):
-        print(line, flush=True)
+    for line in recovery["watch"](store, run, custody_seen if custody_seen is not None else set(), cycle_cache=cache):
+        emit_line(line)
+    for line in readiness["watch"](REPO, run, set(recovery["S"]["issues"](store)),
+                                   pulls=cache.get("open_pulls"), base=cache.get("main_sha")):
+        emit_line(line)
     for line in runpy.run_path(str(Path(__file__).with_name("helio_merge_train.py")))["followups"](
-            STATE, REPO, lambda number: readiness["check"](REPO, number, run)):
-        print(line, flush=True)
+            STATE, REPO, lambda number: readiness["check"](REPO, number, run), observation=observation):
+        emit_line(line)
     for line in runpy.run_path(str(Path(__file__).with_name("helio_obligations.py")))["surface"](STATE, REPO):
-        print(line[:1000], flush=True)
+        emit_line(line[:1000])
 
 
 ACTIVE_LANE = frozenset(("working", "paused", "done-claimed", "not-done"))
@@ -281,10 +298,10 @@ def recent_checks(state: Path, repo: str, seen: set[str], schedule: dict, now: f
         issues = runpy.run_path(str(Path(__file__).with_name("helio_issues.py")))
         store = issues["Issues"](repo, state, command=lambda argv, _stdin=None: command(argv))
         for line in recovery["watch"](store, command, seen, now, only=changed):
-            print(line, flush=True)
+            emit_line(line)
 
 
-def check_work(now: datetime.datetime | None = None) -> None:
+def check_work(now: datetime.datetime | None = None, *, cycle_cache: dict | None = None) -> None:
     """Report authorized or started issue work that has no PR and no active lane, and unstarted confirmed bugs."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     work = runpy.run_path(str(Path(__file__).with_name("helio-work.py")))
@@ -293,18 +310,21 @@ def check_work(now: datetime.datetime | None = None) -> None:
     try:
         grants, fixes = work["pending_work"](REPO)
         known, cutoff = work["known_issues"](REPO), work["cutoff"]()
-        pulls = json.loads(run(["gh", "pr", "list", "--repo", REPO, "--state", "open", "--base", "main", "--limit", "10000",
-                                "--json", "url,headRefName,isCrossRepository,closingIssuesReferences,labels"]))
+        if cycle_cache is not None and "open_pulls" in cycle_cache:
+            pulls = cycle_cache["open_pulls"]
+        else:
+            pulls = json.loads(run(["gh", "pr", "list", "--repo", REPO, "--state", "open", "--base", "main", "--limit", "10000",
+                                    "--json", "url,headRefName,isCrossRepository,closingIssuesReferences,labels"]))
         bugs = json.loads(run(["gh", "issue", "list", "--repo", REPO, "--state", "open", "--label", "bug", "--label", "confirmed",
                                "--limit", "200", "--json", "number,createdAt"]))
     except (RuntimeError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
-        print(f"FOLLOWUP_WARN work backstop unavailable: {error}".replace("\n", " ")[:1000], flush=True)
+        emit_line(f"FOLLOWUP_WARN work backstop unavailable: {error}".replace("\n", " ")[:1000])
         return
     try:
         open_bugs = {int(bug["number"]) for bug in bugs}
         _due_work(now, work, readiness, lanes, grants, fixes, known, cutoff, pulls, bugs, open_bugs)
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
-        print(f"FOLLOWUP_WARN work backstop unavailable: {type(error).__name__}: {error}".replace("\n", " ")[:1000], flush=True)
+        emit_line(f"FOLLOWUP_WARN work backstop unavailable: {type(error).__name__}: {error}".replace("\n", " ")[:1000])
 
 
 def _due_work(now, work, readiness, lanes, grants, fixes, known, cutoff, pulls, bugs, open_bugs) -> None:
@@ -315,7 +335,7 @@ def _due_work(now, work, readiness, lanes, grants, fixes, known, cutoff, pulls, 
     def emit(issue: int, kind: str, state: str, fields: dict) -> None:
         live.add((issue, kind))
         if work["should_emit"](REPO, issue, kind, state, now):
-            print(f"{kind} {json.dumps({'issue': issue, **fields})}"[:1000], flush=True)
+            emit_line(f"{kind} {json.dumps({'issue': issue, **fields})}"[:1000])
 
     def idle_lane(issue: int) -> tuple[str | None, str] | None:
         if issue in designing:
@@ -331,7 +351,7 @@ def _due_work(now, work, readiness, lanes, grants, fixes, known, cutoff, pulls, 
         try:
             return json.loads(run(["gh", "issue", "view", str(issue), "--repo", REPO, "--json", "state"]))["state"] == "OPEN"
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-            print(f"FOLLOWUP_WARN issue={issue} state unavailable: {error}".replace("\n", " ")[:1000], flush=True)
+            emit_line(f"FOLLOWUP_WARN issue={issue} state unavailable: {error}".replace("\n", " ")[:1000])
             return False
 
     handled: set[int] = set()
@@ -368,21 +388,86 @@ def _due_work(now, work, readiness, lanes, grants, fixes, known, cutoff, pulls, 
     work["settle_events"](REPO, live)
 
 
-def daily_upkeep(housekeeping: dict) -> None:
+def _marker_identity(path: Path) -> tuple[int, int, int] | None:
+    try:
+        info = path.lstat()
+        return (info.st_dev, info.st_ino, info.st_mtime_ns) if info.st_size >= 0 else None
+    except OSError:
+        return None
+
+
+def _clear_marker_if_unchanged(path: Path, expected: tuple[int, int, int] | None) -> None:
+    if expected is not None and _marker_identity(path) == expected:
+        path.unlink(missing_ok=True)
+
+
+def daily_upkeep(housekeeping: dict) -> bool:
+    ok = False
     try:
         result = housekeeping["run"](STATE, Path.home(), time.time(), ["dori"])
+        ok = True
         if housekeeping["notable"](result):
-            print(housekeeping["summary"](result)[:1000], flush=True)
+            emit_line(housekeeping["summary"](result)[:1000])
     except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
-        print(f"FOLLOWUP_WARN housekeeping failed: {type(error).__name__}: {error}"[:1000], flush=True)
+        emit_line(f"FOLLOWUP_WARN housekeeping failed: {type(error).__name__}: {error}"[:1000])
     try:
         stale = json.loads(run(["dori", "stale", "--hours", "24", "--json"]) or "[]")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        print(f"FOLLOWUP_WARN lane review unavailable: {type(error).__name__}"[:1000], flush=True)
-        return
+        emit_line(f"FOLLOWUP_WARN lane review unavailable: {type(error).__name__}"[:1000])
+        return ok
     for lane in stale:
-        print(f'FOLLOWUP_LANE_REVIEW key={lane["key"]} job={lane["job"]} status={lane["status"]} '
-              f'age_hours={lane["age_hours"]} unpushed={str(lane["has_unpushed"]).lower()} read="dori show {lane["key"]}" audience=owner'[:1000], flush=True)
+        emit_line(f'FOLLOWUP_LANE_REVIEW key={lane["key"]} job={lane["job"]} status={lane["status"]} '
+                  f'age_hours={lane["age_hours"]} unpushed={str(lane["has_unpushed"]).lower()} read="dori show {lane["key"]}" audience=owner'[:1000])
+    return ok
+
+
+def consume_worktree_refresh(housekeeping: dict, state: Path, now: float) -> bool:
+    """Process any queued after-merge worktree refresh marker, or run routine refresh."""
+    marker = state / "worktree-refresh-due"
+    seen = _marker_identity(marker)
+    after_merge = seen is not None
+    try:
+        housekeeping["refresh_worktrees"](state, now, ["dori"], after_merge=after_merge)
+        _clear_marker_if_unchanged(marker, seen)
+        return after_merge
+    except (OSError, ValueError) as error:
+        emit_line(f"FOLLOWUP_WARN worktree refresh failed: {type(error).__name__}")
+        return False
+
+
+class BackgroundTasks:
+    """Run heavy upkeep and canary probes off the main watch loop without overlapping runs."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active: dict[str, threading.Thread] = {}
+
+    def start(self, name: str, target) -> bool:
+        with self._lock:
+            existing = self._active.get(name)
+            if existing is not None and existing.is_alive():
+                return False
+            def runner() -> None:
+                try:
+                    target()
+                finally:
+                    with self._lock:
+                        if self._active.get(name) is thread:
+                            self._active.pop(name, None)
+            thread = threading.Thread(target=runner, name=f"helio-followups-{name}", daemon=True)
+            self._active[name] = thread
+            thread.start()
+            return True
+
+    def join(self, name: str, timeout: float = 15.0) -> None:
+        with self._lock:
+            thread = self._active.get(name)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+
+    def any_alive(self) -> bool:
+        with self._lock:
+            return any(thread.is_alive() for thread in self._active.values())
 
 
 def canary_cycle(last_warning: str, load=lambda: runpy.run_path(str(Path(__file__).with_name("helio_canary.py")))
@@ -492,55 +577,65 @@ def main() -> int:
         credential = runpy.run_path(str(Path(__file__).with_name("helio_health.py")))
         doctor = runpy.run_path(str(Path(__file__).with_name("helio_doctor.py")))
         architect = runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))
-        canary_warning = ""
+        canary_state = {"warning": ""}
+        background = BackgroundTasks()
         while True:
+            cycle_started = time.monotonic()
+            cycle_cache: dict = {}
             try:
                 for notice in architect["upkeep"](STATE, REPO):
-                    print(notice, flush=True)
+                    emit_line(notice)
                 digest = decisions["check"](STATE, REPO)
                 if digest:
-                    print(f'FOLLOWUP_DECISION_DIGEST id={digest["id"]} read="helio decide digest --id {digest["id"]}" audience=owner', flush=True)
+                    emit_line(f'FOLLOWUP_DECISION_DIGEST id={digest["id"]} read="helio decide digest --id {digest["id"]}" audience=owner')
             except (OSError, ValueError, sqlite3.Error) as error:
-                print(f"FOLLOWUP_WARN decision upkeep unavailable: {type(error).__name__}", flush=True)
+                emit_line(f"FOLLOWUP_WARN decision upkeep unavailable: {type(error).__name__}")
             observation = observer["poll"](db, lambda: json.loads(run(["helio", "release", "inspect"])))
             check(db, include_announced=first, observation=observation)
-            check_prs(custody_seen)
-            check_work()
+            check_prs(custody_seen, observation=observation, cycle_cache=cycle_cache)
+            check_work(cycle_cache=cycle_cache)
             plans = runpy.run_path(str(Path(__file__).with_name("helio-plan.py")))
             recovered = plans["PLAN_PUBLICATION"]["watch"](REPO, plans["GitHub"](REPO))
             if recovered:
-                print(recovered[:1000], flush=True)
+                emit_line(recovered[:1000])
             events = observer["pending"](db)
             if events:
-                print(f'FOLLOWUP_ORACLE_PENDING count={len(events)} oldest={events[0]} read="helio followups oracle --event {events[0]}" audience=owner', flush=True)
-            for warning in issue_sync["reconcile"](STATE, REPO):
-                print(f"FOLLOWUP_WARN issue sync pending: {warning}"[:1000], flush=True)
+                emit_line(f'FOLLOWUP_ORACLE_PENDING count={len(events)} oldest={events[0]} read="helio followups oracle --event {events[0]}" audience=owner')
+            for warning in issue_sync["reconcile"](STATE, REPO, limit=2, timeout=60):
+                emit_line(f"FOLLOWUP_WARN issue sync pending: {warning}"[:1000])
             for line in issue_sync["reminders"](STATE, REPO, int(time.time())):
-                print(line, flush=True)
+                emit_line(line)
             try:
                 incident = credential["github_incident"](STATE, REPO, lambda repo: doctor["github_access"](repo), time.time())
                 if incident:
-                    print(incident[:1000], flush=True)
+                    emit_line(incident[:1000])
             except OSError as error:
-                print(f"FOLLOWUP_WARN GitHub credential check unavailable: {type(error).__name__}", flush=True)
-            lines, canary_warning = canary_cycle(canary_warning)
-            for line in lines:
-                print(line, flush=True)
+                emit_line(f"FOLLOWUP_WARN GitHub credential check unavailable: {type(error).__name__}")
+            def _run_canary() -> None:
+                lines, canary_state["warning"] = canary_cycle(canary_state["warning"])
+                for line in lines:
+                    emit_line(line)
+            background.start("canary", _run_canary)
             if housekeeping["due"](STATE, time.time()):
-                daily_upkeep(housekeeping)
+                def _run_daily() -> None:
+                    marker = STATE / "worktree-refresh-due"
+                    seen = _marker_identity(marker)
+                    if daily_upkeep(housekeeping):
+                        _clear_marker_if_unchanged(marker, seen)
+                background.start("upkeep", _run_daily)
             else:
-                try:
-                    housekeeping["refresh_worktrees"](STATE, time.time(), ["dori"])
-                except (OSError, ValueError) as error:
-                    print(f"FOLLOWUP_WARN worktree refresh failed: {type(error).__name__}", flush=True)
+                background.start("upkeep", lambda: consume_worktree_refresh(housekeeping, STATE, time.time()))
             first = False
-            deadline = time.monotonic() + args.interval
+            deadline = cycle_started + args.interval
             while True:
                 new_stamp = read_stamp()
                 if new_stamp and new_stamp != stamp:
-                    version = next(iter(new_stamp.split()), "")[:100]
-                    print(f"FOLLOWUP_WARN updated to {version}; restarting to load it", flush=True)
-                    os.execv(sys.executable, [sys.executable, *sys.argv])
+                    background.join("upkeep", timeout=15.0)
+                    background.join("canary", timeout=5.0)
+                    if not background.any_alive():
+                        version = next(iter(new_stamp.split()), "")[:100]
+                        emit_line(f"FOLLOWUP_WARN updated to {version}; restarting to load it")
+                        os.execv(sys.executable, [sys.executable, *sys.argv])
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -549,7 +644,7 @@ def main() -> int:
                     try:
                         recent_checks(STATE, REPO, custody_seen, check_schedule, time.time(), time.monotonic())
                     except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                        print(f"FOLLOWUP_WARN recent PR inspection unavailable: {type(error).__name__}", flush=True)
+                        emit_line(f"FOLLOWUP_WARN recent PR inspection unavailable: {type(error).__name__}")
     return 0
 
 

@@ -278,4 +278,119 @@ class RemoteEvidenceTests(unittest.TestCase):
   self.assertEqual(result['running_revision'],REV)
   self.assertEqual(result['revision_evidence'],'invocation_updater_log')
 
+class BrokerOptimizationTests(unittest.TestCase):
+ def setUp(self):
+  self.config={'token':'dummy','owner':OWNER,'trusted':[TRUSTED],'allowed':[CHANNEL]}
+  self.message={'id':MESSAGE,'channel_id':CHANNEL,'author':{'id':TRUSTED},'content':'approve restart elobot '+REV,'timestamp':datetime.datetime.now(datetime.timezone.utc).isoformat()}
+  self.state={'ok':True,'clean':True,'head':OLD,'tip':REV,'branch':'main','update_on_start':True,'start_file':'main.py','expected_service':True,'active':True,'restart_permission':True,'invocation':'a'*32,'phase':'running','login_evidence':'observed','running_revision':REV,'bot_login_verified':True}
+ def fetch(self,path,token):
+  if path=='/users/@me':return {'id':BOT}
+  return dict(self.message) if '/messages/' in path else {'id':CHANNEL,'type':0}
+ def test_version_action_never_invokes_remote_inspect(self):
+  called=[]
+  result=M['perform']({'action':'version'},self.config,'/ssh','/db',inspect=lambda _:called.append(1))
+  self.assertEqual(result,{'broker_version':M['broker_version']()})
+  self.assertEqual(called,[])
+ def test_wait_action_inspects_only_on_transition_and_validates_inputs(self):
+  inspects=[]
+  pending=M['perform']({'action':'wait','invocation':'a'*32,'seconds':10},self.config,'/ssh','/db',
+                       inspect=lambda _:inspects.append(1) or self.state,
+                       waiter=lambda s,inv,sec:{'ok':True,'readiness':'pending','invocation':inv,'phase':'running','active':True})
+  self.assertEqual(pending['readiness'],'pending')
+  self.assertEqual(inspects,[])
+  ready=M['perform']({'action':'wait','invocation':'a'*32,'seconds':10},self.config,'/ssh','/db',
+                     inspect=lambda _:inspects.append(1) or self.state,
+                     waiter=lambda s,inv,sec:{'ok':True,'readiness':'login_observed','invocation':inv,'phase':'running','active':True})
+  self.assertEqual(ready['readiness'],'login_observed')
+  self.assertEqual(len(inspects),1)
+  self.assertEqual(ready['observation']['running_revision'],REV)
+  for bad in ({'action':'wait','seconds':31},{'action':'wait','seconds':True},{'action':'wait','invocation':'bad space'}):
+   with self.subTest(bad=bad),self.assertRaises(M['Refused']):
+    M['perform'](bad,self.config,'/ssh','/db')
+ def test_concurrent_inspect_does_not_wait_while_duplicate_restart_is_refused(self):
+  import threading
+  started,release=threading.Event(),threading.Event()
+  def slow_restart(*args,**kwargs):
+   started.set();release.wait(5)
+   return SimpleNamespace(returncode=0)
+  with tempfile.TemporaryDirectory() as temp:
+   db=Path(temp)/'audit.db'
+   req={'action':'restart','channel_id':CHANNEL,'message_id':MESSAGE,'revision':REV}
+   box={}
+   worker=threading.Thread(target=lambda:box.setdefault('res',M['perform'](req,self.config,'/ssh',db,self.fetch,lambda _:dict(self.state,head=REV),slow_restart)))
+   worker.start()
+   self.assertTrue(started.wait(5))
+   try:
+    inspected=M['perform']({'action':'inspect'},self.config,'/ssh',db,inspect=lambda _:dict(self.state))
+    self.assertEqual(inspected['head'],OLD)
+    with self.assertRaisesRegex(M['Refused'],'already in progress'):
+     M['perform']({**req,'message_id':'999999999999999999'},self.config,'/ssh',db,self.fetch,lambda _:dict(self.state),slow_restart)
+   finally:
+    release.set();worker.join(5)
+   self.assertEqual(box['res']['status'],'restarted')
+ def test_ssh_readonly_recovers_from_mux_255_while_restart_never_uses_mux_or_retries(self):
+  seen=[]
+  def mux_flaky(argv,**kw):
+   seen.append(argv)
+   if len(seen)==1:return SimpleNamespace(returncode=255,stdout='')
+   return SimpleNamespace(returncode=0,stdout=json.dumps({'ok':True,'head':REV}))
+  out=M['inspect_remote']('/ssh',runner=mux_flaky)
+  self.assertEqual(out['head'],REV)
+  self.assertEqual(len(seen),2)
+  self.assertIn('ControlMaster=auto',seen[0])
+  self.assertIn('ControlMaster=no',seen[1])
+  restart_calls=[]
+  def fail_255(argv,**kw):
+   restart_calls.append(argv);return SimpleNamespace(returncode=255,stdout='')
+  with tempfile.TemporaryDirectory() as temp:
+   res=M['perform']({'action':'restart','channel_id':CHANNEL,'message_id':MESSAGE,'revision':REV},
+                    self.config,'/ssh',Path(temp)/'audit.db',self.fetch,lambda _:self.state,fail_255)
+  self.assertEqual(res['status'],'uncertain')
+  self.assertEqual(len(restart_calls),1)
+  self.assertIn('ControlMaster=no',restart_calls[0])
+ def test_restart_verifies_confirmation_once_and_train_fetches_each_pull_once(self):
+  fetch_calls=[]
+  def counting_fetch(path,token):
+   fetch_calls.append(path);return self.fetch(path,token)
+  with tempfile.TemporaryDirectory() as temp:
+   M['perform']({'action':'restart','channel_id':CHANNEL,'message_id':MESSAGE,'revision':REV},
+                self.config,'/ssh',Path(temp)/'audit.db',counting_fetch,lambda _:dict(self.state,head=REV),
+                lambda *a,**k:SimpleNamespace(returncode=0))
+  self.assertEqual(fetch_calls.count('/channels/'+CHANNEL+'/messages/'+MESSAGE),1)
+  pull_calls=[]
+  h18='1'*40
+  def github(repo,path):
+   if path.startswith('/pulls/') and '/commits' not in path:pull_calls.append(path);return {'merged':True,'merge_commit_sha':REV,'head':{'sha':h18}}
+   if path.endswith('/commits?per_page=100&page=1'):return [{'sha':h18}]
+   if path=='/branches/main':return {'commit':{'sha':REV}}
+   return {'status':'ahead','merge_base_commit':{'sha':OLD},'total_commits':2,'commits':[{'sha':h18},{'sha':REV}]}
+  with patch.dict(M['APPROVAL']['require_only'].__globals__,{'github_json':github}):
+   M['APPROVAL']['require_train_subset']({18:h18[:7]},REV,'o/r',OLD)
+  self.assertEqual(pull_calls,['/pulls/18'])
+ def test_github_token_header_and_config_validation(self):
+  seen_headers=[]
+  class FakeResp:
+   def __enter__(self):return self
+   def __exit__(self,*a):return False
+   def read(self):return b'{}'
+  def fake_urlopen(req,timeout=12):
+   seen_headers.append(dict(req.header_items()));return FakeResp()
+  with patch('urllib.request.urlopen',fake_urlopen):
+   with M['APPROVAL']['with_github_token']('ghp_secret'):
+    M['APPROVAL']['github_json']('o/r','/branches/main')
+   M['APPROVAL']['github_json']('o/r','/branches/main')
+  self.assertEqual(seen_headers[0].get('Authorization'),'Bearer ghp_secret')
+  self.assertNotIn('Authorization',seen_headers[1])
+  # Empty wait invocation normalizes to None, and whitespace inside github_token is refused.
+  waited=M['perform']({'action':'wait','invocation':'','seconds':1},self.config,'/ssh','/db',
+                      waiter=lambda _s,inv,sec:{'ok':True,'readiness':'pending','invocation':inv,'phase':'updating','active':False})
+  self.assertEqual(waited['readiness'],'pending')
+  with tempfile.TemporaryDirectory() as temp:
+   cfg_path=Path(temp)/'auth.json'
+   cfg_path.write_text(json.dumps({**self.config,'github_token':'ghp_bad\r\nX-Injected: 1'}))
+   cfg_path.chmod(0o640)
+   with patch.object(Path,'lstat',return_value=SimpleNamespace(st_mode=0o100640,st_uid=0)):
+    with self.assertRaises(M['Refused']):
+     M['load_config'](cfg_path)
+
 if __name__=='__main__':unittest.main()

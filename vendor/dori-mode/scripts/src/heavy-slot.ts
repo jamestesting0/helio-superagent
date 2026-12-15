@@ -41,8 +41,11 @@ const tryTake = (deps: SlotDeps, n: number, label: string): string | null => {
   return claim();
 };
 
-export const acquireSlot = async (deps: SlotDeps, label: string, pollMs = 15_000): Promise<string> => {
+const SLOT_POLL_STEPS = [1_000, 2_000, 5_000] as const;
+
+export const acquireSlot = async (deps: SlotDeps, label: string, pollMs = 5_000): Promise<string> => {
   mkdirSync(deps.dir, { recursive: true });
+  let attempt = 0;
   for (;;) {
     if ((await deps.load()) < deps.maxLoad) {
       for (let n = 1; n <= deps.slots; n++) {
@@ -50,7 +53,9 @@ export const acquireSlot = async (deps: SlotDeps, label: string, pollMs = 15_000
         if (slot) return slot;
       }
     }
-    await deps.clock.sleep(pollMs);
+    const step = SLOT_POLL_STEPS[Math.min(attempt, SLOT_POLL_STEPS.length - 1)]!;
+    attempt++;
+    await deps.clock.sleep(Math.min(step, pollMs));
   }
 };
 

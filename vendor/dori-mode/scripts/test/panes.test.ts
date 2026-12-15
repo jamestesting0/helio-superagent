@@ -87,3 +87,32 @@ test.each([
   expect(await sendVerified(run, fakeClock(0), "w:p1", "[LEAD] report")).toBe("delivered");
   expect(writes.map((args) => args[2])).toEqual(["send-text", "send-keys"]);
 });
+
+test("single-pane status lookup skips paneExecution on unrelated agent panes", async () => {
+  const { statusLookup } = await import("../src/panes.ts");
+  const inspected: string[] = [];
+  const run: Runner = async (args) => {
+    if (args[2] === "list") {
+      return {
+        code: 0,
+        out: JSON.stringify({
+          result: {
+            panes: [
+              { pane_id: "w:p1", agent: "omo", agent_status: "idle" },
+              { pane_id: "w:p2", agent: "omo", agent_status: "working" },
+              { pane_id: "w:p3", agent: "omo", agent_status: "working" },
+            ],
+          },
+        }),
+        err: "",
+      };
+    }
+    if (args[2] === "process-info") {
+      inspected.push(args[4] ?? "");
+      return { code: 0, out: JSON.stringify({ result: { process_info: { foreground_processes: [] } } }), err: "" };
+    }
+    return { code: 0, out: "", err: "" };
+  };
+  await statusLookup(run, "w:p1");
+  expect(inspected).toEqual(["w:p1"]);
+});

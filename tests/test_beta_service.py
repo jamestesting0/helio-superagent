@@ -103,5 +103,33 @@ class ServiceTests(unittest.TestCase):
             plan={'database':'elo_beta','purpose':'test','operations':[{'collection':'test_records','id':'demo','action':'update','reason':'test','before':{'_id':'demo'},'set':{'state':'new'}}]}
             with self.assertRaises(M['ServiceError']):M['process_request'](Broadened(),Path(temp),{('other','string:protected')},{'operation_id':'f'*32,'plan':plan})
 
+    def test_health_caches_privilege_probe_while_writes_still_recheck_live(self):
+        counter_file = None
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); sock = root / 'socket'; counter_file = root / 'count'
+            counter_file.write_text('0')
+            class CountingDatabase(Database):
+                def command(self, cmd):
+                    counter_file.write_text(str(int(counter_file.read_text()) + 1))
+                    return super().command(cmd)
+            process = multiprocessing.get_context('fork').Process(
+                target=M['serve'],
+                args=(root, sock, os.getuid(), os.getgid(), CountingDatabase(), {('other', 'string:protected')}, CURRENT_CGROUP))
+            process.start()
+            try:
+                for _ in range(100):
+                    if sock.exists(): break
+                    time.sleep(.01)
+                self.assertEqual(send(sock, {'action': 'health'})['status'], 'ready')
+                self.assertEqual(send(sock, {'action': 'health'})['status'], 'ready')
+                self.assertEqual(int(counter_file.read_text()), 1)
+                plan = {'database': 'elo_beta', 'purpose': 'test', 'operations': [
+                    {'collection': 'test_records', 'id': 'demo', 'action': 'update', 'reason': 'test',
+                     'before': {'_id': 'demo', 'state': 'old'}, 'set': {'state': 'new'}}]}
+                self.assertTrue(send(sock, {'operation_id': 'e' * 32, 'plan': plan})['ok'])
+                self.assertEqual(int(counter_file.read_text()), 2)
+            finally:
+                process.terminate(); process.join(3)
+
 
 if __name__=='__main__':unittest.main()

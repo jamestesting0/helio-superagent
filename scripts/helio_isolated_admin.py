@@ -258,7 +258,19 @@ def restart_lead() -> int:
         if tab.get('label') == 'Helio':
             herdr('tab', 'close', tab['tab_id'])
     pane = json.loads(herdr('tab', 'create', '--cwd', '/home/james/PythonProjects/elo-bot', '--label', 'Helio', '--focus'))['result']['root_pane']['pane_id']
-    time.sleep(3)  # a freshly created shell drops input typed before its prompt is ready
+    # Poll for the freshly created shell to settle instead of unconditionally sleeping 3s.
+    deadline = time.monotonic() + 3.0
+    ready = False
+    while time.monotonic() < deadline:
+        try:
+            info = json.loads(herdr('pane', 'process-info', '--pane', pane, timeout=5))
+            if info.get('result', {}).get('process_info', {}).get('foreground_processes'):
+                ready = True
+                break
+        except (RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
+        time.sleep(0.15)
+    time.sleep(0.2 if ready else 0.0)
     herdr('pane', 'run', pane, 'helio start')
     print(f'Restarted the Helio lead in {time.monotonic() - began:.0f}s; sandbox, network, lanes and beta kept running. '
           'It re-arms its monitors and greets you when ready.')

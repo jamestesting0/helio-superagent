@@ -39,15 +39,15 @@ def admitted(home: Path | None = None) -> bool:
     return json.loads(path.read_text()).get("prCustody") is True
 
 
-def exact_pull(store: Store, wait: Wait, run: Runner) -> DetailedPull:
+def exact_pull(store: Store, wait: Wait, run: Runner, *, open_pulls: list[dict] | None = None) -> DetailedPull:
     pull = json.loads(run(["gh", "pr", "view", wait.data["pr"], "--repo", store.repo, "--json", FIELDS]))
     if (pull.get("url"), pull.get("headRefName"), pull.get("baseRefName"), pull.get("isCrossRepository")) != (
             wait.data["pr"], wait.data["branch"], "main", False):
         raise S["Refused"]("canonical PR identity changed; reconcile its authorized publication")
     P["require_relationship"](pull, wait.issue)
-    candidates = json.loads(run(["gh", "pr", "list", "--repo", store.repo, "--state", "open", "--base", "main",
-                                  "--limit", "10000", "--json",
-                                  "number,url,headRefName,isCrossRepository,closingIssuesReferences"]))
+    candidates = open_pulls if open_pulls is not None else json.loads(run(
+        ["gh", "pr", "list", "--repo", store.repo, "--state", "open", "--base", "main", "--limit", "10000",
+         "--json", "number,url,headRefName,isCrossRepository,closingIssuesReferences"]))
     if any(item["url"] != wait.data["pr"] for item in READINESS["open_for_issue"](candidates, wait.issue)):
         raise S["Refused"]("another canonical PR implements this issue; publication identity needs review")
     return pull
@@ -135,10 +135,11 @@ def requirements_changed(store: Store, wait: Wait, run: Runner, digest: str, now
                       "requirements, verify and submit again.", now))
 
 
-def guarded_access(store: Store, wait: Wait, run: Runner, now: float, *, merged: bool = False) -> tuple[Wait, bool, E["Condition"]]:
+def guarded_access(store: Store, wait: Wait, run: Runner, now: float, *, merged: bool = False,
+                   issue_data: dict | None = None) -> tuple[Wait, bool, E["Condition"]]:
     """R7: a closed issue is an owner decision; lost authority is a bounded stop; a requester hold is a legitimate wait."""
     try:
-        P["access"](store, wait, run, merged=merged)
+        P["access"](store, wait, run, merged=merged, issue_data=issue_data)
         return wait, True, None
     except P["IssueClosed"]:
         return E["escalate"](store, wait, "issue-closed",
@@ -193,7 +194,7 @@ def closed_before_pr(store: Store, wait: Wait, run: Runner, now: float) -> Wait 
     return S["save"](store, S["notice"](wait, "decision", f"{reason}. {' '.join(retired.split())[:400]}".rstrip(". "), now))
 
 
-def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Condition"]]:
+def step(store: Store, wait: Wait, run: Runner, now: float, *, cycle_cache: dict | None = None) -> tuple[Wait, E["Condition"]]:
     """One controller pass. Returns the record and its condition: None for progress or a legitimate wait."""
     if wait.data["terminal"]:
         return wait, None
@@ -251,7 +252,17 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
         return worker_condition(store, wait, run, current, now)
     if wait.data["intent"] is None and wait.data["acknowledgment"] != wait.generation:
         return worker_condition(store, wait, run, current, now)  # The active worker still owns its phase.
-    pull = exact_pull(store, wait, run)
+    open_pulls = None
+    if cycle_cache is not None:
+        if "open_pulls" in cycle_cache:
+            open_pulls = cycle_cache["open_pulls"]
+        else:
+            if "open_pulls_summary" not in cycle_cache:
+                cycle_cache["open_pulls_summary"] = json.loads(run(
+                    ["gh", "pr", "list", "--repo", store.repo, "--state", "open", "--base", "main",
+                     "--limit", "10000", "--json", "number,url,headRefName,isCrossRepository,closingIssuesReferences"]))
+            open_pulls = cycle_cache["open_pulls_summary"]
+    pull = exact_pull(store, wait, run, open_pulls=open_pulls)
     state = pull["state"]
     if state == "CLOSED":
         return E["escalate"](store, wait, "pr-closed",
@@ -298,10 +309,10 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
         return repair(wait, actionable(store, wait, run, "head:" + moved,
                           f"The PR branch moved from {str(wait.data['head'])[:12]} to {moved[:12]} outside this phase. "
                           "Review those commits, merge current main, verify and submit again.", now))
-    issue = json.loads(run(["gh", "issue", "view", str(wait.issue), "--repo", store.repo, "--json", "state,body"]))
+    issue = json.loads(run(["gh", "issue", "view", str(wait.issue), "--repo", store.repo, "--json", "state,body,labels"]))
     if issue.get("state") == "OPEN" and P["bound_scope"](wait) and P["requirements"](issue) != P["bound_scope"](wait):
         return requirements_changed(store, wait, run, P["requirements"](issue), now)
-    wait, allowed, condition = guarded_access(store, wait, run, now)
+    wait, allowed, condition = guarded_access(store, wait, run, now, issue_data=issue)
     if not allowed:
         return wait, condition
     if waking:
@@ -311,9 +322,16 @@ def step(store: Store, wait: Wait, run: Runner, now: float) -> tuple[Wait, E["Co
     if wait.data.get("rescope"):
         # The new requirements are not verified yet: never judge readiness on the old verification; keep redispatching.
         return repair(wait, A["dispatch"](store, wait, run, now))
-    prefix, readiness = READINESS["inspect"](store.repo, {
-        **pull, "baseRefOid": READINESS["current_main"](store.repo, run)}, run)
-    observations = CI["observe"](store.repo, wait.issue, pull["headRefOid"], pull.get("statusCheckRollup") or [], run)
+    if cycle_cache is not None:
+        if "main_sha" not in cycle_cache:
+            cycle_cache["main_sha"] = READINESS["current_main"](store.repo, run)
+        main_oid = cycle_cache["main_sha"]
+    else:
+        main_oid = READINESS["current_main"](store.repo, run)
+    prefix, readiness = READINESS["inspect"](store.repo, {**pull, "baseRefOid": main_oid}, run)
+    has_open_incidents = any(not item["resolved"] for item in wait.data["incidents"].values())
+    observations = CI["observe"](store.repo, wait.issue, pull["headRefOid"], pull.get("statusCheckRollup") or [], run,
+                                 open_incidents=has_open_incidents)
     incidents = dict(wait.data["incidents"])
     changed = False
     for observation in observations:
@@ -416,8 +434,8 @@ def free_blocked_worker(store: Store, wait: Wait, run: Runner, now: float) -> Wa
                                         "question stays with staff", now))
 
 
-def tick(store: Store, wait: Wait, run: Runner, now: float) -> Wait:
-    wait, condition = step(store, wait, run, now)
+def tick(store: Store, wait: Wait, run: Runner, now: float, *, cycle_cache: dict | None = None) -> Wait:
+    wait, condition = step(store, wait, run, now, cycle_cache=cycle_cache)
     busy = "is working" in (wait.data.get("release_refusal") or "")
     if (busy or (wait.data.get("blocked") or {}).get("releasing")) and condition is not None:
         freed = free_blocked_worker(store, wait, run, now)
@@ -447,9 +465,10 @@ def damaged(store: Store, issue: int, detail: str, now: float) -> list[str]:
 
 
 def watch(store: Store, run: Runner, seen: set[str], now: float | None = None,
-          *, only: set[int] | None = None) -> list[str]:
+          *, only: set[int] | None = None, cycle_cache: dict | None = None) -> list[str]:
     lines = []
     clock = time.time() if now is None else now
+    cache = cycle_cache if cycle_cache is not None else {}
     for issue in S["issues"](store) if only is None else sorted(only):
         wait = None
         try:
@@ -459,7 +478,7 @@ def watch(store: Store, run: Runner, seen: set[str], now: float | None = None,
             with store.operations() as db:
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='custody_damage'").fetchone():
                     db.execute("DELETE FROM custody_damage WHERE repo=? AND issue=?", (store.repo, issue))
-            wait = tick(store, wait, run, clock)
+            wait = tick(store, wait, run, clock, cycle_cache=cache)
         except (S["Changed"], A["S"]["Changed"], P["S"]["Changed"]):
             continue  # A different controller owns the committed effect; reconcile next pass.
         except (RuntimeError, ValueError, OSError, KeyError) as error:

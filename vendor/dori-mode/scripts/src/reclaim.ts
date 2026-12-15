@@ -78,7 +78,7 @@ async function finishRelease(deps: FlowDeps, lane: Lane): Promise<ReclaimResult>
     await deps.registry.write({ ...lane, release: { ...release, problem: reason } });
     return { released: false, lines: [`LANE_RECLAIM_HELD ${lane.key} ${reason}; checkpoint kept; read="dori show ${lane.key}" retry="dori reclaim ${lane.key}"`] };
   };
-  const pane = (await listPanes(deps.run)).find(item => item.pane_id === lane.pane);
+  const pane = (await listPanes(deps.run, lane.pane ?? "")).find(item => item.pane_id === lane.pane);
   const current = await deps.registry.read(lane.key);
   if (!current || current.release?.operation !== release.operation) return { released: false,
     lines: [`LANE_RECLAIM_CANCELLED ${lane.key} release ownership changed; no terminal closed`] };
@@ -100,7 +100,7 @@ async function finishRelease(deps: FlowDeps, lane: Lane): Promise<ReclaimResult>
     if (question) return hold(question);
     const target = lane.tab ? ["tab", lane.tab] : ["pane", lane.pane ?? ""];
     if ((await deps.run(["herdr", target[0] ?? "", "close", target[1] ?? ""])).code !== 0) return hold("terminal close failed");
-    if ((await listPanes(deps.run)).some(item => item.pane_id === lane.pane)) return hold("terminal still exists after close");
+    if ((await listPanes(deps.run, "")).some(item => item.pane_id === lane.pane)) return hold("terminal still exists after close");
   }
   await deps.registry.write(withStatus(lane, "hibernated", "idle session checkpointed; work and files retained, completion unchanged", iso(deps.clock),
     { pane: undefined, tab: undefined, idleSince: undefined, release: undefined }));
@@ -146,9 +146,9 @@ export const reclaimLane = async (deps: FlowDeps, key: string, stop?: { readonly
     return { released: false, lines: [`REFUSED ${key}: ${statusOf(lane)} is not an idle reclaim candidate`] };
   }
   const paneId = lane.pane;
-  const panes = await listPanes(deps.run);
+  const panes = await listPanes(deps.run, paneId);
   const pane = panes.find(item => item.pane_id === paneId);
-  if (!pane && !stop && statusOf(lane) !== "paused") return releaseGoneTerminal(deps, lane, panes);
+  if (!pane && !stop && statusOf(lane) !== "paused") return releaseGoneTerminal(deps, lane, await listPanes(deps.run));
   if (options.ifGone) return { released: false, lines: [`REFUSED ${key}: its terminal is still open or the lane is paused; no terminal closed`] };
   if (!pane || !releaseReady(pane, Boolean(stop) && statusOf(lane) === "paused")) return { released: false,
     lines: [`REFUSED ${key}: current session is ${pane?.agent_status ?? "missing"}; no terminal closed`] };

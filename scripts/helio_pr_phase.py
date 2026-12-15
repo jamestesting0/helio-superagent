@@ -103,9 +103,9 @@ def requirements(issue: dict) -> str:
     return FORMAT["digest"](FORMAT["split"](issue.get("body") or "")[0])
 
 
-def access(store: Store, wait: Wait, run: Runner, *, merged: bool = False) -> None:
-    issue = json.loads(run(["gh", "issue", "view", str(wait.issue), "--repo", store.repo,
-                           "--json", "state,body,labels"]))
+def access(store: Store, wait: Wait, run: Runner, *, merged: bool = False, issue_data: dict | None = None) -> None:
+    issue = issue_data if issue_data is not None else json.loads(run(
+        ["gh", "issue", "view", str(wait.issue), "--repo", store.repo, "--json", "state,body,labels"]))
     if issue["state"] != "OPEN" and not merged:
         raise IssueClosed("issue scope or open task identity changed: the issue is closed")
     if (wait.generation == 1 and not wait.data.get("started_session") and wait.data.get("design_scope")

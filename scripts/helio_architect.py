@@ -135,7 +135,8 @@ def upkeep(state: Path, repo: str) -> list[str]:
         (announced=0 AND mode!='advisory' AND (status IN
         ('needs_decision','needs_evidence','unavailable','superseded','dispatch_failed') OR
         (mode='requested' AND status='ready'))))""")
-    if any(row["status"] in ("queued", "designing", "handoff") for row in active):
+    active_work = sum(1 for row in active if row["status"] in ("queued", "designing", "handoff"))
+    for _ in range(min(2, active_work)):
         kick()
     notices = []
     for row in active:

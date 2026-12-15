@@ -394,7 +394,72 @@ def check_suite(suite: Suite) -> None:
             raise Refused("regression evidence must be assertion-red on main and green on the task head")
 
 
-def retry_suite(state: Path, issue: int, project: Path, base: str, head: str, scope: str, fresh: bool = False) -> Suite:
+def cached_base_skips(state: Path | None, project: Path, base: str, python: Path, inputs: Inputs,
+                      elsewhere: list[str]) -> list[str]:
+    """Compare branch skips against main's full-suite skips, caching main's skip list per (base, inputs, env)."""
+    if state is None:
+        with tempfile.TemporaryDirectory(prefix="helio-skips-") as temporary:
+            tree = Path(temporary) / "main"
+            command(["git", "worktree", "add", "--detach", str(tree), base], project)
+            try:
+                return PROOF["new_skips"](python, tree, elsewhere, Path(temporary) / "skips.json")
+            finally:
+                command(["git", "worktree", "remove", "--force", str(tree)], project)
+    directory = state / "base-skips"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # `base` uniquely fixes base's own manifests; excluding head's `manifests` lets branches that edit
+    # requirements*.txt or pyproject.toml still hit the cached skip list for unchanged `base`.
+    base_inputs = {k: v for k, v in inputs.items() if k != "manifests"}
+    key = digest(json.dumps([str(project.resolve()), base, base_inputs, digest(Path(__file__).read_text()),
+                             digest(Path(PROOF["__file__"]).read_text()), sorted(os.environ.items())], sort_keys=True))
+    path = directory / f"{key}.json"
+    with (directory / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for old in directory.glob("*.json"):
+            try:
+                if not 0 <= time.time() - old.stat().st_mtime <= 86400:
+                    old.unlink(missing_ok=True)
+            except OSError:
+                pass
+        base_skipped: list[str] | None = None
+        if path.is_file():
+            try:
+                cached = json.loads(path.read_text())
+                if (cached.get("key") == key and isinstance(cached.get("skipped"), list)
+                        and cached.get("checksum") == digest(key + canonical(cached["skipped"]))
+                        and 0 <= time.time() - float(cached.get("finished_at", 0)) <= 86400):
+                    base_skipped = cached["skipped"]
+            except (OSError, ValueError, KeyError, TypeError):
+                base_skipped = None
+        if base_skipped is None:
+            path.unlink(missing_ok=True)
+            with tempfile.TemporaryDirectory(prefix="helio-skips-") as temporary:
+                tree = Path(temporary) / "main"
+                output = Path(temporary) / "skips.json"
+                command(["git", "worktree", "add", "--detach", str(tree), base], project)
+                try:
+                    command([str(python), "-I", "-c", PROOF["RUNNER"], str(tree), str(output)], tree)
+                    base_skipped = list(json.loads(output.read_text())["skipped"])
+                finally:
+                    command(["git", "worktree", "remove", "--force", str(tree)], project)
+            with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
+                json.dump({"key": key, "skipped": base_skipped, "finished_at": time.time(),
+                           "checksum": digest(key + canonical(base_skipped))}, out)
+            os.replace(out.name, path)
+    from collections import Counter
+    on_main = Counter(PROOF["_test_name"](test) for test in base_skipped)
+    newly = []
+    for test in elsewhere:
+        name = PROOF["_test_name"](test)
+        if on_main[name]:
+            on_main[name] -= 1
+        else:
+            newly.append(test)
+    return newly
+
+
+def retry_suite(state: Path, issue: int, project: Path, base: str, head: str, scope: str, fresh: bool = False,
+                *, python: Path | None = None, head_tree: Path | None = None) -> Suite:
     """Reuse only a recent passing unit run. Authority, regression proof and publication are always checked anew."""
     directory = state / "unit-runs"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -404,20 +469,26 @@ def retry_suite(state: Path, issue: int, project: Path, base: str, head: str, sc
         # Include the runner's surrounding skip policy and inherited environment without saving its values.
         key = digest(json.dumps([str(project.resolve()), base, head, scope, digest(Path(__file__).read_text()),
                                  digest(Path(PROOF["__file__"]).read_text()), sorted(os.environ.items())]))
+        current_inputs: Inputs | None = None
         if not fresh and path.is_file():
             try:
                 cached = json.loads(path.read_text())
                 suite = cached["suite"]
                 if (cached["key"] == key and cached["checksum"] == digest(key + canonical(suite))
-                        and 0 <= time.time() - suite["finished_at"] <= 1800 and not suite["regressions"]
-                        and suite["inputs"] == snapshot(project, head, PROOF["RUNNER"])):
-                    check_suite(suite)
-                    print(f"UNIT_SUITE_REUSED issue={issue} head={head} finished={suite['finished_at']}", file=sys.stderr)
-                    return {**suite, "reused_at": time.time()}
+                        and 0 <= time.time() - suite["finished_at"] <= 1800 and not suite["regressions"]):
+                    current_inputs = (snapshot(project, head, PROOF["RUNNER"], python) if python is not None
+                                      else snapshot(project, head, PROOF["RUNNER"]))
+                    if suite["inputs"] == current_inputs:
+                        check_suite(suite)
+                        print(f"UNIT_SUITE_REUSED issue={issue} head={head} finished={suite['finished_at']}", file=sys.stderr)
+                        return {**suite, "reused_at": time.time()}
             except (ValueError, KeyError, TypeError, Refused):
                 pass  # Corrupt or outdated local evidence requires a new run.
         path.unlink(missing_ok=True)
-        suite = full_suite(project, head)
+        if full_suite is _DEFAULT_FULL_SUITE:
+            suite = full_suite(project, head, python=python, inputs=current_inputs, state=state, head_tree=head_tree)
+        else:
+            suite = full_suite(project, head)
         check_suite(suite)
         with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as output:
             json.dump({"key": key, "suite": suite, "checksum": digest(key + canonical(suite))}, output)
@@ -425,40 +496,43 @@ def retry_suite(state: Path, issue: int, project: Path, base: str, head: str, sc
         return suite
 
 
-def full_suite(project: Path, head: str) -> Suite:
+def full_suite(project: Path, head: str, *, python: Path | None = None, inputs: Inputs | None = None,
+               state: Path | None = None, head_tree: Path | None = None) -> Suite:
     started = time.time()
     runner = PROOF["RUNNER"]
-    python = interpreter(project)
-    inputs = snapshot(project, head, runner, python)
+    resolved_python = python or interpreter(project)
+    resolved_inputs = inputs if inputs is not None else snapshot(project, head, runner, resolved_python)
     with tempfile.TemporaryDirectory(prefix="helio-pr-") as temporary:
-        tree, output = Path(temporary) / "tree", Path(temporary) / "result.json"
-        command(["git", "worktree", "add", "--detach", str(tree), head], project)
-        try:
-            command([str(python), "-I", "-c", runner, str(tree), str(output)], tree)
+        output = Path(temporary) / "result.json"
+        if head_tree is not None:
+            command([str(resolved_python), "-I", "-c", runner, str(head_tree), str(output)], head_tree)
             counts = json.loads(output.read_text())
-        finally:
-            command(["git", "worktree", "remove", "--force", str(tree)], project)
+        else:
+            tree = Path(temporary) / "tree"
+            command(["git", "worktree", "add", "--detach", str(tree), head], project)
+            try:
+                command([str(resolved_python), "-I", "-c", runner, str(tree), str(output)], tree)
+                counts = json.loads(output.read_text())
+            finally:
+                command(["git", "worktree", "remove", "--force", str(tree)], project)
     base = command(["git", "merge-base", "origin/main", head], project).strip()
     touched = PROOF["changed_tests"](project, base, head)
     skipped = counts.get("skipped", [])
     elsewhere = [test for test in skipped if test not in PROOF["touched_skips"](len(skipped), skipped, touched)]
     if elsewhere:
-        with tempfile.TemporaryDirectory(prefix="helio-skips-") as temporary:
-            tree = Path(temporary) / "main"
-            command(["git", "worktree", "add", "--detach", str(tree), base], project)
-            try:
-                newly = PROOF["new_skips"](python, tree, elsewhere, Path(temporary) / "skips.json")
-            finally:
-                command(["git", "worktree", "remove", "--force", str(tree)], project)
+        newly = cached_base_skips(state, project, base, resolved_python, resolved_inputs, elsewhere)
         if newly:
             raise Refused(f"tests that run on main are skipped on this branch: {PROOF['skip_labels'](newly[:5])}")
     # touched_tests: the test files the change touched; check_suite fails a skip only in one of them.
-    suite: Suite = {"counts": counts, "inputs": inputs, "started_at": started, "finished_at": time.time(),
+    suite: Suite = {"counts": counts, "inputs": resolved_inputs, "started_at": started, "finished_at": time.time(),
                     "regressions": [], "touched_tests": touched}
     check_suite(suite)
-    if snapshot(project, head, runner, python) != inputs:
+    if snapshot(project, head, runner, resolved_python) != resolved_inputs:
         raise Refused("test interpreter or dependencies changed during verification")
     return suite
+
+
+_DEFAULT_FULL_SUITE = full_suite
 
 
 def regression(project: Path, head: str, tests: list[str], suite: Suite, *, base: str) -> Suite:
@@ -475,18 +549,19 @@ def regression(project: Path, head: str, tests: list[str], suite: Suite, *, base
     return result
 
 
-def autofix_result(project: Path, head: str, tests: list[str], *, base: str | None = None) -> Suite:
+def autofix_result(project: Path, head: str, tests: list[str], *, base: str | None = None,
+                   python: Path | None = None) -> Suite:
     started = time.time()
-    python = interpreter(project)
-    inputs = snapshot(project, head, PROOF["RUNNER"], python)
+    resolved_python = python or interpreter(project)
+    inputs = snapshot(project, head, PROOF["RUNNER"], resolved_python)
     base = base or command(["git", "rev-parse", "origin/main"], project).strip()
     try:
-        before, after, whole = PROOF["proof"](project, head, tests, base=base, python=python)
+        before, after, whole = PROOF["proof"](project, head, tests, base=base, python=resolved_python)
     except PROOF["Failed"] as error:
         raise Refused(str(error)) from error
     if whole is None:
         raise Refused("automatic-fix verification omitted the full suite")
-    if snapshot(project, head, PROOF["RUNNER"], python) != inputs:
+    if snapshot(project, head, PROOF["RUNNER"], resolved_python) != inputs:
         raise Refused("verification inputs changed during automatic-fix proof")
     result: Suite = {"counts": asdict(whole), "inputs": inputs, "started_at": started,
                      "finished_at": time.time(), "touched_tests": tests, "regressions": [

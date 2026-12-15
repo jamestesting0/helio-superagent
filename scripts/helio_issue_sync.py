@@ -79,10 +79,13 @@ def _tracked(db: sqlite3.Connection) -> None:
     for name, declaration in (("last_warning", "TEXT"), ("last_outcome", "TEXT"), ("failure_kind", "TEXT"), ("failure_stage", "TEXT"),
                               ("attempted_at", "INTEGER NOT NULL DEFAULT 0"), ("completed_at", "INTEGER NOT NULL DEFAULT 0"),
                               ("attempt_finished_at", "INTEGER NOT NULL DEFAULT 0"), ("next_attempt_at", "INTEGER NOT NULL DEFAULT 0"),
-                              ("review_required", "INTEGER NOT NULL DEFAULT 0")):
+                              ("review_required", "INTEGER NOT NULL DEFAULT 0"), ("consecutive_failures", "INTEGER NOT NULL DEFAULT 0")):
         if name not in columns:
             db.execute(f"ALTER TABLE tracked ADD COLUMN {name} {declaration}")
     db.execute("UPDATE tracked SET next_attempt_at=checked_at+300 WHERE next_attempt_at=0 AND checked_at>0 AND review_required=0")
+
+
+BACKOFF_SECONDS = (300, 900, 1800, 3600)
 
 
 def _reviews(state: Path) -> sqlite3.Connection:
@@ -106,7 +109,7 @@ def mark_reviewed(state: Path, repo: str, issue: int, at: int, reason: str | Non
                       DO UPDATE SET reviewed_at=max(reviewed_at,excluded.reviewed_at),reason=excluded.reason""",
                    (repo, issue, at, reason))
         _tracked(db)
-        db.execute("UPDATE tracked SET review_required=0,checked_at=0,next_attempt_at=0 WHERE repo=? AND issue=?", (repo, issue))
+        db.execute("UPDATE tracked SET review_required=0,checked_at=0,next_attempt_at=0,consecutive_failures=0 WHERE repo=? AND issue=?", (repo, issue))
 
 
 def reviewed_at(state: Path, repo: str, issue: int) -> int:
@@ -138,6 +141,7 @@ def enqueue(state: Path, repo: str, issue: int) -> None:
         db.execute("""INSERT INTO tracked(repo,issue,last_outcome) VALUES (?,?,'queued') ON CONFLICT(repo,issue)
             DO UPDATE SET checked_at=CASE WHEN review_required THEN checked_at ELSE 0 END,
             next_attempt_at=CASE WHEN review_required THEN next_attempt_at ELSE 0 END,
+            consecutive_failures=CASE WHEN review_required THEN consecutive_failures ELSE 0 END,
             last_outcome=CASE WHEN review_required THEN last_outcome ELSE 'queued' END""", (repo, issue))
 
 
@@ -155,28 +159,28 @@ def publication_complete(state: Path, repo: str, issue: int) -> None:
         db.commit()
 
 
-def reconcile(state: Path, repo: str) -> list[str]:
+def reconcile(state: Path, repo: str, *, limit: int = 5, timeout: int = 120) -> list[str]:
     path = state / "issue-sync.sqlite"
     if not path.exists():
         return []
     warnings = []
     with closing(sqlite3.connect(path)) as db, db:
         _tracked(db)
-        rows = db.execute("""SELECT issue FROM tracked WHERE repo=? AND review_required=0 AND next_attempt_at<=?
-                             ORDER BY next_attempt_at,issue LIMIT 5""", (repo, int(time.time()))).fetchall()
-        for row in rows:
+        rows = db.execute("""SELECT issue, consecutive_failures FROM tracked WHERE repo=? AND review_required=0 AND next_attempt_at<=?
+                             ORDER BY next_attempt_at,issue LIMIT ?""", (repo, int(time.time()), max(1, int(limit)))).fetchall()
+        for issue_num, prior_failures in rows:
             attempted = int(time.time())
-            previous = db.execute("SELECT last_warning FROM tracked WHERE repo=? AND issue=?", (repo, row[0])).fetchone()[0]
+            previous = db.execute("SELECT last_warning FROM tracked WHERE repo=? AND issue=?", (repo, issue_num)).fetchone()[0]
             db.execute("""UPDATE tracked SET checked_at=?,attempted_at=?,attempt_finished_at=0,last_outcome='running',next_attempt_at=?
-                          WHERE repo=? AND issue=?""", (attempted, attempted, attempted + 300, repo, row[0]))
+                          WHERE repo=? AND issue=?""", (attempted, attempted, attempted + 300, repo, issue_num))
             db.commit()
             try:
-                result = subprocess.run([sys.executable, str(Path(__file__).with_name("helio-issue.py")), "sync", "--issue", str(row[0])],
-                                        capture_output=True, text=True, timeout=120, env={**os.environ, "HELIO_SYNC_DIAGNOSTICS": "1"})
+                result = subprocess.run([sys.executable, str(Path(__file__).with_name("helio-issue.py")), "sync", "--issue", str(issue_num)],
+                                        capture_output=True, text=True, timeout=timeout, env={**os.environ, "HELIO_SYNC_DIAGNOSTICS": "1"})
                 if result.returncode:
                     problem = failure("\n".join((result.stdout, result.stderr)))
                     outcome, notice = "uncertain" if problem.uncertain else "failed", problem.detail
-                    warnings.append(f"issue={row[0]}: {notice}")
+                    warnings.append(f"issue={issue_num}: {notice}")
                 else:
                     notice = safe_detail("\n".join(line for line in result.stdout.splitlines()
                                        if line.startswith(("ISSUE_LINK_REVIEW ", "ISSUE_LOG_PENDING ", "ISSUE_UPDATE_PENDING "))))
@@ -191,14 +195,16 @@ def reconcile(state: Path, repo: str) -> list[str]:
                 problem = SyncFailure("transport", observed.stage, "reconciliation timed out; inspect pending operations", True,
                                       observed.review_required)
                 outcome, notice = "uncertain", "reconciliation timed out; inspect pending operations"
-                warnings.append(f"issue={row[0]}: {notice}")
+                warnings.append(f"issue={issue_num}: {notice}")
             held = problem.review_required
             ended = int(time.time())
+            failures = 0 if outcome == "complete" else int(prior_failures or 0) + 1
+            delay = 300 if outcome == "complete" else BACKOFF_SECONDS[min(failures - 1, len(BACKOFF_SECONDS) - 1)]
             db.execute("""UPDATE tracked SET last_outcome=?,last_warning=?,failure_kind=?,failure_stage=?,
-                          attempt_finished_at=?,review_required=?,next_attempt_at=?,
+                          attempt_finished_at=?,review_required=?,next_attempt_at=?,consecutive_failures=?,
                           completed_at=CASE WHEN ?='complete' THEN ? ELSE completed_at END
                           WHERE repo=? AND issue=?""",
-                       (outcome, notice, problem.category, problem.stage, ended, held, 0 if held else attempted + 300,
-                        outcome, ended, repo, row[0]))
+                       (outcome, notice, problem.category, problem.stage, ended, held, 0 if held else attempted + delay,
+                        failures, outcome, ended, repo, issue_num))
             db.commit()
     return warnings

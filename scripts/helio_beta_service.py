@@ -14,6 +14,8 @@ import socket
 import stat
 import struct
 import sys
+import threading
+import time
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -24,6 +26,8 @@ broker=runpy.run_path(str(BASE/'helio_beta_broker.py'))
 vault=broker['vault']
 prep=broker['prep']
 MAX_REQUEST=4*1024*1024
+MAX_CONNECTIONS=16
+HEALTH_CACHE_TTL_S=60.0
 REQUIRED_CGROUP='/system.slice/helio-isolated.scope'
 
 
@@ -102,11 +106,20 @@ def serve(root: Path, socket_path: Path, allowed_uid: int, socket_gid: int, data
     # group so the allowed peer can traverse it without making it writable.
     os.chown(socket_path.parent,-1,socket_gid)
     server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);identity=None
-    try:
-        server.bind(str(socket_path));info=socket_path.lstat();identity=(info.st_dev,info.st_ino)
-        os.chown(socket_path,-1,socket_gid);os.chmod(socket_path,0o660);server.listen(8)
-        while True:
-            conn,_=server.accept()
+    slots=threading.Semaphore(MAX_CONNECTIONS)
+    health_lock=threading.Lock()
+    health_checked_at=[0.0]
+
+    def check_health():
+        with health_lock:
+            now=time.monotonic()
+            if health_checked_at[0] and 0<=now-health_checked_at[0]<HEALTH_CACHE_TTL_S:
+                return
+            check_database(database)
+            health_checked_at[0]=time.monotonic()
+
+    def handle(conn):
+        try:
             with conn:
                 conn.settimeout(10)
                 try:
@@ -116,10 +129,15 @@ def serve(root: Path, socket_path: Path, allowed_uid: int, socket_gid: int, data
                     if not 0<length<=MAX_REQUEST:raise ServiceError('invalid request size')
                     request=json.loads(vault['receive_exact'](conn,length))
                     if request=={'action':'health'}:
-                        check_database(database)
+                        check_health()
                         response={'ok':True,'status':'ready','database':'elo_beta'}
                     else:
-                        response={'ok':True,'result':process_request(database,root,excluded,request)}
+                        try:
+                            response={'ok':True,'result':process_request(database,root,excluded,request)}
+                        except ServiceError:
+                            with health_lock:
+                                health_checked_at[0]=0.0
+                            raise
                 except (ServiceError,broker['MaintenanceError'],vault['VaultError'],ValueError,TypeError,KeyError,OSError):
                     response={'ok':False,'error':'operation refused or failed; inspect before retrying'}
                 except Exception:
@@ -128,6 +146,19 @@ def serve(root: Path, socket_path: Path, allowed_uid: int, socket_gid: int, data
                 payload=json.dumps(response,separators=(',',':')).encode()
                 try:conn.sendall(struct.pack('!I',len(payload))+payload)
                 except OSError:pass
+        finally:
+            slots.release()
+
+    try:
+        server.bind(str(socket_path));info=socket_path.lstat();identity=(info.st_dev,info.st_ino)
+        os.chown(socket_path,-1,socket_gid);os.chmod(socket_path,0o660);server.listen(16)
+        while True:
+            conn,_=server.accept()
+            slots.acquire()
+            try:
+                threading.Thread(target=handle,args=(conn,),daemon=True).start()
+            except Exception:
+                slots.release();conn.close()
     finally:
         server.close()
         if identity is not None:

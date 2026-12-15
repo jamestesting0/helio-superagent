@@ -1,7 +1,7 @@
 import { DAY_MS, type Conversation } from "../conversations/conversations.ts";
 import { readLanes } from "./lane-records.ts";
 import { laneEvidence } from "./lane-evidence.ts";
-import { laneObservation } from "./lane-session.ts";
+import { laneObservation, listHerdrPanes } from "./lane-session.ts";
 import { PolicyRecords } from "./policy-records.ts";
 import { AdminError, type AdminRecord, type DisplayField, type Section } from "./protocol.ts";
 import { escapeMarkdown, stamp, stateName } from "./record-format.ts";
@@ -92,7 +92,16 @@ export class RuntimeRecords {
 
   private async lanes(target?: string, suggest = false): Promise<AdminRecord[]> {
     const { state, proof, published, access } = this.runtime;
-    return readRecords(readLanes(state, proof.guild, published.values.HELIO_GITHUB_REPO), async ({ lane, record }) => {
+    const all = readLanes(state, proof.guild, published.values.HELIO_GITHUB_REPO);
+    let panesPromise: Promise<readonly Record<string, unknown>[] | null> | undefined;
+    const loadPanes = (): Promise<readonly Record<string, unknown>[] | null> => {
+      panesPromise ??= listHerdrPanes().catch(error => {
+        if (!(error instanceof AdminError)) throw error;
+        return null;
+      });
+      return panesPromise;
+    };
+    return readRecords(all, async ({ lane, record }) => {
       if (target !== undefined && target !== record.id) return undefined;
       const visible = record.channel ? await access.canRead(record.channel) : proof.actor === published.values.DORI_DISCORD_OWNER_ID;
       if (!visible) return undefined;
@@ -118,9 +127,12 @@ export class RuntimeRecords {
       let executionStatus = lane.pane ? "unknown" : "missing";
       if (lane.pane) {
         try {
-          const observation = await laneObservation(lane.pane);
-          executionStatus = observation.status;
-          execution = observation.status;
+          const prefetchedPanes = await loadPanes();
+          if (prefetchedPanes !== null) {
+            const observation = await laneObservation(lane.pane, false, prefetchedPanes);
+            executionStatus = observation.status;
+            execution = observation.status;
+          }
         } catch (error) { if (!(error instanceof AdminError)) throw error; }
       }
       const expectedMissing = (record.state === "hibernated" || record.state === "closed") && executionStatus === "missing";

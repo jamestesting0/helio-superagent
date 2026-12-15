@@ -124,3 +124,16 @@ test.each([false, true])("explicit list filters survive opening an item and retu
   expect(fields.map(field => object(field).name)).toEqual(["Matching"]);
   expect(f.mutations()).toBe(0);
 });
+
+test("pure page navigation reuses cached records until refresh or mutation", async () => {
+  const f = await fixture();
+  await f.invoke();
+  const reads = () => f.requests().filter(r => r.kind === "runtime" && object(r.query).kind === "read").length;
+  const initialReads = reads();
+  expect(initialReads).toBe(1);
+  await f.click("next");
+  await f.click("prev");
+  expect(reads()).toBe(initialReads);
+  await f.click("refresh");
+  expect(reads()).toBe(initialReads + 1);
+});

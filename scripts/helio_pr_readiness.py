@@ -135,17 +135,20 @@ def for_issue(repo: str, issue: int, run: Runner) -> str:
     return f"PR_NONE {json.dumps({'issue': issue})}"
 
 
-def watch(repo: str, run: Runner, excluded: set[int] | None = None) -> list[str]:
+def watch(repo: str, run: Runner, excluded: set[int] | None = None,
+          *, pulls: list[Pull] | None = None, base: str | None = None) -> list[str]:
     """Repeat unresolved observations; current GitHub state is the durable source."""
     try:
-        pulls: list[Pull] = json.loads(run(["gh", "pr", "list", "--repo", repo, "--state", "open",
-                                          "--base", "main", "--limit", "10000", "--json", FIELDS]))
+        if pulls is None:
+            pulls = json.loads(run(["gh", "pr", "list", "--repo", repo, "--state", "open",
+                                    "--base", "main", "--limit", "10000", "--json", FIELDS]))
         managed = [pull for pull in pulls if pull["headRefName"].startswith("helio/") and not pull["isCrossRepository"]]
         if excluded:
             managed = [pull for pull in managed if not any(open_for_issue([pull], issue) for issue in excluded)]
         if not managed:
             return []
-        base = current_main(repo, run)
+        if base is None:
+            base = current_main(repo, run)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
         return [f"FOLLOWUP_WARN PR inspection unavailable: {error}".replace("\n", " ")[:1000]]
     lines = []

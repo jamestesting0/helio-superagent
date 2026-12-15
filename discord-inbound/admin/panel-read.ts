@@ -31,7 +31,7 @@ export async function loadPanel(access: Access, panel: Panel, event: Interaction
     let runtime: AdminRecord | undefined;
     if (state === "running") {
       try {
-        runtime = (await access.runtime(event, { kind: "read", section: "overview", filters: {} }, event.id, 1800)).records[0];
+        runtime = (await access.runtime(event, { kind: "read", section: "overview", filters: {} }, event.id, 3500)).records[0];
       } catch (error) {
         if (!(error instanceof AdminError) || error.code === "denied") throw error;
       }

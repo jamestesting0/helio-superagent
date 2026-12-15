@@ -154,6 +154,21 @@ SCREENS = {"edit": modal}
         result = self.review(self.commit())
         self.assertEqual((result.screens, result.digest, self.rendered), ((), "", []))
 
+    def test_non_fixture_change_skips_redundant_second_base_capture(self):
+        self.write("bot.py", "LABEL = 'Choose'\n")
+        self.write("tests/test_unit_only.py", "import unittest\nclass U(unittest.TestCase):\n    def test_x(self): pass\n")
+        head = self.commit()
+        with patch.dict(V["collect"].__globals__, capture=unittest.mock.Mock(wraps=V["capture"])) as ns:
+            result = self.review(head)
+            self.assertEqual([s.key for s in result.screens], ["label"])
+            self.assertEqual(ns["capture"].call_count, 2)
+        self.write("tests/_visual_demo.py", SCREENS.replace('"/label"', '"/label2"'))
+        head2 = self.commit()
+        with patch.dict(V["collect"].__globals__, capture=unittest.mock.Mock(wraps=V["capture"])) as ns:
+            result = self.review(head2)
+            self.assertEqual([s.key for s in result.screens], ["label"])
+            self.assertEqual(ns["capture"].call_count, 3)
+
     def test_a_screen_failing_on_head_refuses_with_its_name(self):
         self.write("tests/_visual_demo.py", SCREENS.replace('def label(): return', 'def label(): raise KeyError("missing fixture"); return'))
         with self.assertRaisesRegex(V["Refused"], r"label: KeyError: 'missing fixture'"):

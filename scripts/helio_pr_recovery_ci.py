@@ -47,8 +47,11 @@ def stamp(value: str | None) -> float | None:
     return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if value else None
 
 
-def observe(repo: str, issue: int, head: str, checks: list[Check], run: Runner) -> list[Observation]:
+def observe(repo: str, issue: int, head: str, checks: list[Check], run: Runner,
+            *, open_incidents: bool = True) -> list[Observation]:
     observations = []
+    run_cache: dict[int, dict] = {}
+    attempt_jobs_cache: dict[tuple[int, int], list[dict]] = {}
     for check in checks:
         name = check.get("name") or check.get("context") or "unknown check"
         conclusion = (check.get("conclusion") or check.get("state") or "").upper()
@@ -60,7 +63,13 @@ def observe(repo: str, issue: int, head: str, checks: list[Check], run: Runner) 
             observations.append(Observation(kind, name, f"{kind}:{name}:{conclusion}"))
             continue
         run_id, job_id = map(int, match.groups())
-        metadata = json.loads(run(["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]))
+        if kind == "pass" and not open_incidents:
+            observations.append(Observation("pass", name, f"pass:{name}:{conclusion}", run=run_id, job=job_id))
+            continue
+        metadata = run_cache.get(run_id)
+        if metadata is None:
+            metadata = json.loads(run(["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]))
+            run_cache[run_id] = metadata
         job = json.loads(run(["gh", "api", f"repos/{repo}/actions/jobs/{job_id}"]))
         if metadata.get("head_sha") != head or job.get("head_sha") != head:
             observations.append(Observation("unknown", name, f"unbound:{name}"))
@@ -70,8 +79,12 @@ def observe(repo: str, issue: int, head: str, checks: list[Check], run: Runner) 
             observations.append(Observation("pending", name, f"pending:{name}", run=run_id, attempt=attempt))
             continue
         if attempt != job.get("run_attempt"):
-            latest = json.loads(run(["gh", "api", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"]))
-            matches = [item for item in latest["jobs"] if item["name"] == job["name"] and item["head_sha"] == head]
+            attempt_key = (run_id, int(attempt))
+            latest_jobs = attempt_jobs_cache.get(attempt_key)
+            if latest_jobs is None:
+                latest_jobs = json.loads(run(["gh", "api", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"]))["jobs"]
+                attempt_jobs_cache[attempt_key] = latest_jobs
+            matches = [item for item in latest_jobs if item["name"] == job["name"] and item["head_sha"] == head]
             if len(matches) != 1:
                 observations.append(Observation("unknown", name, f"ambiguous:{name}"))
                 continue

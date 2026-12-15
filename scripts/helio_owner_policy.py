@@ -107,7 +107,7 @@ def refresh_locked(HOME, account):
     snapshot = json.loads(snapshot_path.read_text())
     public = snapshot.get('values')
     forbidden = {'DORI_DISCORD_TOKEN', 'BOT_BETA_TOKEN', 'COC_API_PASSWORD', 'HELPER_API_KEY', 'HELIO_BETA_MONGO_URL',
-                 'HELIO_PROD_READ_MONGO_URL'}
+                 'HELIO_PROD_READ_MONGO_URL', 'HELIO_RELEASE_GITHUB_TOKEN'}
     if (snapshot.get('version') != 1 or not isinstance(public, dict) or
         any(not isinstance(key, str) or not isinstance(value, str) for key, value in public.items()) or
         forbidden.intersection(public) or public.get('DORI_DISCORD_OWNER_ID') != owner_id or
@@ -132,12 +132,26 @@ def refresh_locked(HOME, account):
             if os.path.exists(tmp): os.unlink(tmp)
     bind_policy_links(HOME)
     if not token or not re.fullmatch(r'\d{5,30}',owner_id) or any(not re.fullmatch(r'\d{5,30}',x) for x in allowed):raise RuntimeError('Owner Discord configuration is invalid')
+    release_auth={'token':token,'owner':owner_id,'trusted':lists['trusted-users'],'allowed':allowed}
+    owner_config=Path(owner.pw_dir)/'.config/helio/helio.env'
+    try:
+        cfg_fd=os.open(owner_config,os.O_RDONLY|os.O_NOFOLLOW)
+    except OSError:
+        cfg_fd=-1
+    if cfg_fd>=0:
+        try:
+            with os.fdopen(cfg_fd,'r') as cfg_stream:
+                cfg_info=os.fstat(cfg_stream.fileno())
+                if stat.S_ISREG(cfg_info.st_mode) and cfg_info.st_uid==owner.pw_uid and not (cfg_info.st_mode&0o077):
+                    gh_token=(dotenv_values(stream=cfg_stream).get('HELIO_RELEASE_GITHUB_TOKEN') or '').strip()
+                    if gh_token and not re.search(r'\s',gh_token):release_auth['github_token']=gh_token
+        except OSError:pass
     directory=Path('/etc/helio-release-service');release_gid=grp.getgrnam('helio-release').gr_gid
     fd,tmp=tempfile.mkstemp(prefix='.auth-',dir=directory)
     try:
         os.fchown(fd,0,release_gid);os.fchmod(fd,0o640)
         with os.fdopen(fd,'w') as stream:
-            json.dump({'token':token,'owner':owner_id,'trusted':lists['trusted-users'],'allowed':allowed},stream)
+            json.dump(release_auth,stream)
             stream.write('\n');stream.flush();os.fsync(stream.fileno())
         os.replace(tmp,directory/'auth.json')
     finally:

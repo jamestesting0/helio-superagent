@@ -466,3 +466,40 @@ class RecentChecksTests(unittest.TestCase):
                 for clock in (180, 240, 1801):
                     monitor(state, "o/r", set(), schedule, 1000 + clock, clock, run)
                 self.assertEqual((len(calls), reconciled, schedule), (4, [1], {}))
+
+
+class BackgroundUpkeepTests(unittest.TestCase):
+    def test_background_tasks_do_not_overlap_and_worktree_marker_is_consumed(self):
+        import threading
+        M = runpy.run_path(str(SCRIPT))
+        tasks = M["BackgroundTasks"]()
+        started, release = threading.Event(), threading.Event()
+        runs = []
+        def work():
+            runs.append(1); started.set(); release.wait(5)
+        self.assertTrue(tasks.start("upkeep", work))
+        self.assertTrue(started.wait(5))
+        self.assertFalse(tasks.start("upkeep", work))
+        release.set()
+        tasks.join("upkeep", timeout=5)
+        self.assertEqual(len(runs), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            marker = state / "worktree-refresh-due"
+            marker.write_text('{"requested_at": 100}\n')
+            seen = []
+            hk = {"refresh_worktrees": lambda st, now, dori, after_merge=False: seen.append((st, after_merge))}
+            self.assertTrue(M["consume_worktree_refresh"](hk, state, 200.0))
+            self.assertEqual(seen, [(state, True)])
+            self.assertFalse(marker.exists())
+            self.assertFalse(M["consume_worktree_refresh"](hk, state, 300.0))
+            self.assertEqual(seen, [(state, True), (state, False)])
+            # A newer marker written atomically during refresh_worktrees must not be unlinked.
+            marker.write_text('{"requested_at": 400}\n')
+            def write_newer(st, now, dori, after_merge=False):
+                tmp_marker = st / ".newer-marker"
+                tmp_marker.write_text('{"requested_at": 401}\n')
+                os.replace(tmp_marker, st / "worktree-refresh-due")
+            self.assertTrue(M["consume_worktree_refresh"]({"refresh_worktrees": write_newer}, state, 405.0))
+            self.assertTrue(marker.is_file())
+            self.assertIn("401", marker.read_text())

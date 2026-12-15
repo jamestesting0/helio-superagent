@@ -9,13 +9,28 @@ activity shows it was pushed before the message.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import datetime
 import json
 import re
 import runpy
 from pathlib import Path
+from typing import Iterator
 import urllib.error
 import urllib.request
+
+GITHUB_TOKEN: ContextVar[str | None] = ContextVar("helio_release_github_token", default=None)
+
+
+@contextmanager
+def with_github_token(token: str | None) -> Iterator[None]:
+    """Attach an optional GitHub API token to `github_json` calls in this context."""
+    handle = GITHUB_TOKEN.set(token or None)
+    try:
+        yield
+    finally:
+        GITHUB_TOKEN.reset(handle)
 
 TEXT = runpy.run_path(str(Path(__file__).with_name("helio_discord_text.py")))
 prompt_line, result_line, bot_text, Refused = (TEXT[name] for name in ("prompt_line", "result_line", "bot_text", "Refused"))
@@ -156,7 +171,11 @@ def github_activity(repo: str, branch: str) -> list:
 
 def github_json(repo: str, path: str):
     url = f"https://api.github.com/repos/{repo}{path}"
-    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "helio-release"})
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "helio-release"}
+    token = GITHUB_TOKEN.get()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=12) as response:
             return json.load(response)
@@ -193,14 +212,16 @@ def deploys_nothing(files: list[dict]) -> bool:
 
 
 def require_only(numbers: set[int], revision: str, repo: str, running_revision: str | None,
-                 pinned: dict[int, str] | None = None, named: list[str] | None = None) -> None:
+                 pinned: dict[int, str] | None = None, named: list[str] | None = None,
+                 prefetched: dict[int, dict] | None = None) -> None:
     """main is exactly these PRs' merges: the tip is one of their merge commits, each merged head matches what was
     approved, and nothing else lies between the running revision and the tip."""
     listed = ", ".join(f"#{n}" for n in sorted(numbers))
     detail = f"ask the sender to approve what would ship: PR {listed}, main {revision}, running {running_revision or 'unknown'}"
     if not running_revision or not re.fullmatch(r"[0-9a-f]{40}", running_revision):
         raise Refused("running revision is unverified; " + detail)
-    pulls = {number: github_json(repo, f"/pulls/{number}") for number in sorted(numbers)}
+    pulls = {number: (prefetched[number] if prefetched and number in prefetched else github_json(repo, f"/pulls/{number}"))
+             for number in sorted(numbers)}
     heads = [pull.get("head", {}).get("sha", "") for pull in pulls.values()]
     if named and not all(any(sha.startswith(token.lower()) for sha in (revision, *heads)) for token in named):
         raise Refused("the PR revision differs from the combined approval; " + detail)
@@ -397,10 +418,13 @@ def require_train_subset(members: dict[int, str], revision: str, repo: str, runn
                          ships: set[int] = frozenset()) -> None:
     """Only listed members ship, each at its pinned head, plus the already-merged PRs the prompt names. A member the
     train left out (it changed after approval) may stay open; its commits, like any other, must not ship."""
-    merged = {number for number in members if github_json(repo, f"/pulls/{number}").get("merged")}
+    fetched = {number: github_json(repo, f"/pulls/{number}") for number in sorted(members)}
+    merged = {number for number, pull in fetched.items() if pull.get("merged")}
     if not merged:
         raise Refused("none of the merge train's pull requests is merged; nothing approved would ship")
-    require_only(merged | set(ships), revision, repo, running_revision, pinned={number: members[number] for number in merged})
+    require_only(merged | set(ships), revision, repo, running_revision,
+                 pinned={number: members[number] for number in merged},
+                 prefetched={number: fetched[number] for number in merged})
 
 
 def check_train_restart(revision: str, prompt_content: str, repo: str, running_revision: str | None) -> None:

@@ -342,6 +342,96 @@ class VerificationTests(unittest.TestCase):
             with self.assertRaisesRegex(proof["Failed"], "skipped on the branch.*test_other"):
                 proof["proof"](repo, head, ["tests/helper.py", "tests/test_fix.py"], base="main", python=Path(sys.executable))
 
+    def test_parallel_runner_matches_serial_with_subtests_custom_suites_and_import_state(self) -> None:
+        import subprocess, sys, tempfile
+        proof = V["PROOF"]
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory) / "repo"
+            (tree / "tests").mkdir(parents=True)
+            (tree / "tests/__init__.py").write_text("")
+            (tree / "tests/shared.py").write_text("READY = False\n")
+            (tree / "tests/test_00_setup.py").write_text("import shared\nshared.READY = True\n")
+            for idx in range(1, 11):
+                (tree / f"tests/test_{idx:02d}_mod.py").write_text(
+                    f"import unittest, shared\n"
+                    f"class M{idx}(unittest.TestCase):\n"
+                    f"    def test_ok(self):\n"
+                    f"        self.assertTrue(shared.READY)\n"
+                    f"        for c in 'ab':\n"
+                    f"            with self.subTest(c=c):\n"
+                    f"                if {idx} == 3 and c == 'b': self.skipTest('case b')\n"
+                    f"                self.assertTrue(True)\n"
+                )
+            (tree / "tests/test_11_custom.py").write_text(
+                "import unittest\nSTATE = {'ran': False}\n"
+                "class Custom(unittest.TestSuite):\n"
+                "    def run(self, result, debug=False):\n"
+                "        STATE['ran'] = True\n        return super().run(result, debug)\n"
+                "class C(unittest.TestCase):\n"
+                "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('setup skip')\n"
+                "    def test_skipped(self): pass\n"
+                "class D(unittest.TestCase):\n"
+                "    def test_custom(self): self.assertTrue(STATE['ran'])\n"
+                "def load_tests(loader, tests, pattern): return Custom(tests)\n"
+            )
+            out1, out4 = Path(directory) / "s1.json", Path(directory) / "s4.json"
+            for workers, out in (("1", out1), ("4", out4)):
+                subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(tree), str(out)],
+                               cwd=tree, capture_output=True, check=True,
+                               env={**os.environ, "HELIO_TEST_WORKERS": workers})
+            serial, parallel = json.loads(out1.read_text()), json.loads(out4.read_text())
+            for key in ("run", "failures", "errors", "skips", "unexpected", "successes"):
+                self.assertEqual(parallel[key], serial[key], key)
+            self.assertEqual(sorted(parallel["skipped"]), sorted(serial["skipped"]))
+            # Per-module CoW fork isolates runtime global mutations between modules.
+            (tree / "tests/test_00_pollute.py").write_text(
+                "import unittest, shared\nclass P(unittest.TestCase):\n    def test_m(self): shared.READY = False\n")
+            out_iso = Path(directory) / "iso.json"
+            subprocess.run([sys.executable, "-I", "-c", proof["RUNNER"], str(tree), str(out_iso)],
+                           cwd=tree, capture_output=True, check=True, env={**os.environ, "HELIO_TEST_WORKERS": "4"})
+            isolated = json.loads(out_iso.read_text())
+            self.assertEqual((isolated["failures"], isolated["errors"]), (0, 0))
+
+    def test_cached_base_skips_reuses_and_invalidates_on_base_or_inputs_change(self) -> None:
+        import subprocess, sys, tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            state = root / "state"
+            (repo / "tests").mkdir(parents=True)
+            git = lambda *argv: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *argv],
+                                               cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            (repo / "tests/__init__.py").write_text("")
+            (repo / "tests/test_skip.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n"
+                "    @unittest.skip('env')\n    def test_env(self): pass\n"
+                "    def test_ok(self): pass\n")
+            git("add", "-A"); git("commit", "-qm", "base")
+            base1 = git("rev-parse", "HEAD")
+            inputs = {"python": sys.executable, "version": "3.12", "distributions_sha256": "a", "manifests": {}, "runner_sha256": "r"}
+            calls = []
+            real_cmd = V["command"]
+            def counting(argv, cwd):
+                if argv[:1] == [sys.executable]:
+                    calls.append(argv)
+                return real_cmd(argv, cwd)
+            with patch.dict(V["cached_base_skips"].__globals__, command=counting):
+                self.assertEqual(V["cached_base_skips"](state, repo, base1, Path(sys.executable), inputs, ["test_skip.T.test_env"]), [])
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(V["cached_base_skips"](state, repo, base1, Path(sys.executable), inputs, ["test_skip.T.test_env"]), [])
+                self.assertEqual(len(calls), 1)  # cache hit
+                self.assertEqual(V["cached_base_skips"](state, repo, base1, Path(sys.executable), inputs, ["test_skip.T.test_new"]), ["test_skip.T.test_new"])
+                self.assertEqual(len(calls), 1)  # cache hit still detects new skip
+                # Branch manifest changes do not invalidate unchanged base's skip cache.
+                self.assertEqual(V["cached_base_skips"](state, repo, base1, Path(sys.executable),
+                                                        {**inputs, "manifests": {"requirements.txt": "newblob"}},
+                                                        ["test_skip.T.test_env"]), [])
+                self.assertEqual(len(calls), 1)
+                # Changed interpreter inputs invalidate cache.
+                self.assertEqual(V["cached_base_skips"](state, repo, base1, Path(sys.executable), {**inputs, "version": "3.13"}, ["test_skip.T.test_env"]), [])
+                self.assertEqual(len(calls), 2)
+
     def test_edited_receipt_cannot_be_read_as_published_verification(self) -> None:
         receipt = self.receipt()
         self.publish(receipt)

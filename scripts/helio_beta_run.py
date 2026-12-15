@@ -63,21 +63,32 @@ def environment(home: Path, uid: int, probe=database_probe, identify=discord_bot
         raise RunError('beta environment does not match the restricted credential or beta identity')
     # A production token pasted as the beta one would put beta's code on the live bot: ask Discord whose token it is.
     expected=os.environ.get('HELIO_BETA_BOT_ID','')
-    try:actual=identify(settings['BOT_BETA_TOKEN'])
-    except Exception as error:raise RunError(f'could not confirm the beta bot token with Discord ({type(error).__name__})') from None
-    if not expected or actual!=expected:
-        raise RunError(f"BOT_BETA_TOKEN belongs to bot {actual or 'unknown'}, not Elo Beta (HELIO_BETA_BOT_ID={expected or 'unset'})")
     python=(home/'PythonProjects/elo-bot').resolve()/'.venv/bin/python'
-    if not python.is_file() or not os.access(python,os.X_OK):raise RunError('isolated beta Python is unavailable')
-    # Beta's own database login reaches elo_beta only, whatever its code does. (Any code in the isolated runtime can
-    # still ask the production read broker with a current trusted message; that boundary is the broker's.) The probe
-    # gets the very URI beta will get, not the file again, which could have changed meanwhile.
-    try:safe,detail=probe(str(python),restricted)
-    except RunError:raise
-    except Exception as error:raise RunError(f'could not check the beta database login ({type(error).__name__})') from None
+    if not expected:
+        try:actual=identify(settings['BOT_BETA_TOKEN'])
+        except Exception as error:raise RunError(f'could not confirm the beta bot token with Discord ({type(error).__name__})') from None
+        raise RunError(f"BOT_BETA_TOKEN belongs to bot {actual or 'unknown'}, not Elo Beta (HELIO_BETA_BOT_ID=unset)")
+    if not python.is_file() or not os.access(python,os.X_OK):
+        try:actual=identify(settings['BOT_BETA_TOKEN'])
+        except Exception as error:raise RunError(f'could not confirm the beta bot token with Discord ({type(error).__name__})') from None
+        if actual!=expected:
+            raise RunError(f"BOT_BETA_TOKEN belongs to bot {actual or 'unknown'}, not Elo Beta (HELIO_BETA_BOT_ID={expected})")
+        raise RunError('isolated beta Python is unavailable')
+    # Verify Discord bot identity and MongoDB beta-only privilege scope concurrently.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        id_fut=pool.submit(identify,settings['BOT_BETA_TOKEN'])
+        db_fut=pool.submit(probe,str(python),restricted)
+        try:actual=id_fut.result()
+        except Exception as error:raise RunError(f'could not confirm the beta bot token with Discord ({type(error).__name__})') from None
+        if actual!=expected:
+            raise RunError(f"BOT_BETA_TOKEN belongs to bot {actual or 'unknown'}, not Elo Beta (HELIO_BETA_BOT_ID={expected})")
+        try:safe,detail=db_fut.result()
+        except RunError:raise
+        except Exception as error:raise RunError(f'could not check the beta database login ({type(error).__name__})') from None
     if not safe:raise RunError('the beta database login is not limited to elo_beta: '+detail)
     env=dict(os.environ)
-    for name in ('BOT_MAIN_TOKEN','MONGO_DB_URL','DORI_DISCORD_TOKEN','HELIO_PROD_READ_MONGO_URL'):
+    for name in ('BOT_MAIN_TOKEN','MONGO_DB_URL','DORI_DISCORD_TOKEN','HELIO_PROD_READ_MONGO_URL','HELIO_RELEASE_GITHUB_TOKEN'):
         env.pop(name,None)
     env.update({k:v for k,v in settings.items() if v is not None and k not in ('BOT_MAIN_TOKEN','DORI_DISCORD_TOKEN')})
     env['PYTHONUNBUFFERED']='1'

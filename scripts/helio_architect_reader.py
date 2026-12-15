@@ -185,20 +185,20 @@ class Snapshot:
             packet["patch"] = clean(patch)
             paths = tuple(changed[1::2])
         packet["evidence"] = self.guidance(issue, paths)
-        deadline = time.monotonic() + 300
+        deadline = time.monotonic() + (300 if base else 360)
         for turn in range(4):
             packet["remaining_read_rounds"] = 3 - turn
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Architect deadline exceeded")
-            # Reserve part of the original design budget for one interrupted first request.
+            # Reserve half of the design budget for one interrupted first request while capping each call <= 240s.
             try:
-                answer = model(packet, min(220, remaining) if not base and turn == 0 else remaining)
+                answer = model(packet, min(180, remaining) if not base and turn == 0 else min(240, remaining))
             except subprocess.TimeoutExpired:
                 remaining = deadline - time.monotonic()
                 if base or turn or remaining <= 0:
                     raise
-                answer = model(packet, remaining)
+                answer = model(packet, min(240, remaining))
             if "reads" not in answer:
                 break
             if turn == 3 or not isinstance(answer["reads"], list) or not 1 <= len(answer["reads"]) <= 10:

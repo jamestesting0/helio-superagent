@@ -1350,10 +1350,11 @@ def unblock_work(args: argparse.Namespace, discord: DiscordReader) -> list[str]:
             + (f" generation={wait.generation}" if wait is not None else "")] + notes
 
 
-def visual_review(project: Path, base: str, head: str, out: Path, *, fresh: bool = False):
-    python = VERIFICATION["interpreter"](project)
-    inputs = VERIFICATION["snapshot"](project, head, VISUALS["RUNNER"], python)
-    return VISUALS["review"](project, base, head, python, out, inputs=inputs, fresh=fresh)
+def visual_review(project: Path, base: str, head: str, out: Path, *, fresh: bool = False,
+                  python: Path | None = None, head_tree: Path | None = None):
+    resolved_python = python or VERIFICATION["interpreter"](project)
+    inputs = VERIFICATION["snapshot"](project, head, VISUALS["RUNNER"], resolved_python)
+    return VISUALS["review"](project, base, head, resolved_python, out, inputs=inputs, fresh=fresh, head_tree=head_tree)
 
 
 def proposal(args: argparse.Namespace) -> list[str]:
@@ -1489,15 +1490,38 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
     checks = store.checks(args.issue, scope)
     ARCH["candidate"](REPO, args.issue, base, head, branch)
     visuals = None
-    if checks or VISUALS["touched"](project, base, head):
-        visuals = review(project, base, head, VISUALS["workspace"](args.issue), **({"fresh": True} if args.fresh else {}))
-    visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
-    if checks:
-        VISUALS["verify_messages"](visuals.messages if visuals else {}, checks)
-    if suite is full_suite:
-        verified = VERIFICATION["retry_suite"](state_dir, args.issue, project, base, head, scope, args.fresh)
+    needs_visuals = bool(checks or VISUALS["touched"](project, base, head))
+    if needs_visuals and suite is full_suite and review is visual_review:
+        from concurrent.futures import ThreadPoolExecutor
+        shared_python = VERIFICATION["interpreter"](project)
+        with tempfile.TemporaryDirectory(prefix="helio-submit-head-") as shared_tmp:
+            shared_head = Path(shared_tmp) / "head"
+            command(["git", "worktree", "add", "--detach", str(shared_head), head], cwd=project)
+            try:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    visual_fut = pool.submit(
+                        visual_review, project, base, head, VISUALS["workspace"](args.issue),
+                        fresh=bool(args.fresh), python=shared_python, head_tree=shared_head)
+                    suite_fut = pool.submit(
+                        VERIFICATION["retry_suite"], state_dir, args.issue, project, base, head, scope,
+                        args.fresh, python=shared_python, head_tree=shared_head)
+                    visuals = visual_fut.result()
+                    visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
+                    if checks:
+                        VISUALS["verify_messages"](visuals.messages if visuals else {}, checks)
+                    verified = suite_fut.result()
+            finally:
+                command(["git", "worktree", "remove", "--force", str(shared_head)], cwd=project)
     else:
-        verified = suite(project, head)
+        if needs_visuals:
+            visuals = review(project, base, head, VISUALS["workspace"](args.issue), **({"fresh": True} if args.fresh else {}))
+        visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
+        if checks:
+            VISUALS["verify_messages"](visuals.messages if visuals else {}, checks)
+        if suite is full_suite:
+            verified = VERIFICATION["retry_suite"](state_dir, args.issue, project, base, head, scope, args.fresh)
+        else:
+            verified = suite(project, head)
     VERIFICATION["check_suite"](verified)
     passed, skipped = verified["counts"]["run"], verified["counts"]["skips"]
     if authorization and authorization.kind == "bug-report":

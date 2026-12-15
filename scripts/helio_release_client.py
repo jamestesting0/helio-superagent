@@ -16,12 +16,47 @@ def describe(state):
              'no_connection':f'no gateway connection observed at {observed}'}.get(state.get('gateway_health'),'gateway health unverified')
     return f"EloBot: {phase}; {version}; login {login}" + (f" at {state['login_observed_at']}" if state.get('login_observed_at') else '') + '; '+gateway
 
+def version(exchange_fn=None):
+    """Query local broker version without touching Oracle; falls back to inspect for older brokers."""
+    exchange_fn=exchange_fn or exchange
+    try:
+        return exchange_fn({'action':'version'},timeout=15).get('broker_version')
+    except ReleaseError as error:
+        if 'unsupported action' not in str(error):raise
+        return exchange_fn({'action':'inspect'},timeout=60).get('broker_version')
+
 def observe(invocation,seconds=300,exchange_fn=None,clock=time.monotonic,sleep=time.sleep):
-    """Only inspect after the single restart; never replay the production action."""
+    """Only inspect/wait after the single restart; never replay the production action."""
+    invocation=invocation or None
     deadline=clock()+seconds
     exchange_fn=exchange_fn or exchange
+    use_wait=True
     while True:
-        state=exchange_fn({'action':'inspect'},timeout=60)
+        remaining=max(0,deadline-clock())
+        if use_wait:
+            chunk=min(30,max(1,int(remaining))) if remaining>0 else 0
+            before=clock()
+            try:
+                reply=exchange_fn({'action':'wait','invocation':invocation,'seconds':chunk},timeout=chunk+35)
+            except ReleaseError as error:
+                if 'unsupported action' not in str(error):raise
+                use_wait=False
+                continue
+            if isinstance(reply,dict) and 'readiness' in reply:
+                readiness=reply['readiness']
+                if readiness in ('login_observed','invocation_changed','service_down'):
+                    return {'readiness':readiness,'observation':reply.get('observation') or {}}
+                remaining=deadline-clock()
+                if remaining<=0:
+                    return {'readiness':'unverified','observation':exchange_fn({'action':'inspect'},timeout=60)}
+                if clock()<=before:
+                    sleep(min(2,remaining))
+                continue
+            # Compatibility with fakes that return an inspect-shaped dict directly for any read-only request.
+            state=reply
+            use_wait=False
+        else:
+            state=exchange_fn({'action':'inspect'},timeout=60)
         if invocation and state.get('invocation')!=invocation:
             return {'readiness':'invocation_changed','observation':state}
         if state.get('phase') in ('failed','inactive'):
@@ -73,7 +108,11 @@ def main():
     if a.action=='status':
         print(describe(result));return 0
     if a.action=='restart' and result.get('status')=='restarted':
-        result.update(observe(result.get('invocation')))
+        obs=result.get('observation') if isinstance(result.get('observation'),dict) else None
+        if result.get('bot_login_verified') is True and obs and obs.get('login_evidence')=='observed' and obs.get('active'):
+            result.update({'readiness':'login_observed','observation':obs})
+        else:
+            result.update(observe(result.get('invocation')))
         result['bot_login_verified']=result['readiness']=='login_observed'
         for field in ('login_observed_at','gateway_health','observed_at'):
             result[field]=result['observation'].get(field)

@@ -259,23 +259,32 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, queuedBrief
 };
 
 /** A started agent counts only once its pane shows a ready status; known startup failures and silence are reported. */
+const STARTUP_POLL_STEPS = [2_000, 2_000, 2_000, 3_000, 3_000, 4_000, 4_000] as const;
+
 const confirmStartup = async (deps: FlowDeps, started: Lane, okLine: (lane: Lane) => string): Promise<LaunchResult> => {
   let lane = started;
   const pane = lane.pane!;
-  await deps.clock.sleep(20_000);
-  const screen = await readScreen(deps.run, pane, 40);
-  const bad = STARTUP_FAILURE.exec(screen);
-  if (bad) {
-    lane = { ...lane, status: "not-done", failedAfter: lane.launchState, launchState: "failed", launchError: `startup failure: ${bad[0]}` };
-    await deps.registry.write(lane);
-    return { lane, startup: `STARTUP_ERROR ${lane.key} ${pane}: ${bad[0]}` };
+  let screen = "";
+  let lastStatus: string | undefined;
+  let lastError: string | undefined;
+  for (const waitMs of STARTUP_POLL_STEPS) {
+    await deps.clock.sleep(waitMs);
+    screen = await readScreen(deps.run, pane, 40);
+    const bad = STARTUP_FAILURE.exec(screen);
+    if (bad) {
+      lane = { ...lane, status: "not-done", failedAfter: lane.launchState, launchState: "failed", launchError: `startup failure: ${bad[0]}` };
+      await deps.registry.write(lane);
+      return { lane, startup: `STARTUP_ERROR ${lane.key} ${pane}: ${bad[0]}` };
+    }
+    const looked = await statusLookup(deps.run, pane);
+    lastStatus = looked.status;
+    lastError = looked.error;
+    if (lastStatus === "idle" || lastStatus === "working") {
+      lane = await recordSession(deps, lane);
+      return { lane, startup: okLine(lane) };
+    }
   }
-  const { status, error } = await statusLookup(deps.run, pane);
-  if (status === "idle" || status === "working") {
-    lane = await recordSession(deps, lane);
-    return { lane, startup: okLine(lane) };
-  }
-  const why = error ? `status lookup failed: ${error}` : `no ready agent status (${status ?? "none"})`;
+  const why = lastError ? `status lookup failed: ${lastError}` : `no ready agent status (${lastStatus ?? "none"})`;
   lane = { ...lane, launchState: "unconfirmed" };
   await deps.registry.write(lane);
   return { lane, startup: `STARTUP_UNCONFIRMED ${lane.key} ${pane}: ${why}; last lines: ${lastLines(screen)}` };

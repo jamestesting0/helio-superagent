@@ -261,3 +261,56 @@ class QueueTests(StateCase):
             self.assertIsNone(self.arch["admit"](replace(self.task, issue=number + 1), self.issue))
         self.assertEqual(len(self.arch["rows"](self.state, "o/r", "mode='advisory'")), 10)
         self.assertEqual(len(self.kicks), 10)
+
+    def test_selective_main_move_invalidation_only_supersedes_relevant_or_unknown_changes(self):
+        rev1, rev2 = "a" * 40, "b" * 40
+        design = {"references": ["elo_bot/commands/profile.py:12"]}
+        cases = [
+            ("elo_bot/utils/unrelated.py\0", False),
+            ("elo_bot/commands/profile.py\0", True),
+            ("elo_bot/commands/sibling.py\0", True),
+            ("AGENTS.md\0", True),
+            ("docs/bot-ui.md\0", True),
+            ("requirements.txt\0", True),
+            ("", True),  # empty/unknown diff fails closed
+        ]
+        for diff_out, expected in cases:
+            with self.subTest(diff=diff_out):
+                self.mock(self.env, git=lambda *args, out=diff_out: out)
+                self.assertEqual(self.worker["relevant_change"](rev1, rev2, design), expected)
+        # Empty revision, missing references, --no-renames check, or git error always fail closed.
+        seen_args = []
+        self.mock(self.env, git=lambda *args: seen_args.append(args) or "elo_bot/utils/unrelated.py\0")
+        self.assertTrue(self.worker["relevant_change"]("", rev2, design))
+        self.assertFalse(self.worker["relevant_change"](rev1, rev2, design))
+        self.assertIn("--no-renames", seen_args[-1])
+        self.assertTrue(self.worker["relevant_change"](rev1, rev2, {"references": []}))
+        self.mock(self.env, git=lambda *args: (_ for _ in ()).throw(RuntimeError("git failed")))
+        self.assertTrue(self.worker["relevant_change"](rev1, rev2, design))
+
+    def test_two_architect_slots_can_review_distinct_issues_concurrently(self):
+        import threading
+        from dataclasses import replace
+        os.environ["HELIO_ARCHITECT"] = "advisory"
+        self.grant(21); self.grant(22)
+        self.arch["admit"](replace(self.task, issue=21), self.issue)
+        self.arch["admit"](replace(self.task, issue=22), self.issue)
+        self.mock(self.env, git=lambda *args: "a" * 40)
+        self.mock(self.worker["P"]["AUTHORITY"], verify=lambda *args: None)
+        self.mock(self.env, GITHUB=type("GH", (), {"plan_comment": lambda _, n: (self.issue, None, "", ""),
+                                                   "run": lambda *args: "[]"})())
+        barrier = threading.Barrier(2, timeout=5)
+        seen = []
+        class ConcurrentSnap:
+            def __init__(self, project, rev): pass
+            def review(self, ctx, base):
+                barrier.wait()
+                seen.append(ctx[:20])
+                return dict(ANSWER)
+        self.mock(self.worker["READER"], Snapshot=ConcurrentSnap)
+        threads = [threading.Thread(target=self.worker["drain"]) for _ in range(2)]
+        for t in threads: t.start()
+        for t in threads: t.join(5)
+        self.assertEqual(len(seen), 2)
+        statuses = {r["issue"]: r["status"] for r in self.arch["rows"](self.state, "o/r", "issue IN (21,22)")}
+        self.assertEqual(statuses, {21: "ready", 22: "ready"})

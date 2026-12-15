@@ -84,6 +84,63 @@ def herdr(*args: str) -> dict:
     return json.loads(result.stdout)["result"]
 
 
+OBSERVE_SCRIPT = r'''
+import fcntl, hashlib, json, os, stat, subprocess
+from pathlib import Path
+def h(*a):
+    r = subprocess.run(["/home/james/.local/bin/herdr", *a], capture_output=True, text=True, timeout=6, check=True)
+    return json.loads(r.stdout)["result"]
+def read_bounded(path, limit):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks, remaining = [], limit
+        while remaining > 0:
+            part = os.read(fd, remaining)
+            if not part:
+                break
+            chunks.append(part)
+            remaining -= len(part)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+panes = h("pane", "list")["panes"]
+state_dir = Path("/home/james/.dori/elobot/state")
+pane_bytes = read_bounded(state_dir / "lead-pane", 128)
+pane = pane_bytes.decode(errors="replace").strip() if pane_bytes is not None else ""
+start_bytes = read_bounded(state_dir / "lead-start.json", 4096)
+generation = hashlib.sha256(start_bytes).hexdigest() if start_bytes is not None else ""
+info = None
+if pane and any(item.get("pane_id") == pane for item in panes):
+    info = h("pane", "process-info", "--pane", pane)["process_info"]
+needs_lock = True
+if isinstance(info, dict):
+    fg = info.get("foreground_processes") or []
+    agents = [row for row in fg if any(arg.endswith("/senpi/dist/bundle/cli.js") for arg in row.get("argv", ()))]
+    if len(agents) >= 1 or any(row.get("pid") != info.get("shell_pid") for row in fg):
+        needs_lock = False
+locked = None
+if needs_lock:
+    try:
+        with (state_dir / "lead.lock").open("a") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                locked = False
+            except BlockingIOError:
+                locked = True
+    except OSError:
+        locked = "error"
+print(json.dumps({"pane": pane, "generation": generation, "info": info, "locked": locked}))
+'''
+
+
 def observe() -> Observation:
     try:
         pids = SCOPE.read_text().split()
@@ -108,27 +165,22 @@ def observe() -> Observation:
     ):
         return Observation("unavailable", detail="A host maintenance operation is using the workspace scope.")
     try:
-        panes = herdr("pane", "list")["panes"]
-        # The state directory belongs to the agent. Read its hint inside an unprivileged process.
-        hint = runtime_command(["/usr/bin/head", "-c", "128", "/home/james/.dori/elobot/state/lead-pane"],
-                               timeout=2, check=False)
-        receipt = runtime_command(["/usr/bin/head", "-c", "4096", "/home/james/.dori/elobot/state/lead-start.json"],
-                                  timeout=2, check=False)
-        generation = hashlib.sha256(receipt.stdout.encode()).hexdigest() if receipt.returncode == 0 else ""
-        pane = hint.stdout.strip()
-        if pane and any(item.get("pane_id") == pane for item in panes):
-            info = herdr("pane", "process-info", "--pane", pane)["process_info"]
+        raw = runtime_command(["/usr/bin/python3", "-I", "-B", "-c", OBSERVE_SCRIPT], timeout=8)
+        data = json.loads(raw.stdout)
+        generation = str(data.get("generation") or "")
+        pane = str(data.get("pane") or "")
+        info = data.get("info")
+        if isinstance(info, dict):
             foreground = info["foreground_processes"]
             agents = [row for row in foreground if any(arg.endswith("/senpi/dist/bundle/cli.js") for arg in row["argv"])]
             if len(agents) == 1:
                 return Observation("running", identity, f"{generation}:{pane}:{agents[0]['pid']}", pane=pane)
             if len(agents) > 1 or any(row["pid"] != info["shell_pid"] for row in foreground):
                 return Observation("unavailable", identity, detail="The lead pane has an unverified foreground process.")
-        lock = runtime_command(["/usr/bin/flock", "-n", "-E", "77", "/home/james/.dori/elobot/state/lead.lock",
-                                "/usr/bin/true"], timeout=2, check=False)
-        if lock.returncode == 77:
+        locked = data.get("locked")
+        if locked is True:
             return Observation("starting", identity, generation, "The local lead is initializing.")
-        if lock.returncode:
+        if locked == "error":
             return Observation("unavailable", identity, detail="Lead initialization could not be checked.")
         return Observation("idle", identity, generation)
     except (OSError, ValueError, KeyError, TypeError, WorkspaceError, subprocess.SubprocessError):

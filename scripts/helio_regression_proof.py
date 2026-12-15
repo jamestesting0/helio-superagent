@@ -14,7 +14,8 @@ import tempfile
 from typing import Final
 
 RUNNER: Final = """
-import json, pathlib, sys, unittest
+import io, json, os, pathlib, signal, sys, threading, unittest
+sys.dont_write_bytecode = True
 root, output, *paths = sys.argv[1:]
 sys.path.insert(0, root)
 loader = unittest.TestLoader()
@@ -29,10 +30,96 @@ class Outcome(unittest.TextTestResult):
         if err is None:
             self.successes += 1
 
-result = unittest.TextTestRunner(verbosity=2, stream=sys.stderr, resultclass=Outcome).run(suite)
-pathlib.Path(output).write_text(json.dumps(dict(run=result.testsRun, failures=len(result.failures),
-    errors=len(result.errors), skips=len(result.skipped), unexpected=len(result.unexpectedSuccesses),
-    successes=result.successes, skipped=[test.id() for test, _ in result.skipped])))
+def _run_serial(target):
+    result = unittest.TextTestRunner(verbosity=2, stream=sys.stderr, resultclass=Outcome).run(target)
+    return dict(run=result.testsRun, failures=len(result.failures),
+        errors=len(result.errors), skips=len(result.skipped), unexpected=len(result.unexpectedSuccesses),
+        successes=result.successes, skipped=[test.id() for test, _ in result.skipped])
+
+def _workers_count(total):
+    raw = os.environ.get('HELIO_TEST_WORKERS', '').strip()
+    if raw:
+        try:
+            n = int(raw)
+            return max(1, min(n, total))
+        except ValueError:
+            pass
+    return max(1, min(6, os.cpu_count() or 1, total))
+
+top = list(suite) if (not paths and type(suite) is unittest.TestSuite) else []
+workers = _workers_count(len(top)) if (hasattr(os, 'fork') and len(top) >= 8 and threading.active_count() == 1) else 1
+if workers <= 1:
+    payload = _run_serial(suite)
+else:
+    # Run each discovered top-level test module in a clean CoW fork of the post-discovery parent so
+    # modules execute in parallel without leaking runtime mutations (e.g. class-level bindings) across modules.
+    out_path = pathlib.Path(output)
+    prefix = f'.helio-par-{os.getpid()}-'
+    sys.stdout.flush()
+    sys.stderr.flush()
+    active = {}
+    results_by_idx = {}
+    next_idx = 0
+    failed_child = False
+    try:
+        while next_idx < len(top) or active:
+            while next_idx < len(top) and len(active) < workers:
+                idx = next_idx
+                next_idx += 1
+                part = out_path.parent / f'{prefix}{idx}.json'
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        buf = io.StringIO()
+                        res = unittest.TextTestRunner(verbosity=0, stream=buf, resultclass=Outcome).run(top[idx])
+                        failed_out = buf.getvalue() if (res.failures or res.errors or res.unexpectedSuccesses) else ''
+                        agg = dict(run=res.testsRun, failures=len(res.failures), errors=len(res.errors),
+                            skips=len(res.skipped), unexpected=len(res.unexpectedSuccesses),
+                            successes=res.successes, skipped=[test.id() for test, _ in res.skipped], stderr=failed_out)
+                        part.write_text(json.dumps(agg))
+                        os._exit(0)
+                    except BaseException as exc:
+                        sys.stderr.write(f'parallel worker failed: {exc}\\n')
+                        sys.stderr.flush()
+                        os._exit(1)
+                active[pid] = (idx, part)
+            if active:
+                try:
+                    pid, status = os.waitpid(-1, 0)
+                except ChildProcessError:
+                    break
+                entry = active.pop(pid, None)
+                if entry is None:
+                    continue
+                idx, part = entry
+                if not (os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0):
+                    failed_child = True
+                else:
+                    results_by_idx[idx] = json.loads(part.read_text())
+                part.unlink(missing_ok=True)
+        if failed_child or len(results_by_idx) != len(top):
+            raise SystemExit(1)
+        payload = dict(run=0, failures=0, errors=0, skips=0, unexpected=0, successes=0, skipped=[])
+        for idx in range(len(top)):
+            data = results_by_idx[idx]
+            if data.get('stderr'):
+                sys.stderr.write(data['stderr'])
+                sys.stderr.flush()
+            for k in ('run', 'failures', 'errors', 'skips', 'unexpected', 'successes'):
+                payload[k] += data[k]
+            payload['skipped'].extend(data['skipped'])
+    finally:
+        for pid, (_, part) in list(active.items()):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+            part.unlink(missing_ok=True)
+pathlib.Path(output).write_text(json.dumps(payload))
 """
 
 

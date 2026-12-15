@@ -162,14 +162,16 @@ def _execute(args: argparse.Namespace) -> str:
         if args.command == "submit":
             runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))["candidate"](repo, args.issue, base, head, branch)
         visuals = None
+        python = None
         if checks or VISUALS["touched"](project, base, head):
             gate = "proof"
             python = VERIFICATION["interpreter"](project)
+            vis_inputs = VERIFICATION["snapshot"](project, head, VISUALS["RUNNER"], python)
             gate = "visuals"
-            visuals = VISUALS["review"](project, base, head, python, VISUALS["workspace"](args.issue))
+            visuals = VISUALS["review"](project, base, head, python, VISUALS["workspace"](args.issue), inputs=vis_inputs)
             VISUALS["verify_messages"](visuals.messages, checks)
         gate = "proof"
-        verified = VERIFICATION["autofix_result"](project, head, tests, base=base)
+        verified = VERIFICATION["autofix_result"](project, head, tests, base=base, python=python)
         before, after = verified["regressions"][0]["before"], verified["regressions"][0]["after"]
         verified = VERIFICATION["with_checks"](verified, checks)
         visual_rows = VISUALS["verification_row"](visuals, None) if visuals and visuals.screens else ()

@@ -1,13 +1,27 @@
 #!/usr/bin/env python3
 """Narrow, Discord-confirmed Oracle restart broker for isolated Helio."""
-import argparse, datetime, json, os, re, runpy, socket, sqlite3, stat, struct, subprocess, sys, urllib.error, urllib.request
+import argparse, datetime, hashlib, json, os, re, runpy, socket, sqlite3, stat, struct, subprocess, sys, tempfile, threading, urllib.error, urllib.request
 from pathlib import Path
 
 SCOPE='/system.slice/helio-isolated.scope'
 SHA=re.compile(r'^[0-9a-f]{40}$')
 ID=re.compile(r'^[0-9]{5,30}$')
+INVOCATION=re.compile(r'^[A-Za-z0-9._:-]{1,64}$')
 MAX_REQUEST=32768
+MAX_CONNECTIONS=16
 APPROVAL=runpy.run_path(str(Path(__file__).resolve().parent/'helio_approval.py'))
+RESTART_LOCK=threading.Lock()
+INSPECT_FIELDS=('clean','ignored_pip_cache','head','tip','branch','update_on_start','start_file','expected_service','active','restart_permission','bot_login_verified',
+                'phase','invocation','process_started_at','restart_count','login_evidence','login_observed_at','running_revision','revision_evidence','gateway_health','observed_at')
+
+def broker_version():
+    base=Path(__file__).resolve().parent
+    return hashlib.sha256(Path(__file__).read_bytes()+base.joinpath('helio_approval.py').read_bytes()+base.joinpath('helio_discord_text.py').read_bytes()).hexdigest()[:16]
+
+def _inspect_result(state):
+    result={k:state.get(k) for k in INSPECT_FIELDS}
+    result['broker_version']=broker_version()
+    return result
 
 class Refused(Exception):pass
 
@@ -148,12 +162,77 @@ out={'ok':sc==0 and hc==0 and tc==0 and pc==0,'clean':sc==0 and (not changes or 
 print(json.dumps(out))
 '''
 
-def inspect_remote(ssh_config):
-    p=subprocess.run(['ssh','-F',str(ssh_config),'-o','BatchMode=yes','-o','ConnectTimeout=8','elo-bot','python3','-'],input=REMOTE_INSPECT,text=True,capture_output=True,timeout=45)
+REMOTE_WAIT=r'''import json,re,subprocess,sys,time
+def r(*a):
+ try:
+  p=subprocess.run(a,capture_output=True,text=True,timeout=15)
+  return p.returncode,p.stdout
+ except Exception:return 1,''
+expected=sys.argv[1] if len(sys.argv)>1 else ''
+try:budget=min(30,max(0,int(sys.argv[2]))) if len(sys.argv)>2 else 30
+except ValueError:budget=30
+deadline=time.monotonic()+budget
+while True:
+ pc,properties=r('systemctl','show','elobot','-p','ActiveState','-p','InvocationID')
+ lines=dict(x.split('=',1) for x in properties.splitlines() if '=' in x)
+ active=lines.get('ActiveState')=='active'
+ phase={'active':'running','activating':'updating','failed':'failed','inactive':'inactive','deactivating':'stopping'}.get(lines.get('ActiveState'),'unknown')
+ cur_inv=lines.get('InvocationID','').strip()
+ if pc!=0:
+  print(json.dumps({'ok':False}));raise SystemExit
+ if expected and cur_inv!=expected:
+  print(json.dumps({'ok':True,'readiness':'invocation_changed','invocation':cur_inv,'phase':phase,'active':active}));raise SystemExit
+ if phase in ('failed','inactive'):
+  print(json.dumps({'ok':True,'readiness':'service_down','invocation':cur_inv,'phase':phase,'active':active}));raise SystemExit
+ jc,logs=r('journalctl','-u','elobot','_SYSTEMD_INVOCATION_ID='+cur_inv,'--grep',r'^(Logged in as|1212767017917218876)','--reverse','-n','20','--no-pager','-q','-o','json') if re.fullmatch(r'[0-9a-f]{32}',cur_inv) else (1,'')
+ entries=[]
+ if jc==0:
+  try:entries=list(reversed([json.loads(line) for line in logs.splitlines() if line.strip()]))
+  except ValueError:jc=1
+ messages='\n'.join(str(entry.get('MESSAGE','')) for entry in entries)
+ login=bool(re.search(r'Logged in as.{0,500}1212767017917218876',messages,re.S)) if jc==0 else None
+ if login and active:
+  print(json.dumps({'ok':True,'readiness':'login_observed','invocation':cur_inv,'phase':phase,'active':active,'login_evidence':'observed'}));raise SystemExit
+ remaining=deadline-time.monotonic()
+ if remaining<=0:
+  print(json.dumps({'ok':True,'readiness':'pending','invocation':cur_inv,'phase':phase,'active':active,'login_evidence':'absent' if jc==0 else 'unavailable'}));raise SystemExit
+ time.sleep(min(2.0,remaining))
+'''
+
+def _ssh_mux_path():
+    # PrivateTmp=true isolates tempfile.gettempdir() to helio-release.service; never place mux sockets under /run/helio-release-service.
+    directory=Path(tempfile.gettempdir())/f'helio-release-ssh-{os.geteuid()}'
+    directory.mkdir(mode=0o700,exist_ok=True)
+    info=directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+        raise Refused('unsafe SSH control directory')
+    return str(directory/'cm-%C')
+
+def _ssh_readonly(ssh_config,remote_script,remote_args=(),timeout=45,runner=subprocess.run):
+    base=['ssh','-F',str(ssh_config),'-o','BatchMode=yes','-o','ConnectTimeout=8']
+    mux=['-o','ControlMaster=auto','-o','ControlPersist=120s','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-o','ControlPath='+_ssh_mux_path()]
+    tail=['elo-bot','python3','-',*remote_args]
+    p=runner(base+mux+tail,input=remote_script,text=True,capture_output=True,timeout=timeout)
+    if p.returncode==255:
+        # Stale/dropped read-only mux socket: fall back once to a direct read-only SSH connection. Never used for restart.
+        p=runner(base+['-o','ControlMaster=no','-o','ControlPath=none']+tail,input=remote_script,text=True,capture_output=True,timeout=timeout)
+    return p
+
+def inspect_remote(ssh_config,runner=subprocess.run):
+    p=_ssh_readonly(ssh_config,REMOTE_INSPECT,timeout=45,runner=runner)
     if p.returncode:raise Refused('read-only Oracle inspection failed')
     try:value=json.loads(p.stdout)
     except ValueError:raise Refused('invalid Oracle inspection response') from None
     if not isinstance(value,dict) or value.get('ok') is not True:raise Refused('Oracle inspection incomplete')
+    return value
+
+def wait_remote(ssh_config,invocation=None,seconds=30,runner=subprocess.run):
+    budget=min(30,max(0,int(seconds)))
+    p=_ssh_readonly(ssh_config,REMOTE_WAIT,(invocation or '',str(budget)),timeout=budget+20,runner=runner)
+    if p.returncode:raise Refused('read-only Oracle wait failed')
+    try:value=json.loads(p.stdout)
+    except ValueError:raise Refused('invalid Oracle wait response') from None
+    if not isinstance(value,dict) or value.get('ok') is not True:raise Refused('Oracle wait incomplete')
     return value
 
 def check_release_state(state,revision):
@@ -180,38 +259,63 @@ def mark(db_path,message_id,status):
     try:db.execute('PRAGMA synchronous=FULL');db.execute('UPDATE actions SET status=? WHERE message_id=?',(status,message_id));db.commit()
     finally:db.close()
 
-def perform(request,config,ssh_config,db_path,fetch=get_json,inspect=inspect_remote,runner=subprocess.run):
+def perform(request,config,ssh_config,db_path,fetch=get_json,inspect=inspect_remote,runner=subprocess.run,waiter=wait_remote):
     if not isinstance(request,dict):raise Refused('invalid request')
     if request=={'action':'health'}:return {'status':'ready'}
+    if request=={'action':'version'}:return {'broker_version':broker_version()}
     if request=={'action':'inspect'}:
-        state=inspect(ssh_config)
-        result={k:state.get(k) for k in ('clean','ignored_pip_cache','head','tip','branch','update_on_start','start_file','expected_service','active','restart_permission','bot_login_verified',
-             'phase','invocation','process_started_at','restart_count','login_evidence','login_observed_at','running_revision','revision_evidence','gateway_health','observed_at')}
-        result['broker_version']=__import__('hashlib').sha256(Path(__file__).read_bytes()+Path(__file__).with_name('helio_approval.py').read_bytes()+Path(__file__).with_name('helio_discord_text.py').read_bytes()).hexdigest()[:16]
-        return result
+        return _inspect_result(inspect(ssh_config))
+    if request.get('action')=='wait' and set(request)<={'action','invocation','seconds'}:
+        invocation=request.get('invocation')
+        if invocation=='':invocation=None
+        if invocation is not None and (not isinstance(invocation,str) or not INVOCATION.fullmatch(invocation)):
+            raise Refused('invalid wait invocation')
+        seconds=request.get('seconds',30)
+        if not isinstance(seconds,int) or isinstance(seconds,bool) or not 0<=seconds<=30:
+            raise Refused('invalid wait duration')
+        probe=waiter(ssh_config,invocation,seconds)
+        if probe.get('readiness') in ('login_observed','invocation_changed','service_down'):
+            after=inspect(ssh_config)
+            if invocation and after.get('invocation')!=invocation:readiness='invocation_changed'
+            elif after.get('phase') in ('failed','inactive'):readiness='service_down'
+            elif after.get('login_evidence')=='observed' and after.get('active'):readiness='login_observed'
+            else:readiness='pending'
+            return {'readiness':readiness,'observation':_inspect_result(after)}
+        return {'readiness':'pending','invocation':probe.get('invocation'),'phase':probe.get('phase'),
+                'active':probe.get('active'),'login_evidence':probe.get('login_evidence','absent')}
     if set(request)!={'action','channel_id','message_id','revision'} or request.get('action')!='restart':raise Refused('unsupported action')
-    channel=str(request['channel_id']);message=str(request['message_id']);revision=str(request['revision'])
-    state=inspect(ssh_config);check_release_state(state,revision)
-    author,prompt_id=verify_confirmation(channel,message,revision,config,fetch,running_revision=state.get('running_revision'))
-    # Re-fetch immediately before consuming confirmation and starting restart.
-    if verify_confirmation(channel,message,revision,config,fetch,running_revision=state.get('running_revision'))!=(author,prompt_id):raise Refused('confirmation author changed')
-    # One prompt authorizes at most one restart, whichever result message is presented.
-    if prompt_id:reserve(db_path,'prompt:'+prompt_id,channel,revision,author)
-    reserve(db_path,message,channel,revision,author)
+    if not RESTART_LOCK.acquire(blocking=False):
+        raise Refused('another restart is already in progress; inspect before retrying')
     try:
-        result=runner(['ssh','-F',str(ssh_config),'-o','BatchMode=yes','-o','ConnectTimeout=8','elo-bot','sudo','-n','/usr/bin/systemctl','restart','elobot'],capture_output=True,text=True,timeout=930)
-        if result.returncode!=0:
-            mark(db_path,message,'uncertain');return {'status':'uncertain','previous_revision':state['head']}
-        try:after=inspect(ssh_config)
+        channel=str(request['channel_id']);message=str(request['message_id']);revision=str(request['revision'])
+        state=inspect(ssh_config);check_release_state(state,revision)
+        with APPROVAL['with_github_token'](config.get('github_token')):
+            author,prompt_id=verify_confirmation(channel,message,revision,config,fetch,running_revision=state.get('running_revision'))
+        # One prompt authorizes at most one restart, whichever result message is presented.
+        if prompt_id:reserve(db_path,'prompt:'+prompt_id,channel,revision,author)
+        reserve(db_path,message,channel,revision,author)
+        try:
+            # Mutating restart always uses a fresh non-multiplexed SSH connection and is never retried.
+            result=runner(['ssh','-F',str(ssh_config),'-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ControlMaster=no','-o','ControlPath=none','elo-bot','sudo','-n','/usr/bin/systemctl','restart','elobot'],capture_output=True,text=True,timeout=930)
+            if result.returncode!=0:
+                mark(db_path,message,'uncertain');return {'status':'uncertain','previous_revision':state['head']}
+            try:after=inspect(ssh_config)
+            except Exception:
+                mark(db_path,message,'uncertain');return {'status':'uncertain','previous_revision':state['head']}
+            verified=after.get('active') is True and after.get('head')==revision
+            mark(db_path,message,'restarted' if verified else 'mismatch')
+            observation=_inspect_result(after)
+            return {'status':'restarted' if verified else 'mismatch','previous_revision':state['head'],'observed_revision':after.get('head'),
+                    'service_active':after.get('active'),'bot_login_verified':after.get('bot_login_verified') is True,'invocation':after.get('invocation'),
+                    'running_revision':after.get('running_revision'),'login_evidence':after.get('login_evidence'),
+                    'login_observed_at':after.get('login_observed_at'),'gateway_health':after.get('gateway_health'),
+                    'observed_at':after.get('observed_at'),'observation':observation}
         except Exception:
-            mark(db_path,message,'uncertain');return {'status':'uncertain','previous_revision':state['head']}
-        verified=after.get('active') is True and after.get('head')==revision
-        mark(db_path,message,'restarted' if verified else 'mismatch')
-        return {'status':'restarted' if verified else 'mismatch','previous_revision':state['head'],'observed_revision':after.get('head'),'service_active':after.get('active'),'bot_login_verified':after.get('bot_login_verified') is True,'invocation':after.get('invocation')}
-    except Exception:
-        try:mark(db_path,message,'uncertain')
-        except Exception:pass
-        return {'status':'uncertain','previous_revision':state['head']}
+            try:mark(db_path,message,'uncertain')
+            except Exception:pass
+            return {'status':'uncertain','previous_revision':state['head']}
+    finally:
+        RESTART_LOCK.release()
 
 def receive(sock,n):
     data=b''
@@ -225,33 +329,45 @@ def load_config(path):
     info=path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o027:raise Refused('unsafe service configuration')
     config=json.loads(path.read_text())
-    if not isinstance(config,dict) or set(config)!={'token','owner','trusted','allowed'} or not config['token'] or not ID.fullmatch(config['owner']) or not isinstance(config['trusted'],list) or not isinstance(config['allowed'],list) or not all(isinstance(x,str) and ID.fullmatch(x) for x in config['trusted']+config['allowed']):raise Refused('invalid service configuration')
+    required={'token','owner','trusted','allowed'}
+    if not isinstance(config,dict) or not required<=set(config)<=(required|{'github_token'}) or not config['token'] or not ID.fullmatch(config['owner']) or not isinstance(config['trusted'],list) or not isinstance(config['allowed'],list) or not all(isinstance(x,str) and ID.fullmatch(x) for x in config['trusted']+config['allowed']):raise Refused('invalid service configuration')
+    if 'github_token' in config and (not isinstance(config['github_token'],str) or not config['github_token'].strip() or re.search(r'\s',config['github_token'])):raise Refused('invalid service configuration')
     return config
+
+def _serve_client(conn,uid,config_path,ssh_config,db_path,slots):
+    try:
+        with conn:
+            conn.settimeout(15)
+            try:
+                pid,peer_uid,_=struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+                if not peer_allowed(pid,peer_uid,uid):raise Refused('unapproved peer')
+                count=struct.unpack('!I',receive(conn,4))[0]
+                if not 0<count<=MAX_REQUEST:raise Refused('invalid request size')
+                result=perform(json.loads(receive(conn,count)),load_config(config_path),ssh_config,db_path)
+                response={'ok':True,'result':result}
+            except Refused as error:response={'ok':False,'error':str(error)}
+            except Exception:response={'ok':False,'error':'release check failed; do not retry a restart without inspection'}
+            payload=json.dumps(response,separators=(',',':')).encode()
+            try:conn.sendall(struct.pack('!I',len(payload))+payload)
+            except OSError:pass
+    finally:
+        slots.release()
 
 def serve(path,uid,gid,config_path,ssh_config,db_path):
     if path.exists() or path.is_symlink():raise Refused('socket exists')
     parent=path.parent.lstat()
     if not stat.S_ISDIR(parent.st_mode) or parent.st_uid!=os.geteuid() or parent.st_mode&0o022:raise Refused('unsafe socket directory')
     os.chown(path.parent,-1,gid)
-    server=socket.socket(socket.AF_UNIX);identity=None
+    server=socket.socket(socket.AF_UNIX);identity=None;slots=threading.Semaphore(MAX_CONNECTIONS)
     try:
-        server.bind(str(path));s=path.lstat();identity=(s.st_dev,s.st_ino);os.chown(path,-1,gid);os.chmod(path,0o660);server.listen(4)
+        server.bind(str(path));s=path.lstat();identity=(s.st_dev,s.st_ino);os.chown(path,-1,gid);os.chmod(path,0o660);server.listen(16)
         while True:
             conn,_=server.accept()
-            with conn:
-                conn.settimeout(15)
-                try:
-                    pid,peer_uid,_=struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
-                    if not peer_allowed(pid,peer_uid,uid):raise Refused('unapproved peer')
-                    count=struct.unpack('!I',receive(conn,4))[0]
-                    if not 0<count<=MAX_REQUEST:raise Refused('invalid request size')
-                    result=perform(json.loads(receive(conn,count)),load_config(config_path),ssh_config,db_path)
-                    response={'ok':True,'result':result}
-                except Refused as error:response={'ok':False,'error':str(error)}
-                except Exception:response={'ok':False,'error':'release check failed; do not retry a restart without inspection'}
-                payload=json.dumps(response,separators=(',',':')).encode()
-                try:conn.sendall(struct.pack('!I',len(payload))+payload)
-                except OSError:pass
+            slots.acquire()
+            try:
+                threading.Thread(target=_serve_client,args=(conn,uid,config_path,ssh_config,db_path,slots),daemon=True).start()
+            except Exception:
+                slots.release();conn.close()
     finally:
         server.close()
         if identity:

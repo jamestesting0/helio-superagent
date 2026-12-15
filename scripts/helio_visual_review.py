@@ -47,6 +47,7 @@ LOCAL_IMAGE: Final = re.compile(r"!\[[^\]]*\]\(\./")
 RUNNER: Final = r'''
 import hashlib, importlib, json, re, socket, sys, traceback
 from pathlib import Path
+sys.dont_write_bytecode = True
 tree, captures, results_path = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 selected = set(sys.argv[4:])
 sys.path.insert(0, str(tree))
@@ -214,23 +215,38 @@ def proposal(project: Path, revision: str, python: Path, out: Path, keys: list[s
         (render or render_captures)(captures, out)
 
 
-def collect(project: Path, base: str, head: str, python: Path, root: Path) -> dict:
+def collect(project: Path, base: str, head: str, python: Path, root: Path, *, head_tree: Path | None = None) -> dict:
     trees: list[Path] = []
     try:
-        for name, revision in (("before", base), ("after", head)):
-            tree = root / name
-            run(["git", "worktree", "add", "--detach", str(tree), revision], project)
-            trees.append(tree)
+        before_tree = root / "before"
+        run(["git", "worktree", "add", "--detach", str(before_tree), base], project)
+        trees.append(before_tree)
+        if head_tree is not None:
+            after_tree = head_tree
+        else:
+            after_tree = root / "after"
+            run(["git", "worktree", "add", "--detach", str(after_tree), head], project)
+            trees.append(after_tree)
         # Base's own catalog first: a head screen module that imports code new on head fails to import on base,
         # and its existing screens would otherwise all look new.
-        own = capture(python, trees[0], root / "captures/base")
-        # Head's new or edited screens run against base's code, as the regression proof runs head's tests.
-        for path in PROOF["changed_tests"](trees[1], base, head):
-            destination = trees[0] / path
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes((trees[1] / path).read_bytes())
-        before = capture(python, trees[0], root / "captures/before")
-        after = capture(python, trees[1], root / "captures/after")
+        own = capture(python, before_tree, root / "captures/base")
+        # Head's new or edited screen fixtures/helpers run against base's code; skip the second base capture when
+        # no screen fixture or non-test helper under tests/ changed.
+        fixture_changes = [
+            path for path in PROOF["changed_tests"](after_tree, base, head)
+            if SCREEN_FIXTURE.fullmatch(path) or not Path(path).name.startswith("test_")
+        ]
+        if fixture_changes:
+            for path in fixture_changes:
+                destination = before_tree / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes((after_tree / path).read_bytes())
+            before = capture(python, before_tree, root / "captures/before")
+            use_before = True
+        else:
+            before = own
+            use_before = False
+        after = capture(python, after_tree, root / "captures/after")
     finally:
         for tree in reversed(trees):
             run(["git", "worktree", "remove", "--force", str(tree)], project)
@@ -242,7 +258,7 @@ def collect(project: Path, base: str, head: str, python: Path, root: Path) -> di
                 for key in after}
     pending = root / "pending"
     pending.mkdir()
-    source = {key: "before" if "digest" in before.get(key, {}) else "base" for key in after}
+    source = {key: ("before" if use_before and "digest" in before.get(key, {}) else "base") for key in after}
     before = {key: before.get(key, {}) if source[key] == "before" else own.get(key, {}) for key in after}
     shown: list[tuple[str, dict, bool]] = []
     for key, screen in after.items():
@@ -269,7 +285,8 @@ def capture_digest(root: Path) -> str:
 
 
 def review(project: Path, base: str, head: str, python: Path, out: Path,
-           render: Callable | None = None, *, inputs: dict | None = None, fresh: bool = False) -> Review:
+           render: Callable | None = None, *, inputs: dict | None = None, fresh: bool = False,
+           head_tree: Path | None = None) -> Review:
     """Reuse the catalog on an identical retry. Always render again with the current browser and fonts."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
@@ -299,7 +316,7 @@ def review(project: Path, base: str, head: str, python: Path, out: Path,
             if data is None:
                 shutil.rmtree(slot, ignore_errors=True)
         if data is None:
-            data = collect(project, base, head, python, root)
+            data = collect(project, base, head, python, root, head_tree=head_tree)
             if inputs:
                 with (cache / ".lock").open("a") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)

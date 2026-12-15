@@ -86,7 +86,15 @@ def expected_broker_version() -> str:
 
 def broker_matches(release: dict) -> bool:
     try:
-        reported = release["exchange"]({"action": "inspect"}, timeout=60).get("broker_version")
+        if "version" in release:
+            reported = release["version"]()
+        else:
+            try:
+                reported = release["exchange"]({"action": "version"}, timeout=15).get("broker_version")
+            except Exception as error:
+                if type(error).__name__ != "ReleaseError" or "unsupported action" not in str(error):
+                    raise
+                reported = release["exchange"]({"action": "inspect"}, timeout=60).get("broker_version")
     except Exception as error:  # an unreachable broker is the restart path's concern, not a version verdict
         if type(error).__name__ != "ReleaseError":
             raise
@@ -185,11 +193,15 @@ def main_sha(world: World) -> str:
 def mergeable(world: World, number: int) -> dict:
     """GitHub computes mergeability in the background; UNKNOWN means ask again shortly, never a refusal."""
     deadline = world.now() + UNKNOWN_WAIT_S
+    delays = (2, 4, 6, 10)
+    attempt = 0
     while True:
         current = pull(world, number)
-        if current.get("mergeable") != "UNKNOWN" or world.now() >= deadline:
+        remaining = deadline - world.now()
+        if current.get("mergeable") != "UNKNOWN" or remaining <= 0:
             return current
-        world.sleep(10)
+        world.sleep(min(delays[min(attempt, len(delays) - 1)], remaining))
+        attempt += 1
 
 
 def screen(world: World, number: int) -> tuple[dict | None, str | None]:
@@ -218,6 +230,90 @@ def screen(world: World, number: int) -> tuple[dict | None, str | None]:
 
 def git(world: World, *argv: str, cwd: Path | None = None, ok: tuple[int, ...] = (0,)) -> str:
     return world.run(["git", *argv], cwd=cwd or world.project, ok=ok)
+
+
+PR_CI_MAX_AGE_S = 24 * 3600
+
+
+def reusable_pr_ci(world: World, train: dict) -> dict | None:
+    """For a single PR already up to date with current main whose candidate tree equals the PR head tree,
+    reuse a fresh completed green `pull_request` CI run on that exact head SHA if every required job passed."""
+    if len(train["members"]) != 1 or not train.get("tree") or not train.get("candidate"):
+        return None
+    member = train["members"][0]
+    base, head = train["base"], member["head"]
+    try:
+        git(world, "merge-base", "--is-ancestor", base, head)
+        head_tree = git(world, "rev-parse", f"{head}^{{tree}}").strip()
+    except TrainError:
+        return None
+    if head_tree != train["tree"]:
+        return None
+    try:
+        runs = gh_json(world, "run", "list", "--repo", world.repo, "--workflow", WORKFLOW,
+                       "--branch", member["branch"], "--event", "pull_request", "--limit", "10",
+                       "--json", "databaseId,headSha,status,conclusion,createdAt,attempt")
+    except (TrainError, ValueError, TypeError):
+        return None
+    if not isinstance(runs, list):
+        return None
+    now = world.now()
+    candidates = []
+    for entry in runs:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("headSha") != head or entry.get("status") != "completed" or entry.get("conclusion") != "success":
+            continue
+        created_raw = entry.get("createdAt")
+        if not created_raw:
+            continue
+        try:
+            created = datetime.datetime.fromisoformat(str(created_raw).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if created.tzinfo is None:
+            continue
+        age = now - created.timestamp()
+        if not -300 <= age <= PR_CI_MAX_AGE_S:
+            continue
+        run_id = entry.get("databaseId")
+        if isinstance(run_id, int) and not isinstance(run_id, bool):
+            candidates.append(run_id)
+    for run_id in sorted(candidates, reverse=True):
+        try:
+            state = gh_json(world, "run", "view", str(run_id), "--repo", world.repo,
+                            "--json", "status,conclusion,headSha,attempt,jobs,event")
+            meta = gh_json(world, "api", f"repos/{world.repo}/actions/runs/{run_id}")
+        except (TrainError, ValueError, TypeError):
+            continue
+        if not isinstance(state, dict) or not isinstance(meta, dict):
+            continue
+        if state.get("headSha") != head or state.get("status") != "completed" or state.get("conclusion") != "success":
+            continue
+        if state.get("event") != "pull_request" or meta.get("event") != "pull_request" or meta.get("head_sha") != head:
+            continue
+        # Confirm the reused pull_request run actually targeted `main` for this PR (never a retargeted branch).
+        matching_pr = next(
+            (pr for pr in (meta.get("pull_requests") or [])
+             if isinstance(pr, dict) and pr.get("number") == member["pr"]
+             and (pr.get("head") or {}).get("sha") == head
+             and (pr.get("base") or {}).get("ref") == "main"),
+            None,
+        )
+        run_base_sha = (matching_pr.get("base") or {}).get("sha") if matching_pr else None
+        if not run_base_sha or not re.fullmatch(r"[0-9a-f]{40}", str(run_base_sha)):
+            continue
+        try:
+            git(world, "merge-base", "--is-ancestor", str(run_base_sha), head)
+        except TrainError:
+            continue
+        groups = {name: [job for job in state.get("jobs") or [] if runs_required(job, name)] for name in REQUIRED_JOBS}
+        missing = [name for name, group in groups.items() if not group]
+        failed = [job for group in groups.values() for job in group if job.get("conclusion") != "success"]
+        if not missing and not failed:
+            return {"candidate": train["candidate"], "run": run_id, "attempt": state.get("attempt"),
+                    "passed": True, "reused_pr_ci": True}
+    return None
 
 
 def build(world: World, train: dict) -> dict:
@@ -250,7 +346,14 @@ def build(world: World, train: dict) -> dict:
             if kept:
                 train["candidate"] = git(world, "rev-parse", "HEAD", cwd=tree).strip()
                 train["tree"] = git(world, "rev-parse", "HEAD^{tree}", cwd=tree).strip()
-                git(world, "push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{train['branch']}", cwd=tree)
+                reused = reusable_pr_ci(world, train)
+                if reused:
+                    train["run"] = reused["run"]
+                    train["ci"] = reused
+                    train["pushed"] = bool(train.get("pushed"))
+                else:
+                    git(world, "push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{train['branch']}", cwd=tree)
+                    train["pushed"] = True
         finally:
             git(world, "worktree", "remove", "--force", str(tree), ok=(0, 1, 128))
     return train
@@ -281,6 +384,8 @@ def ci(world: World, train: dict) -> tuple[bool, str]:
     world.run(["gh", "workflow", "run", WORKFLOW, "--repo", world.repo, "--ref", train["branch"]])
     deadline = world.now() + CI_WAIT_S
     run_id = None
+    discovery_delays = (3, 5, 8, 10)
+    discovery_try = 0
     while run_id is None:
         fresh = [r["databaseId"] for r in dispatched(world, train)
                  if r["databaseId"] not in known and r["headSha"] == train["candidate"]]
@@ -289,12 +394,15 @@ def ci(world: World, train: dict) -> tuple[bool, str]:
         elif world.now() >= deadline:
             return False, "the CI run for the combined change never started"
         else:
-            world.sleep(10)
+            world.sleep(min(discovery_delays[min(discovery_try, len(discovery_delays) - 1)], max(0.0, deadline - world.now())))
+            discovery_try += 1
     train["run"] = run_id
     train["ci"] = {"candidate": train["candidate"], "run": run_id, "attempt": None, "passed": False}
     save(world, train)
     link = f"https://github.com/{world.repo}/actions/runs/{run_id}"
     rerun, expected = False, 1
+    poll_delays = (10, 15, 20)
+    poll_try = 0
     while True:
         state = gh_json(world, "run", "view", str(run_id), "--repo", world.repo, "--json", "status,conclusion,headSha,attempt,jobs")
         if state.get("headSha") != train["candidate"]:
@@ -302,7 +410,8 @@ def ci(world: World, train: dict) -> tuple[bool, str]:
         if state.get("status") != "completed" or int(state.get("attempt") or 1) < expected:  # a rerun may still be queued
             if world.now() >= deadline:
                 return False, f"CI did not finish within {CI_WAIT_S // 60} minutes ({link})"
-            world.sleep(20)
+            world.sleep(min(poll_delays[min(poll_try, len(poll_delays) - 1)], max(0.0, deadline - world.now())))
+            poll_try += 1
             continue
         train["ci"]["attempt"] = state.get("attempt")
         groups = {name: [job for job in state.get("jobs") or [] if runs_required(job, name)] for name in REQUIRED_JOBS}
@@ -319,7 +428,8 @@ def ci(world: World, train: dict) -> tuple[bool, str]:
         if not rerun and infrastructure(world, run_id, failed):
             rerun, expected = True, int(state.get("attempt") or 1) + 1
             world.run(["gh", "run", "rerun", str(run_id), "--repo", world.repo, "--failed"])
-            world.sleep(10)
+            poll_try = 0
+            world.sleep(min(5, max(0.0, deadline - world.now())))
             continue
         names = ", ".join(job["name"] for job in failed)
         train["ci"]["tests_failed"] = True
@@ -364,12 +474,13 @@ def plan(world: World, prs: list[int] | None, all_open: int | None, restart: boo
     handed = settled + [hand_off(world, train, item) for item in train["excluded"] if item.get("kind") == "conflict" and not item.get("handed")]
     if not train["members"]:
         return handed + finish_blocked(world, train, "no PR can be merged: " + "; ".join(f"#{x['pr']} {x['reason']}" for x in train["excluded"]))
-    train["status"] = "testing"
-    save(world, train)
-    passed, reason = ci(world, train)
-    if not passed:
-        train["ci_failure"] = reason
-        return handed + finish_blocked(world, train, reason)
+    if not ci_passed(train):
+        train["status"] = "testing"
+        save(world, train)
+        passed, reason = ci(world, train)
+        if not passed:
+            train["ci_failure"] = reason
+            return handed + finish_blocked(world, train, reason)
     train["status"] = "ready"
     save(world, train)
     warn = [broker_incident()] if train["restart"] and not world.broker_current() else []
@@ -565,20 +676,23 @@ def authorized(world: World, train: dict) -> str | None:
     return None
 
 
-def eligible(world: World, member: dict) -> str | None:
-    """Immediately before its merge: still the approved head, checks still green, no hold."""
-    current = pull(world, member["pr"])
+def eligible_from(world: World, member: dict, current: dict) -> str | None:
     if current.get("headRefOid") != member["head"]:
         return f"#{member['pr']} changed after approval"
     return (refusal(lambda: world.check["require_passing"](current.get("statusCheckRollup")))
             or refusal(lambda: world.check["require_no_holds"]("merge", current)))
 
 
+def eligible(world: World, member: dict) -> str | None:
+    """Immediately before its merge: still the approved head, checks still green, no hold."""
+    return eligible_from(world, member, pull(world, member["pr"]))
+
+
 def merged_state(world: World, number: int) -> dict:
     return gh_json(world, "pr", "view", str(number), "--repo", world.repo, "--json", "state,mergeCommit,headRefOid")
 
 
-def merge_one(world: World, member: dict, expected: str) -> tuple[str, bool]:
+def merge_one(world: World, member: dict, expected: str, *, checked_open: bool = False) -> tuple[str, bool]:
     """Merge one member and return its merge commit and whether it landed directly on the expected main.
 
     A member GitHub already merged at the approved head (a run interrupted after the merge) is adopted, never merged
@@ -594,9 +708,10 @@ def merge_one(world: World, member: dict, expected: str) -> tuple[str, bool]:
             raise TrainError(f"#{member['pr']} was merged at a different head; inspect main")
         return commit, bool(parents) and parents[0] == expected
 
-    already = landed()
-    if already:
-        return already
+    if not checked_open:
+        already = landed()
+        if already:
+            return already
     for _ in range(4):
         if main_sha(world) != expected:
             raise TrainError("main moved while the train was merging")
@@ -657,6 +772,7 @@ def merge_all(world: World, train: dict) -> list[str] | None:
             break
         member["merged"] = expected = train["expected"] = commit
         save(world, train)
+    fresh_pulls: dict[int, dict] = {}
     if not any(m.get("merged") for m in train["members"]):
         current = {m["pr"]: pull(world, m["pr"]) for m in train["members"]}
         moved = main_sha(world) != train["base"]
@@ -669,31 +785,44 @@ def merge_all(world: World, train: dict) -> list[str] | None:
                 return stopped(world, train, "every approved PR changed after approval")
             # Re-test the approved heads on the new main; their approval stands, the combination is Helio's job.
             train["base"] = main_sha(world)
+            train["ci"] = None
             build(world, train)
-            passed, reason = ci(world, train) if train["members"] else (False, "nothing left to merge")
-            if not passed:
-                return stopped(world, train, reason)
+            if not train["members"]:
+                return stopped(world, train, "nothing left to merge")
+            if not ci_passed(train):
+                passed, reason = ci(world, train)
+                if not passed:
+                    return stopped(world, train, reason)
             expected = train["base"]
-        elif not ci_passed(train):
-            return stopped(world, train, "the combined change has no passing CI run, so nothing was merged")
+        else:
+            if not ci_passed(train):
+                return stopped(world, train, "the combined change has no passing CI run, so nothing was merged")
+            fresh_pulls = current
     train["status"] = "merging"
     save(world, train)
     # A hold or failing check known now stops the train before anything merges; each merge rechecks its own member.
     for member in train["members"]:
-        problem = None if member.get("merged") else eligible(world, member)
+        if member.get("merged"):
+            continue
+        snap = fresh_pulls.get(member["pr"])
+        problem = eligible_from(world, member, snap) if snap is not None else eligible(world, member)
         if problem:
             return stopped(world, train, problem)
+    merged_in_loop = 0
     for member in train["members"]:
         if member.get("merged"):
             expected = member["merged"]
             continue
-        problem = authorized(world, train) or eligible(world, member)
+        snap = fresh_pulls.get(member["pr"]) if merged_in_loop == 0 else None
+        problem = authorized(world, train) or (None if snap is not None else eligible(world, member))
         if problem:
             return stopped(world, train, problem)
         try:
-            member["merged"], direct = merge_one(world, member, expected)
+            checked_open = snap is not None and snap.get("state") == "OPEN"
+            member["merged"], direct = merge_one(world, member, expected, checked_open=checked_open)
         except TrainError as error:
             return stopped(world, train, str(error))
+        merged_in_loop += 1
         expected = train["expected"] = member["merged"]
         save(world, train)
         if not direct:
@@ -761,6 +890,13 @@ def restart(world: World, train: dict) -> list[str] | None:
         save(world, train)
         if result.get("status") != "restarted":  # e.g. "uncertain": the effect may have happened; inspect, never re-request
             return uncertain(world, train, f"the release service reported {result.get('status')!r}; the restart outcome is unknown")
+        obs = result.get("observation") if isinstance(result.get("observation"), dict) else None
+        if (result.get("bot_login_verified") is True and obs
+                and obs.get("running_revision") == train["tip"]
+                and obs.get("login_evidence") == "observed" and obs.get("active")):
+            train["running"], train["readiness"] = obs.get("running_revision"), "login_observed"
+            save(world, train)
+            return None
     if train.get("invocation"):
         observed = world.release["observe"](train["invocation"])
         state, readiness = observed.get("observation") or {}, observed.get("readiness")
@@ -799,6 +935,20 @@ def uncertain(world: World, train: dict, reason: str) -> list[str]:
                                            "next": f"helio release inspect, then helio merge run --train {train['id']}"})]
 
 
+def mark_worktree_refresh_due(state: Path, now: float, train_id: str, tip: str | None) -> None:
+    """Queue an asynchronous after-merge worktree refresh so `finish()` never stalls the merge reply."""
+    marker = state / "worktree-refresh-due"
+    payload = json.dumps({"requested_at": now, "train": train_id, "tip": tip}) + "\n"
+    fd, tmp = tempfile.mkstemp(prefix=".worktree-refresh-", dir=state)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(payload)
+        os.replace(tmp, marker)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def finish(world: World, train: dict, status: str, **fields: object) -> None:
     """The only way into a terminal state, so a finished train can never keep the repository's release lock."""
     assert status in TERMINAL, status
@@ -806,8 +956,7 @@ def finish(world: World, train: dict, status: str, **fields: object) -> None:
     save(world, train)  # recorded first: a rerun only repeats the idempotent unlock
     world.run(["helio", "confirm", "unlock", train["id"]], ok=(0, 1))
     if status == "done" and any(member.get("merged") for member in train["members"]):
-        runpy.run_path(str(HERE / "helio_housekeeping.py"))["refresh_worktrees"](
-            world.state, world.now(), ["dori"], after_merge=True)
+        mark_worktree_refresh_due(world.state, world.now(), train["id"], train.get("tip"))
 
 
 def includes(world: World, running: str | None, tip: str) -> bool:
@@ -866,6 +1015,8 @@ def done(world: World, train: dict) -> list[str]:
 
 
 def delete_branch(world: World, train: dict) -> None:
+    if train.get("pushed") is False:
+        return
     world.run(["gh", "api", "-X", "DELETE", f"repos/{world.repo}/git/refs/heads/{train['branch']}"], ok=(0, 1))
 
 
@@ -964,16 +1115,20 @@ def hand_off(world: World, train: dict, item: dict) -> str:
                                        "next": "not in Helio's custody: tell the requester once why it was left out"})
 
 
-def followups(state: Path, repo: str, readiness: Callable[[int], str]) -> list[str]:
+def followups(state: Path, repo: str, readiness: Callable[[int], str], observation: dict | None = None) -> list[str]:
     """A PR a train left out is announced once per request when it is ready, so its own train can follow. A PR that
     broke the combined tests twice for that request is the owner's (MERGE_TRAIN_OWNER), never replanned automatically."""
     path = state / "merge-trains.sqlite"
     if not path.is_file():
         return []
     release = runpy.run_path(str(HERE / "helio_release_client.py"))
+    def running_revision() -> str | None:
+        if observation is not None:
+            return observation.get("running_revision")
+        return release["exchange"]({"action": "inspect"}, timeout=60).get("running_revision")
     world = World(repo=repo, state=state, run=command,
                   project=Path(os.environ.get("HELIO_PROJECT", ".")).expanduser(),
-                  running_revision=lambda: release["exchange"]({"action": "inspect"}, timeout=60).get("running_revision"))
+                  running_revision=running_revision)
     lines, seen = settle(world), set()
     held = [train for train in trains(world, ("merged", "stopped")) if train.get("restart") and (
         train.get("waiting") == "broker" or str(train.get("error") or "").startswith("the release service refused the restart"))]

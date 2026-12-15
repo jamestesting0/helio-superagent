@@ -53,7 +53,75 @@ class ReadinessTests(unittest.TestCase):
                               sleep=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
         self.assertEqual(result["readiness"], "login_observed")
         self.assertEqual(elapsed[0], 80)
-        self.assertEqual(calls, [{"action": "inspect"}] * 9)
+        self.assertEqual(len(calls), 9)
+        self.assertTrue(all(c["action"] in ("wait", "inspect") for c in calls))
+        self.assertEqual(calls[0]["action"], "wait")
+        self.assertTrue(all(c == {"action": "inspect"} for c in calls[1:]))
+
+    def test_observe_uses_broker_wait_chunks_and_falls_back_for_old_broker(self):
+        elapsed = [0]
+        calls = []
+
+        def wait_exchange(request, **kwargs):
+            calls.append(request)
+            elapsed[0] += 25
+            if len(calls) < 2:
+                return {"readiness": "pending", "invocation": "run1", "phase": "running", "active": True}
+            return {"readiness": "login_observed", "observation": {
+                "invocation": "run1", "active": True, "phase": "running", "login_evidence": "observed"}}
+
+        result = M["observe"]("run1", exchange_fn=wait_exchange, clock=lambda: elapsed[0],
+                              sleep=lambda s: elapsed.__setitem__(0, elapsed[0] + s))
+        self.assertEqual(result["readiness"], "login_observed")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(c["action"] == "wait" for c in calls))
+
+        # Older broker rejecting `wait` transparently falls back to `inspect`.
+        fallback_calls = []
+        def old_broker(request, **kwargs):
+            fallback_calls.append(request["action"])
+            if request["action"] == "wait":
+                raise M["ReleaseError"]("unsupported action")
+            return {"invocation": "run1", "active": True, "phase": "running", "login_evidence": "observed"}
+
+        result = M["observe"]("run1", exchange_fn=old_broker, clock=lambda: 0, sleep=lambda s: None)
+        self.assertEqual(result["readiness"], "login_observed")
+        self.assertEqual(fallback_calls, ["wait", "inspect"])
+
+    def test_version_uses_local_action_with_inspect_fallback(self):
+        calls = []
+        def fast(request, **kwargs):
+            calls.append(request["action"])
+            return {"broker_version": "0123456789abcdef"}
+        self.assertEqual(M["version"](fast), "0123456789abcdef")
+        self.assertEqual(calls, ["version"])
+
+        calls.clear()
+        def legacy(request, **kwargs):
+            calls.append(request["action"])
+            if request["action"] == "version":
+                raise M["ReleaseError"]("unsupported action")
+            return {"broker_version": "fedcba9876543210"}
+        self.assertEqual(M["version"](legacy), "fedcba9876543210")
+        self.assertEqual(calls, ["version", "inspect"])
+
+    def test_restart_skips_observe_when_post_restart_inspection_already_proved_login(self):
+        observed = {"login_evidence": "observed", "active": True, "login_observed_at": "2026-11-05T12:01:00Z",
+                    "gateway_health": "connected", "observed_at": "2026-11-05T12:02:00Z"}
+        immediate = {"status": "restarted", "bot_login_verified": True, "invocation": "run1", "observation": observed}
+        observe_called = []
+        out = io.StringIO()
+        with patch.dict(M["main"].__globals__, {
+            "exchange": lambda *a, **k: dict(immediate),
+            "observe": lambda *a, **k: observe_called.append(a),
+        }), patch.object(sys, "argv", ["helio", "restart", "--channel", "12345", "--message", "23456",
+                                      "--revision", "a" * 40]), redirect_stdout(out):
+            code = M["main"]()
+        self.assertEqual(code, 0)
+        self.assertEqual(observe_called, [])
+        result = json.loads(out.getvalue().split("\n", 1)[1])
+        self.assertTrue(result["bot_login_verified"])
+        self.assertEqual(result["readiness"], "login_observed")
 
     def test_timeout_keeps_readiness_unverified(self):
         elapsed = [0]

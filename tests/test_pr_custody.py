@@ -458,3 +458,42 @@ class CustodyTests(unittest.TestCase):
         self.assertEqual((wait.data["status"], wait.data["stop"]["lead_at"] is not None), ("diagnosis", True))
         self.assertTrue(any("retained resources" in notice["detail"] for notice in wait.data["notices"]))
         self.assertEqual(json.loads(self.world.lane_path.read_text())["pane"], "retained:empty")
+
+    def test_green_checks_without_open_incidents_skip_actions_api_and_dedupe_issue_view(self) -> None:
+        self.world.mode = "pass"
+        run = self.world.run
+        calls = []
+        def tracking(argv):
+            calls.append(argv)
+            return run(argv)
+        C["watch"](self.world.store, tracking, self.world.seen, self.world.now)
+        self.assertFalse(any(argv[:2] == ["gh", "api"] and "/actions/" in argv[-1] for argv in calls))
+        issue_views = [argv for argv in calls if argv[:3] == ["gh", "issue", "view"]]
+        self.assertEqual(len(issue_views), 1)
+        # When an open infra incident exists, passing checks STILL inspect actions/runs to resolve it.
+        CI = runpy.run_path(str(Path(__file__).resolve().parent.parent / "scripts/helio_pr_recovery_ci.py"))
+        api_calls = []
+        def fake_ci(argv):
+            api_calls.append(argv[-1])
+            if "/actions/runs/" in argv[-1]:
+                return json.dumps({"head_sha": "h" * 40, "run_attempt": 1, "status": "completed", "workflow_id": 1})
+            return json.dumps({"head_sha": "h" * 40, "run_attempt": 1, "status": "completed", "conclusion": "success",
+                               "name": "Unit tests", "completed_at": "2026-12-15T12:00:00Z", "steps": []})
+        checks = [
+            {"name": "Unit tests", "status": "COMPLETED", "conclusion": "SUCCESS",
+             "detailsUrl": "https://github.com/o/r/actions/runs/55/job/1"},
+            {"name": "Integration tests (1/2)", "status": "COMPLETED", "conclusion": "SUCCESS",
+             "detailsUrl": "https://github.com/o/r/actions/runs/55/job/2"},
+        ]
+        obs_fast = CI["observe"]("o/r", 7, "h" * 40, checks, fake_ci, open_incidents=False)
+        self.assertEqual([o.kind for o in obs_fast], ["pass", "pass"])
+        self.assertEqual(api_calls, [])
+        obs_open = CI["observe"]("o/r", 7, "h" * 40, checks, fake_ci, open_incidents=True)
+        self.assertEqual([o.kind for o in obs_open], ["pass", "pass"])
+        # Shared run_id 55 is fetched once across both jobs!
+        self.assertEqual(api_calls.count("repos/o/r/actions/runs/55"), 1)
+        # Gate review round 2: fallback 5-field gh pr list inside recovery must never poison cycle_cache["open_pulls"].
+        cache: dict = {}
+        C["watch"](self.world.store, tracking, set(), self.world.now, cycle_cache=cache)
+        self.assertNotIn("open_pulls", cache)
+        self.assertIn("open_pulls_summary", cache)

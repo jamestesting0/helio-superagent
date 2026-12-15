@@ -37,6 +37,8 @@ ID = re.compile(r"\d{5,30}")
 SECRETS = ("DORI_DISCORD_TOKEN", "BOT_BETA_TOKEN", "COC_API_PASSWORD", "HELPER_API_KEY", "HELIO_BETA_MONGO_URL")
 # Optional, and only ever written to the owner-only prod-read.env the launcher installs for the read service.
 PROD_READ = "HELIO_PROD_READ_MONGO_URL"
+# Optional read-only GitHub token for root helio-release.service only; never enters agent env or policy.json.
+RELEASE_GITHUB_TOKEN = "HELIO_RELEASE_GITHUB_TOKEN"
 ID_LISTS = ("DORI_DISCORD_ALLOWED", "DORI_DISCORD_TRUSTED_CHANNELS", "DORI_DISCORD_NORMAL_CHANNELS",
             "HELIO_REPORT_CHANNELS", "HELIO_TRUSTED_USERS", "HELIO_RELEASE_APPROVERS",
             "DORI_DISCORD_CONTEXT_EXCLUDED", "DORI_DISCORD_IGNORED_CHANNELS")
@@ -190,6 +192,8 @@ def problems(values: dict[str, str], require_secrets: bool = True) -> list[str]:
         found.append("HELIO_BETA_ENTRY must be a .py file path inside the checkout, such as beta.py")
     if merged.get(PROD_READ) and not re.match(r"mongodb(\+srv)?://[^\s]+$", merged[PROD_READ]):
         found.append(f"{PROD_READ} must be a mongodb:// or mongodb+srv:// connection string, or empty")
+    if merged.get(RELEASE_GITHUB_TOKEN) and re.search(r"\s", merged[RELEASE_GITHUB_TOKEN]):
+        found.append(f"{RELEASE_GITHUB_TOKEN} must not contain whitespace")
     window = merged["HELIO_AUTOBLOCK_WINDOW_H"]
     if COUNT.fullmatch(window) and int(window) > 24:
         found.append("HELIO_AUTOBLOCK_WINDOW_H cannot exceed the 24-hour strike retention window")

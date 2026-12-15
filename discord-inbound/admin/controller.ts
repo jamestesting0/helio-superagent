@@ -30,13 +30,38 @@ const lifecycleReply: Readonly<Record<string, string>> = {
   "changed": "The workspace changed. Review the current workspace before stopping it.",
 };
 
+const RECORD_CACHE_TTL_MS = 60_000;
+const NAV_ONLY_VERBS = new Set(["prev", "next", "content-prev", "content-next", "view", "filters",
+  "filter-state", "filter-source", "filter-user", "filter-channel"]);
+
+interface CachedRecords {
+  readonly key: string;
+  readonly records: readonly AdminRecord[];
+  readonly at: number;
+}
+
 export class Controller {
   private readonly access = new Access();
   private readonly output: PanelOutput;
   private readonly workspaceWatches = new Map<string, WorkspaceWatch>();
+  private readonly recordCache = new Map<string, CachedRecords>();
   constructor(private readonly panels: Panels, private readonly call: Call,
     private readonly lifecycleId: (event: Interaction) => string | undefined = () => undefined) {
     this.output = new PanelOutput(panels, this.access, call);
+  }
+
+  private cacheKey(panel: Panel): string {
+    const saved = position(panel);
+    const detail = Boolean(saved.selected && !["list", "filters", "guidance"].includes(panel.screen));
+    return JSON.stringify([panel.section, detail ? saved.selected : "", saved.filters]);
+  }
+
+  private rememberRecords(panel: Panel, records: readonly AdminRecord[]): void {
+    if (panel.section === "overview") {
+      this.recordCache.delete(panel.id);
+      return;
+    }
+    this.recordCache.set(panel.id, { key: this.cacheKey(panel), records, at: Date.now() });
   }
 
   async handle(raw: unknown): Promise<void> {
@@ -150,6 +175,7 @@ export class Controller {
 
   private async show(panel: Panel, event: Interaction, records: readonly AdminRecord[], policy: AdminPolicy,
     until = Date.now() + 75_000): Promise<void> {
+    this.rememberRecords(panel, records);
     await this.output.show(panel, event, records, policy);
     const state = records[0]?.state;
     if (panel.section === "overview" && panel.screen === "list" && !panel.stopRevision &&
@@ -203,6 +229,7 @@ export class Controller {
         await this.call("PATCH", `/webhooks/${event.application}/${event.token}/messages/@original`, terminal("Panel closed."));
         this.panels.remove(panel.id);
         this.workspaceWatches.delete(panel.id);
+        this.recordCache.delete(panel.id);
         return;
       }
       if (verb.startsWith("workspace-")) {
@@ -255,7 +282,10 @@ export class Controller {
           saved.selected = text(event.values[0], 30); panel.screen = "detail"; delete panel.draft;
         }
       }
-      let records: readonly AdminRecord[] = await loadPanel(this.access, panel, event,
+      const cached = !stale && event.type === 3 && NAV_ONLY_VERBS.has(verb) ? this.recordCache.get(panel.id) : undefined;
+      const cacheHit = cached !== undefined && cached.key === this.cacheKey(panel) && Date.now() - cached.at <= RECORD_CACHE_TTL_MS;
+      if (!cacheHit) this.recordCache.delete(panel.id);
+      let records: readonly AdminRecord[] = cacheHit ? cached.records : await loadPanel(this.access, panel, event,
         ["refresh", "apply-filters", "clear-filters"].includes(verb));
       const selectedId = position(panel).selected;
       const selected = records.find(row => row.id === selectedId);
@@ -331,6 +361,7 @@ export class Controller {
       panel.expires = Date.now() + 600_000;
       await this.show(panel, event, records, await this.access.authorize(event));
     } catch (error) {
+      if (panel) this.recordCache.delete(panel.id);
       if (panel && verb.startsWith("workspace-")) delete panel.stopRevision;
       await this.output.failure(event, error, panel);
     }
@@ -343,9 +374,13 @@ export class Controller {
         try {
           await this.call("DELETE", `/webhooks/${panel.application}/${panel.token}/messages/@original`);
           this.panels.remove(panel.id);
+          this.recordCache.delete(panel.id);
         } catch (error) {
           if (!(error instanceof CallError)) throw error;
-          if (error.status === 404 || error.status === 401) this.panels.remove(panel.id);
+          if (error.status === 404 || error.status === 401) {
+            this.panels.remove(panel.id);
+            this.recordCache.delete(panel.id);
+          }
         }
       });
     }

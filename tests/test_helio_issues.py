@@ -220,6 +220,31 @@ class SyncReportingTests(unittest.TestCase):
             self.assertIn("#6", status["Last full sync"])
             self.assertEqual((state / "issue-sync.sqlite").read_bytes(), before)
 
+    def test_repeated_failures_back_off_exponentially_and_reset_on_success(self):
+        import sqlite3
+        import subprocess
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            SYNC["enqueue"](state, "o/r", 17)
+            fail = subprocess.CompletedProcess([], 2, "", "ISSUE_SYNC_STAGE issue_read\nTLS handshake failed")
+            now = 10_000
+            expected_delays = (300, 900, 1800, 3600, 3600)
+            for delay in expected_delays:
+                with patch("time.time", return_value=now), patch.object(subprocess, "run", return_value=fail):
+                    SYNC["reconcile"](state, "o/r", limit=2, timeout=60)
+                with sqlite3.connect(state / "issue-sync.sqlite") as db:
+                    next_at, fails = db.execute("SELECT next_attempt_at, consecutive_failures FROM tracked WHERE issue=17").fetchone()
+                self.assertEqual(next_at, now + delay)
+                now = next_at
+            ok = subprocess.CompletedProcess([], 0, "ISSUE_UPDATED issue=17", "")
+            with patch("time.time", return_value=now), patch.object(subprocess, "run", return_value=ok):
+                SYNC["reconcile"](state, "o/r", limit=2, timeout=60)
+            with sqlite3.connect(state / "issue-sync.sqlite") as db:
+                self.assertEqual(db.execute("SELECT consecutive_failures, last_outcome FROM tracked WHERE issue=17").fetchone(),
+                                 (0, "complete"))
+
 
 class IssueTests(unittest.TestCase):
     def test_screen_checks_are_private_scoped_and_superseded_with_the_decision(self):
