@@ -40,6 +40,18 @@ def runs_required(job: dict, required: str) -> bool:
         for step in job.get("steps") or [])
 
 
+def evaluate_required_jobs(jobs: list[dict]) -> tuple[list[str], list[dict]]:
+    """Evaluate required CI jobs, allowing path-filtered skips as long as at least one required job passed."""
+    groups = {name: [job for job in jobs if runs_required(job, name)] for name in REQUIRED_JOBS}
+    missing = [name for name, group in groups.items() if not group]
+    failed = list({job["name"]: job for group in groups.values() for job in group
+                   if job.get("conclusion") not in ("success", "skipped")}.values())
+    if not missing and not failed and not any(
+            job.get("conclusion") == "success" for group in groups.values() for job in group):
+        missing = list(REQUIRED_JOBS)
+    return missing, failed
+
+
 # helio_release_client's errors that leave the outcome unknown, as opposed to a refusal relayed from the broker.
 TRANSPORT = re.compile(r"inspect before retrying|Invalid release response|outcome uncertain|unavailable")
 # Failures that are GitHub's or the runner's, not the code's: the only ones worth one rerun.
@@ -307,9 +319,7 @@ def reusable_pr_ci(world: World, train: dict) -> dict | None:
             git(world, "merge-base", "--is-ancestor", str(run_base_sha), head)
         except TrainError:
             continue
-        groups = {name: [job for job in state.get("jobs") or [] if runs_required(job, name)] for name in REQUIRED_JOBS}
-        missing = [name for name, group in groups.items() if not group]
-        failed = [job for group in groups.values() for job in group if job.get("conclusion") != "success"]
+        missing, failed = evaluate_required_jobs(state.get("jobs") or [])
         if not missing and not failed:
             return {"candidate": train["candidate"], "run": run_id, "attempt": state.get("attempt"),
                     "passed": True, "reused_pr_ci": True}
@@ -414,10 +424,7 @@ def ci(world: World, train: dict) -> tuple[bool, str]:
             poll_try += 1
             continue
         train["ci"]["attempt"] = state.get("attempt")
-        groups = {name: [job for job in state.get("jobs") or [] if runs_required(job, name)] for name in REQUIRED_JOBS}
-        missing = [name for name, group in groups.items() if not group]
-        failed = list({job["name"]: job for group in groups.values() for job in group
-                       if job.get("conclusion") != "success"}.values())
+        missing, failed = evaluate_required_jobs(state.get("jobs") or [])
         if not missing and not failed:
             train["ci"]["passed"] = True
             save(world, train)

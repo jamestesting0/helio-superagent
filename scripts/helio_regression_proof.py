@@ -4,14 +4,24 @@ A changed test module must fail with assertion failures only on main and pass on
 """
 from __future__ import annotations
 
-from collections import Counter
+import ast
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
-from typing import Final
+from typing import Final, Iterable
+
+NON_CODE_PREFIXES: Final = ("docs/", "assets/embeds/", "assets/tips/")
+NON_CODE_SUFFIXES: Final = (".md", ".rst")
+FULL_SUITE_PREFIXES: Final = (
+    "elo_bot/db/", "elo_bot/app/", "elo_bot/core/", "elo_bot/config/",
+    "elo_bot/discord/", "elo_bot/integrations/", ".github/", "tests/_",
+)
+FULL_SUITE_FILES: Final = ("main.py", "beta.py", "pyproject.toml", "tests/conftest.py")
+SCOPED_MODULE_RE: Final = re.compile(r"^elo_bot/(features|extensions)/([^/]+)")
 
 RUNNER: Final = """
 import io, json, os, pathlib, signal, sys, threading, unittest
@@ -46,7 +56,7 @@ def _workers_count(total):
             pass
     return max(1, min(6, os.cpu_count() or 1, total))
 
-top = list(suite) if (not paths and type(suite) is unittest.TestSuite) else []
+top = list(suite) if type(suite) is unittest.TestSuite else []
 workers = _workers_count(len(top)) if (hasattr(os, 'fork') and len(top) >= 8 and threading.active_count() == 1) else 1
 if workers <= 1:
     payload = _run_serial(suite)
@@ -188,6 +198,169 @@ def new_skips(python: Path, base_tree: Path, ids: list[str], output: Path) -> li
         else:
             newly.append(test)
     return newly
+
+
+def changed_paths(tree: Path, base: str, head: str) -> list[str]:
+    raw = _run(["git", "diff", "--name-only", "-z", base, head], tree)
+    return [path for path in raw.split("\0") if path]
+
+
+def is_non_code_path(path: str) -> bool:
+    name = Path(path).name
+    if name.startswith("requirements"):
+        return False
+    return path.startswith(NON_CODE_PREFIXES) or path.endswith(NON_CODE_SUFFIXES)
+
+
+def non_code_only(paths: Iterable[str]) -> bool:
+    """True when every changed file outside tests/ is static docs, copy, or text assets (never Python or manifests)."""
+    items = [path for path in paths if path]
+    if not items:
+        return False
+    non_test = [path for path in items if not path.startswith("tests/")]
+    return bool(non_test) and all(is_non_code_path(path) for path in non_test)
+
+
+def _module_name_for(path: str) -> str | None:
+    if not path.endswith(".py"):
+        return None
+    parts = list(Path(path).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts) if parts else None
+
+
+def _imported_elo_modules(file_path: Path) -> set[str]:
+    """Return dotted elo_bot.<pkg>.<mod>... names (depth >= 3) referenced by imports in file_path."""
+    try:
+        tree = ast.parse(file_path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, SyntaxError):
+        return set()
+    refs: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("elo_bot.") and alias.name.count(".") >= 2:
+                    refs.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            mod = node.module
+            if mod == "elo_bot" or mod.startswith("elo_bot."):
+                if mod.count(".") >= 2:
+                    refs.add(mod)
+                for alias in node.names:
+                    if alias.name != "*":
+                        candidate = f"{mod}.{alias.name}"
+                        if candidate.count(".") >= 2:
+                            refs.add(candidate)
+    return refs
+
+
+def _transitive_elo_dependents(tree: Path, seeds: set[str]) -> set[str]:
+    """Expand changed elo_bot.<pkg>.<mod>... names through exact module reverse imports inside elo_bot/."""
+    pkg_root = tree / "elo_bot"
+    if not pkg_root.is_dir():
+        return set(seeds)
+    # Build exact set of real modules in elo_bot/ so `from elo_bot.a.b import func` resolves to `elo_bot.a.b`,
+    # never rolling up `elo_bot.features.embeds.static` into unrelated sibling modules under `elo_bot.features.embeds`.
+    modules: set[str] = set()
+    py_files: list[tuple[Path, str]] = []
+    for py_file in pkg_root.rglob("*.py"):
+        rel = py_file.relative_to(tree).as_posix()
+        mod = _module_name_for(rel)
+        if not mod:
+            continue
+        modules.add(mod)
+        if not rel.startswith("elo_bot/app/") and mod.count(".") >= 2:
+            py_files.append((py_file, mod))
+
+    def resolve_module(ref: str) -> str | None:
+        parts = ref.split(".")
+        for end in range(len(parts), 2, -1):
+            cand = ".".join(parts[:end])
+            if cand in modules:
+                return cand
+        return None
+
+    rev: dict[str, set[str]] = defaultdict(set)
+    for py_file, mod in py_files:
+        for imported in _imported_elo_modules(py_file):
+            target = resolve_module(imported)
+            if target and target != mod:
+                rev[target].add(mod)
+
+    affected = set(seeds)
+    queue = deque(affected)
+    while queue:
+        cur = queue.popleft()
+        for dep in rev.get(cur, ()):
+            if dep not in affected:
+                affected.add(dep)
+                queue.append(dep)
+    return affected
+
+
+def scoped_tests(tree: Path, paths: Iterable[str]) -> list[str] | None:
+    """Return a minimal list of unit test paths to run locally, or None to run the full unit suite.
+
+    - Docs/copy/text-asset-only diffs run only touched unit tests plus direct asset/docs guards (may be empty).
+    - Scoped edits inside elo_bot/features/<domain> or elo_bot/extensions/<domain> resolve transitive
+      reverse imports across elo_bot/ via AST and run every unit test module importing any affected module.
+    - Any shared core/db/app/config/requirements/unmapped change returns None (run full unit suite).
+    """
+    items = [path for path in paths if path]
+    if not items:
+        return None
+    touched_unit = sorted(
+        path for path in items
+        if path.startswith("tests/test_") and path.endswith(".py") and (tree / path).is_file()
+    )
+    if non_code_only(items):
+        selected = set(touched_unit)
+        if any(path.startswith("assets/embeds/") for path in items) and (tree / "tests/test_embed_commands.py").is_file():
+            selected.add("tests/test_embed_commands.py")
+        if "docs/commands.md" in items and (tree / "tests/test_commands_index.py").is_file():
+            selected.add("tests/test_commands_index.py")
+        return sorted(selected)
+
+    seeds: set[str] = set()
+    for path in items:
+        if path.startswith("tests/"):
+            if path.startswith("tests/_") or path == "tests/conftest.py":
+                return None
+            continue
+        if is_non_code_path(path):
+            continue
+        name = Path(path).name
+        if (path in FULL_SUITE_FILES or name.startswith("requirements")
+                or any(path.startswith(prefix) for prefix in FULL_SUITE_PREFIXES)):
+            return None
+        match = SCOPED_MODULE_RE.match(path)
+        if not match:
+            return None
+        mod = _module_name_for(path)
+        if not mod:
+            return None
+        seeds.add(mod)
+
+    if not seeds:
+        return touched_unit if touched_unit else None
+
+    tests_dir = tree / "tests"
+    if not tests_dir.is_dir():
+        return None
+    affected = _transitive_elo_dependents(tree, seeds)
+    selected = set(touched_unit)
+    all_unit = sorted(tests_dir.glob("test_*.py"))
+    for test_file in all_unit:
+        refs = _imported_elo_modules(test_file)
+        if any(
+            ref in affected or any(ref.startswith(f"{mod}.") for mod in affected)
+            for ref in refs
+        ):
+            selected.add(f"tests/{test_file.name}")
+    if not selected or len(selected) >= len(all_unit):
+        return None
+    return sorted(selected)
 
 
 def changed_tests(tree: Path, base: str, head: str) -> list[str]:

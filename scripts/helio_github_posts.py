@@ -155,7 +155,7 @@ def bounded(body: str) -> str:
 
 def pr_body(issue: int, revision: int | None, author: Report, coverage: tuple[Coverage, ...],
             tests: int, plan_url: str = "", history: str = "", extra_checks: tuple[tuple[str, str], ...] = (),
-            skipped: int = 0) -> str:
+            skipped: int = 0, tier: str = "full") -> str:
     """`tests` is unittest's run count, which includes skips; `skipped` the skips verification let through because
     main has them too. Skipped subtests are counted apart from their method, so the two are not subtracted."""
     complete = all(item.status == "met" for item in coverage)
@@ -166,9 +166,15 @@ def pr_body(issue: int, revision: int | None, author: Report, coverage: tuple[Co
         for name, entries in author.changes:
             if entries:
                 lines += ["", f"### {name}", *bullets(entries)]
+    unit_label = "Unit tests (scoped)" if tier == "scoped" else "Unit suite"
+    if tier == "docs_assets" and tests == 0:
+        unit_result = "Skipped (docs/assets-only change)"
+    elif skipped:
+        unit_result = f"{tests} {'test' if tests == 1 else 'tests'} ran with no failures; {skipped} skipped, as on main"
+    else:
+        unit_result = f"{tests} {'test' if tests == 1 else 'tests'} passed"
     lines += ["", "## Verification", "| Check | Result |", "|---|---|",
-              (f"| Unit suite | {tests} {'test' if tests == 1 else 'tests'} ran with no failures; {skipped} skipped, as on main |"
-               if skipped else f"| Unit suite | {tests} {'test' if tests == 1 else 'tests'} passed |"),
+              f"| {unit_label} | {unit_result} |",
               *(f"| {name} | {cell(value)} |" for name, value in (*author.verification, *extra_checks))]
     if coverage:
         lines += ["", "<details>", "<summary>Requirement coverage and detailed evidence</summary>", ""]

@@ -123,15 +123,15 @@ Inspect existing beta state first and apply the runtime profile's Beta data boun
 
 For bugs, reproduce the failure before changing its owner and capture the failed outcome plus relevant state/logs. For features, record the approved acceptance criteria. Seed through existing test/setup paths only when necessary; clearly distinguish seeded setup from actions exercised through Discord.
 
-Run the focused regression checks for the changed behavior. Run the repository-required full suite at integration:
-
-For work submitted by `helio pr submit`, the helper runs that integration suite for the final
-revision. Reuse its passing result; do not run the same suite immediately before and after
-submission. A code change or a failure requires the affected checks again.
+Run focused tests for the changed behavior while working. For work submitted by `helio pr submit`,
+the helper runs tiered verification for the final revision (scoped/asset checks for local edits,
+full unit suite when shared core/DB/config changes). Reuse its passing result; do not run the full
+suite manually for routine or copy-only changes. When a broader local run is genuinely needed, run
+it in parallel:
 
 ```bash
 cd {{HELIO_PROJECT}}
-"$HELIO_PROJECT/.venv/bin/python" -m unittest discover -v tests
+"$HELIO_PROJECT/.venv/bin/python" -m pytest tests --ignore=tests/integration -n auto -q
 ```
 
 Compare existing failures with a fresh pre-change baseline by test identity. Never weaken tests, claim skipped checks passed, or use the production database for integration.

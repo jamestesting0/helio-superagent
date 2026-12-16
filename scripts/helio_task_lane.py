@@ -20,21 +20,24 @@ if TYPE_CHECKING:
 Runner = Callable[[list[str], Path | None], str]
 STEPS = {
     "work": (
-        "If the requested behaviour can be checked by a test (logic, data, permissions, stored state, commands), write a "
-        "regression test under tests/ first; for a bug it must fail with an assertion on origin/main before your fix. A "
-        "text-only change (wording, labels, removed annotations) needs no new test: verify the rendered output instead and "
-        "name that check in the result evidence. When anything is unclear or two instructions conflict, never stop "
+        "If the requested behaviour changes real logic, data, permissions, stored state or command behavior, add a "
+        "focused test to the matching existing domain test file under tests/ (never create a new file per ticket, never "
+        "pin prose/copy/emojis/pixels, and never fake Beanie internals when integration tests cover it); for a code bug "
+        "it must fail with an assertion on origin/main before your fix. A text, copy, docs or static-asset-only change "
+        "(e.g. assets/embeds/*.md, wording, labels, docs) needs NO new test: verify the diff or rendered output instead "
+        "and name that check in the result evidence. When anything is unclear or two instructions conflict, never stop "
         "silently: run `helio work block --issue {issue} --kind clarification --reason \"<your exact question>\"` and "
         "Helio answers it; use `--kind decision` only for product, scope or authority choices, which go to the requester.",
         "Make the smallest change that satisfies the issue's confirmed requirements "
-        "(~/.dori/elobot/skills/karpathy-guidelines/SKILL.md); run focused tests while you work.",
+        "(~/.dori/elobot/skills/karpathy-guidelines/SKILL.md); run only focused `pytest <file>` checks while you work.",
         "Commit on this branch. If the change alters what a Discord user sees, cover each changed screen in "
         "tests/_visual_*.py (see tests/_visual.py), run `helio pr visuals --issue {issue} --worktree {tree}` and open "
         "every image it lists; if bot code changed but nothing visible did, add "
         "`\"visuals\": {{\"none\": \"<why>\"}}` to the result file. "
         "Write the result file (one `scope` row per confirmed requirement) and a structured report "
         "(github-writing-workflow.md), then run `helio pr submit --issue {issue} --result-file RESULT --report-file REPORT "
-        "--worktree {tree} --expect-scope HASH`. It runs the full suite, publishes the PR and re-proves bug regressions on main.",
+        "--worktree {tree} --expect-scope HASH`. It runs tiered verification (scoped/docs-assets tests or full suite when "
+        "shared core changes), publishes the PR and re-proves code-bug regressions on main.",
         "Run `helio pr check --issue {issue}` and repair under issue-plan-workflow.md, \"PR recovery and readiness\", "
         "until it prints FOLLOWUP_PR_READY.",
     ),
@@ -236,8 +239,8 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
                   json.dumps({"objective": protocol["objective"](phase)}),
                   f"Then run `helio pr phase start --issue {task.issue} --generation {phase.generation}`. "
                   "Do not edit or publish until PHASE_STARTED is read back.",
-                  "Focused tests are for development; canonical submit owns full verification. Do not repeat a "
-                  "passing full suite immediately before submit.",
+                  "Focused pytest runs are for development; canonical submit owns tiered verification. Do not run "
+                  "the full suite locally before submit.",
                   f"If submit lost its response after publication, first reconcile with `helio issue sync --issue {task.issue}` "
                   f"and `helio pr wait --issue {task.issue} --generation {phase.generation} --verification recover`. "
                   "Use this only for an interrupted response to this exact operation. For changed inputs, a failed check, "

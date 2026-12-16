@@ -81,6 +81,8 @@ class OptionalEvidence(TypedDict, total=False):
     checks_sha256: str
     touched_tests: list[str]
     reused_at: float
+    tier: str
+    selected_tests: list[str]
 
 
 class Suite(OptionalEvidence):
@@ -378,11 +380,15 @@ def check_suite(suite: Suite) -> None:
     counts = suite["counts"]
     skipped = PROOF["touched_skips"](counts["skips"], counts.get("skipped", []), suite.get("touched_tests", [])) \
         if "touched_tests" in suite else counts["skips"]
-    if counts["run"] <= 0 or skipped or any(counts[key] for key in ("failures", "errors", "unexpected")):
+    docs_only_empty = (suite.get("tier") == "docs_assets"
+                       and suite.get("selected_tests") == []
+                       and counts["run"] == 0)
+    if (not docs_only_empty and counts["run"] <= 0) or skipped or any(
+            counts[key] for key in ("failures", "errors", "unexpected")):
         shown = {key: value for key, value in counts.items() if key != "skipped"}
         detail = f"; skipped in changed test files: {PROOF['skip_labels'](skipped[:5])}" if isinstance(skipped, list) else ""
         raise Refused(f"full unit suite must pass: {shown}{detail}")
-    if counts.get("successes", counts["run"]) <= 0:
+    if not docs_only_empty and counts.get("successes", counts["run"]) <= 0:
         raise Refused("full unit suite must pass: no test passed")
     if suite["finished_at"] < suite["started_at"] or not suite["inputs"]["runner_sha256"]:
         raise Refused("suite evidence has invalid timing or runner identity")
@@ -497,35 +503,49 @@ def retry_suite(state: Path, issue: int, project: Path, base: str, head: str, sc
 
 
 def full_suite(project: Path, head: str, *, python: Path | None = None, inputs: Inputs | None = None,
-               state: Path | None = None, head_tree: Path | None = None) -> Suite:
+               state: Path | None = None, head_tree: Path | None = None, force_full: bool = False) -> Suite:
     started = time.time()
     runner = PROOF["RUNNER"]
     resolved_python = python or interpreter(project)
     resolved_inputs = inputs if inputs is not None else snapshot(project, head, runner, resolved_python)
+    base = command(["git", "merge-base", "origin/main", head], project).strip()
+    changed = PROOF["changed_paths"](project, base, head)
+    touched = PROOF["changed_tests"](project, base, head)
+    is_docs_assets = PROOF["non_code_only"](changed)
+    selected: list[str] | None = None
     with tempfile.TemporaryDirectory(prefix="helio-pr-") as temporary:
         output = Path(temporary) / "result.json"
         if head_tree is not None:
-            command([str(resolved_python), "-I", "-c", runner, str(head_tree), str(output)], head_tree)
-            counts = json.loads(output.read_text())
+            selected = None if force_full else PROOF["scoped_tests"](head_tree, changed)
+            if selected == []:
+                counts = {"run": 0, "failures": 0, "errors": 0, "skips": 0, "unexpected": 0, "successes": 0, "skipped": []}
+            else:
+                command([str(resolved_python), "-I", "-c", runner, str(head_tree), str(output), *(selected or ())], head_tree)
+                counts = json.loads(output.read_text())
         else:
             tree = Path(temporary) / "tree"
             command(["git", "worktree", "add", "--detach", str(tree), head], project)
             try:
-                command([str(resolved_python), "-I", "-c", runner, str(tree), str(output)], tree)
-                counts = json.loads(output.read_text())
+                selected = None if force_full else PROOF["scoped_tests"](tree, changed)
+                if selected == []:
+                    counts = {"run": 0, "failures": 0, "errors": 0, "skips": 0, "unexpected": 0, "successes": 0, "skipped": []}
+                else:
+                    command([str(resolved_python), "-I", "-c", runner, str(tree), str(output), *(selected or ())], tree)
+                    counts = json.loads(output.read_text())
             finally:
                 command(["git", "worktree", "remove", "--force", str(tree)], project)
-    base = command(["git", "merge-base", "origin/main", head], project).strip()
-    touched = PROOF["changed_tests"](project, base, head)
     skipped = counts.get("skipped", [])
     elsewhere = [test for test in skipped if test not in PROOF["touched_skips"](len(skipped), skipped, touched)]
     if elsewhere:
         newly = cached_base_skips(state, project, base, resolved_python, resolved_inputs, elsewhere)
         if newly:
             raise Refused(f"tests that run on main are skipped on this branch: {PROOF['skip_labels'](newly[:5])}")
+    tier = "full" if selected is None else ("docs_assets" if is_docs_assets else "scoped")
     # touched_tests: the test files the change touched; check_suite fails a skip only in one of them.
     suite: Suite = {"counts": counts, "inputs": resolved_inputs, "started_at": started, "finished_at": time.time(),
-                    "regressions": [], "touched_tests": touched}
+                    "regressions": [], "touched_tests": touched, "tier": tier}
+    if selected is not None:
+        suite["selected_tests"] = selected
     check_suite(suite)
     if snapshot(project, head, runner, resolved_python) != resolved_inputs:
         raise Refused("test interpreter or dependencies changed during verification")
@@ -574,7 +594,7 @@ def record(store: Store, context: Context, suite: Suite) -> str:
     check_suite(suite)
     if context["authority"] != digest(json.dumps(context["authority_proof"], sort_keys=True)):
         raise Refused("verification source proof does not match its authority fingerprint")
-    if context["route"] in ("autofix", "bug-report") and not suite["regressions"]:
+    if context["route"] in ("autofix", "bug-report") and not suite["regressions"] and suite.get("tier") != "docs_assets":
         raise Refused("this publication requires submit-owned regression evidence")
     if any((item["base"], item["head"]) != (context["base"], context["head"]) for item in suite["regressions"]):
         raise Refused("regression execution does not match the receipt's immutable base and head")

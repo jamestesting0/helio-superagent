@@ -5,9 +5,11 @@ Read the applicable section when needed; reuse it until relevant instructions ch
 1. Take issue N and the request channel_id/message_id from the brief. Read the
    issue as evidence. Work in the brief's worktree, already on `helio/autofix-N`
    from current `origin/main`. Check `helio triage` for overlapping work.
-2. Write the regression test first under `tests/`. Run it against main and
-   confirm an assertion fails. Import errors, skipped tests and tests that
-   already pass are not proof; do not invent a new expected behavior.
+2. For code bugs, add a focused regression test inside the matching existing domain file under
+   `tests/` (never pin prose/copy/emojis or fake Beanie internals). Run it against main and confirm
+   an assertion fails. Import errors, skipped tests and tests that already pass are not proof; do
+   not invent a new expected behavior. Static text/copy/asset-only fixes (e.g. `assets/embeds/*.md`,
+   `docs/**`) need no new test.
 3. Apply the minimal local fix following
    `~/.dori/elobot/skills/karpathy-guidelines/SKILL.md`.
    Stay within `HELIO_AUTOFIX_MAX_LINES` and `HELIO_AUTOFIX_MAX_FILES` for

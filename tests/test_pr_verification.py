@@ -717,3 +717,61 @@ class RealUvVerificationTests(unittest.TestCase):
         python = V["interpreter"](self.project)  # an edited build is rebuilt from nothing
         self.assertFalse(self.imports(python, "pkg_extra"))
         self.assertTrue(self.imports(python, "pkg_b"))
+
+
+class TieredVerificationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.proof = V["PROOF"]
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "tests").mkdir()
+        (self.root / "tests/test_embed_commands.py").write_text("import elo_bot.features.embeds.static\n")
+        (self.root / "tests/test_season_calendar.py").write_text("import elo_bot.features.seasons.ongoing\n")
+        (self.root / "tests/test_other.py").write_text("import elo_bot.features.matches.lifecycle\n")
+        (self.root / "tests/test_commands_index.py").write_text("pass\n")
+
+    def test_non_code_only_identifies_docs_and_static_assets_only(self) -> None:
+        self.assertTrue(self.proof["non_code_only"](["assets/embeds/information.md"]))
+        self.assertTrue(self.proof["non_code_only"](["docs/testing.md", "AGENTS.md"]))
+        self.assertFalse(self.proof["non_code_only"](["requirements.txt"]))
+        self.assertFalse(self.proof["non_code_only"](["assets/embeds/information.md", "elo_bot/features/embeds/static.py"]))
+        self.assertFalse(self.proof["non_code_only"](["tests/test_embed_commands.py"]))
+
+    def test_scoped_tests_selects_minimal_tests_and_falls_back_on_shared_code(self) -> None:
+        self.assertEqual(self.proof["scoped_tests"](self.root, ["docs/testing.md"]), [])
+        self.assertEqual(
+            self.proof["scoped_tests"](self.root, ["assets/embeds/information.md"]),
+            ["tests/test_embed_commands.py"],
+        )
+        self.assertEqual(
+            self.proof["scoped_tests"](self.root, ["elo_bot/features/seasons/ongoing.py"]),
+            ["tests/test_season_calendar.py"],
+        )
+        self.assertIsNone(self.proof["scoped_tests"](self.root, ["elo_bot/db/player_models.py"]))
+        self.assertIsNone(self.proof["scoped_tests"](self.root, ["requirements.txt"]))
+        self.assertIsNone(self.proof["scoped_tests"](self.root, ["tests/_contexts.py"]))
+
+    def test_scoped_tests_tracks_from_imports_and_transitive_dependents(self) -> None:
+        (self.root / "elo_bot/features/seasons").mkdir(parents=True)
+        (self.root / "elo_bot/extensions").mkdir(parents=True)
+        (self.root / "elo_bot/features/seasons/ongoing.py").write_text("X = 1\n")
+        (self.root / "elo_bot/extensions/season.py").write_text("from elo_bot.features.seasons import ongoing\n")
+        (self.root / "tests/test_season_ext.py").write_text("from elo_bot.extensions import season\n")
+        selected = self.proof["scoped_tests"](self.root, ["elo_bot/features/seasons/ongoing.py"])
+        self.assertEqual(selected, ["tests/test_season_calendar.py", "tests/test_season_ext.py"])
+
+    def test_docs_assets_receipt_without_regression_is_valid_for_bug_report(self) -> None:
+        task = fixtures.PublicationTests()
+        self.addCleanup(task.doCleanups)
+        task.setUp()
+        suite = {**verified_suite(0), "tier": "docs_assets", "selected_tests": [], "regressions": []}
+        receipt = V["record"](task.store, {
+            "issue": 92, "branch": "helio/issue-92", "route": "bug-report",
+            "head": task.github.head, "base": "b" * 40,
+            "authority": V["digest"](json.dumps(task.proof, sort_keys=True)),
+            "authority_proof": task.proof,
+            "scope": fixtures.M["digest"](task.github.issue["body"]),
+            "job": "issue-92", "generation": None,
+        }, suite)
+        self.assertTrue(receipt)

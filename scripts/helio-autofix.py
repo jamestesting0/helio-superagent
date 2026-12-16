@@ -137,7 +137,8 @@ def _execute(args: argparse.Namespace) -> str:
                 raise Refused(gate, "only added or modified files are allowed; no deletions or renames")
             paths.append(path)
         tests = [path for path in paths if path.startswith("tests/") and path.endswith(".py")]
-        if not tests:
+        docs_assets_only = VERIFICATION["PROOF"]["non_code_only"](paths)
+        if not tests and not docs_assets_only:
             raise Refused(gate, "change at least one Python test module under tests/")
         lines, files = 0, 0
         for record in run(["git", "diff", "--numstat", "-z", base, head], tree).split("\0"):
@@ -171,8 +172,12 @@ def _execute(args: argparse.Namespace) -> str:
             visuals = VISUALS["review"](project, base, head, python, VISUALS["workspace"](args.issue), inputs=vis_inputs)
             VISUALS["verify_messages"](visuals.messages, checks)
         gate = "proof"
-        verified = VERIFICATION["autofix_result"](project, head, tests, base=base, python=python)
-        before, after = verified["regressions"][0]["before"], verified["regressions"][0]["after"]
+        if docs_assets_only and not tests:
+            verified = VERIFICATION["full_suite"](project, head, python=python)
+            before = after = None
+        else:
+            verified = VERIFICATION["autofix_result"](project, head, tests, base=base, python=python)
+            before, after = verified["regressions"][0]["before"], verified["regressions"][0]["after"]
         verified = VERIFICATION["with_checks"](verified, checks)
         visual_rows = VISUALS["verification_row"](visuals, None) if visuals and visuals.screens else ()
         gate = "rate"
@@ -207,10 +212,14 @@ def _execute(args: argparse.Namespace) -> str:
         for name in ("helio-autofix", "needs-owner-review"):
             if name not in {label["name"] for label in labels}:
                 run(["gh", "label", "create", name, "--repo", repo], project)
+        regression_rows = (
+            (("Regression before fix", f"Tests: {before['run']}; failures: {before['failures']}; errors: {before['errors']}"),
+             ("Regression after fix", f"Tests: {after['run']}; all passed"))
+            if before is not None and after is not None else ()
+        )
         body = POSTS["pr_body"](args.issue, None, author, (), verified["counts"]["run"],
-                               extra_checks=(("Regression before fix", f"Tests: {before['run']}; failures: {before['failures']}; errors: {before['errors']}"),
-                                             ("Regression after fix", f"Tests: {after['run']}; all passed"), *visual_rows),
-                               skipped=verified["counts"]["skips"])
+                               extra_checks=(*regression_rows, *visual_rows),
+                               skipped=verified["counts"]["skips"], tier=verified.get("tier") or "full")
         url = PUBLICATION["publish"](store, args.issue, branch, head, body, f"Fix #{args.issue}", authority,
                                      scope, existing, args.adopt_body, ("helio-autofix",),
                                      verification=verification)

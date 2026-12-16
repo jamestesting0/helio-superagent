@@ -459,6 +459,19 @@ class MergeTrainTests(Case):
         self.gh.ci_conclusions = ["failure"]
         self.assertIn("Integration tests (2/2) failed", self.plan(19)["reason"])
 
+    def test_path_skipped_integration_job_passes_while_all_skipped_fails(self):
+        missing, failed = TRAIN["evaluate_required_jobs"]([
+            {"name": "Unit tests", "conclusion": "success", "steps": []},
+            {"name": "Integration tests (1/2)", "conclusion": "skipped", "steps": []},
+            {"name": "Integration tests (2/2)", "conclusion": "skipped", "steps": []},
+        ])
+        self.assertEqual((missing, failed), ([], []))
+        missing_all, failed_all = TRAIN["evaluate_required_jobs"]([
+            {"name": "Unit tests", "conclusion": "skipped", "steps": []},
+            {"name": "Integration tests", "conclusion": "skipped", "steps": []},
+        ])
+        self.assertEqual((missing_all, failed_all), (["Unit tests", "Integration tests"], []))
+
     def test_only_an_infrastructure_failure_is_rerun(self):
         self.gh.open_pr(18, "a.py", "x = 1\n")
         self.gh.ci_conclusions = ["failure"]

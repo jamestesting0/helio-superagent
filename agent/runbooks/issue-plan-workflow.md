@@ -285,8 +285,9 @@ Lane brief (include the approved fields from `helio plan show --issue N --json`)
    `{"scope": [{"status": "met", "evidence": "test_name"}], "done_when": [...]}` (status `met` or
    `deviation`), and a report from [GitHub writing](github-writing-workflow.md). Then run
    `helio pr submit --issue N --result-file RESULT.json --report-file REPORT.json`.
-   Run focused checks while implementing; `pr submit` owns its full-suite integration gate.
-   Do not immediately repeat a passing full suite. Submission discovers the matching task worktree
+   Run focused `pytest <file>` checks while implementing; `pr submit` owns tiered verification
+   (scoped/asset checks or full suite when shared core changes). Do not run a full suite manually
+   before submit. Submission discovers the matching task worktree
    independently of the shared checkout and interpreter. Named lane branches are valid:
    run from the actual task tree, or pass its recorded `--worktree PATH` from the lead/shared tree.
    Without either, only a unique issue-numbered tree is a discovery fallback.

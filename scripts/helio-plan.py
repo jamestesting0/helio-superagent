@@ -269,13 +269,13 @@ def announcement(issue: int, data: dict, url: str) -> str:
 
 
 def pr_body(issue: int, data: dict, plan_url: str, result: dict, summary: str, tests_passed: int, structured: bool = False, history: str = "",
-            extra_checks: tuple[tuple[str, str], ...] = (), skipped: int = 0) -> str:
+            extra_checks: tuple[tuple[str, str], ...] = (), skipped: int = 0, tier: str = "full") -> str:
     coverage = tuple(POSTS["Coverage"](f"{scope['where']}: {scope['today']} \u2192 {scope['after']}", row["status"], row["evidence"])
                      for scope, row in zip(data["scope"]["changes"], result["scope"], strict=True))
     coverage += tuple(POSTS["Coverage"](condition, row["status"], row["evidence"])
                       for condition, row in zip(data["done_when"], result["done_when"], strict=True))
     return POSTS["pr_body"](issue, data["revision"], POSTS["report"](summary, structured), coverage, tests_passed, plan_url, history,
-                            extra_checks, skipped)
+                            extra_checks, skipped, tier=tier)
 
 
 # PR 69's coverage table cited `.omo/evidence/issue68/...log`; repository paths such as tests/test_x.py stay allowed.
@@ -1524,11 +1524,15 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
             verified = suite(project, head)
     VERIFICATION["check_suite"](verified)
     passed, skipped = verified["counts"]["run"], verified["counts"]["skips"]
+    tier = verified.get("tier") or "full"
     if authorization and authorization.kind == "bug-report":
-        try:
-            verified = VERIFICATION["regression"](project, head, PROOF["changed_tests"](tree, base, head), verified, base=base)
-        except RuntimeError as error:
-            raise Refused(f"bug-report work needs a regression test that fails on main: {error}") from None
+        changed = PROOF["changed_paths"](tree, base, head)
+        touched = PROOF["changed_tests"](tree, base, head)
+        if not PROOF["non_code_only"](changed) or touched:
+            try:
+                verified = VERIFICATION["regression"](project, head, touched, verified, base=base)
+            except RuntimeError as error:
+                raise Refused(f"bug-report work needs a regression test that fails on main: {error}") from None
     if git("rev-parse", "HEAD") != head or git("status", "--porcelain"):
         raise Refused("task worktree changed during verification; verify its new head before submission")
     remote = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
@@ -1565,10 +1569,10 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
                          for entry in result["scope"])
         text = POSTS["pr_body"](args.issue, None, author, coverage, passed,
                                history=history,
-                               extra_checks=visual_rows, skipped=skipped)
+                               extra_checks=visual_rows, skipped=skipped, tier=tier)
     else:
         text = pr_body(args.issue, data, plan_url, result, summary, passed, args.report_file is not None,
-                       history, visual_rows, skipped)
+                       history, visual_rows, skipped, tier=tier)
     url = PUBLICATION["publish"](store, args.issue, branch, head, text, data["title"], proof, scope,
         existing, args.adopt_body, plan_body=current_body if not authorization else "", authorize=verify_request,
         verification=verification)
