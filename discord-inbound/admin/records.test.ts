@@ -170,3 +170,12 @@ test("owner lane details include the issue design without exposing it to channel
   expect(JSON.stringify(owner)).toContain("Issue updated");
   expect(JSON.stringify(await detail("11111"))).not.toContain("Reuse the sort menu");
 });
+
+test("overview explains held issue edits and shows when the conflict happened", async () => {
+  const { syncWarning } = await import("./github-status.ts");
+  const f = laneFixture();
+  using db = new Database(join(f.state, "issue-sync.sqlite"));
+  db.exec("CREATE TABLE tracked(repo,issue,last_outcome,attempted_at,failure_kind,failure_stage,review_required)");
+  db.exec("INSERT INTO tracked VALUES ('o/r',17,'failed',1000,'human_edit_conflict','issue_review',1)");
+  expect(syncWarning(f.state, "o/r")).toBe("https://github.com/o/r/issues/17 needs review · Description changed <t:1000:R>. Sync paused.");
+});

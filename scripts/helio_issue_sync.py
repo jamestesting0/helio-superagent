@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -159,6 +160,42 @@ def publication_complete(state: Path, repo: str, issue: int) -> None:
         db.commit()
 
 
+def _recheck_hold(db: sqlite3.Connection, state: Path, repo: str, now: int) -> None:
+    """Check one old edit hold per cycle. Never replay a write to resolve a conflict."""
+    row = db.execute("""SELECT issue,attempt_finished_at FROM tracked WHERE repo=? AND review_required=1
+        AND failure_kind='human_edit_conflict' AND failure_stage='issue_review' AND last_outcome='failed'
+        AND attempt_finished_at>0 AND attempt_finished_at<=? AND next_attempt_at<=?
+        ORDER BY next_attempt_at,issue LIMIT 1""", (repo, now - 3600, now)).fetchone()
+    if not row:
+        return
+    issue, finished = row
+    db.execute("UPDATE tracked SET next_attempt_at=? WHERE repo=? AND issue=?", (now + 21600, repo, issue))
+    db.commit()
+    try:
+        result = subprocess.run(["gh", "issue", "view", str(issue), "--repo", repo, "--json", "url,state,closedAt"],
+                                capture_output=True, text=True, timeout=8)
+        if result.returncode:
+            return
+        info = json.loads(result.stdout)
+        if (not isinstance(info, dict) or info.get("state") != "CLOSED" or
+                str(info.get("url")).lower() != f"https://github.com/{repo}/issues/{issue}".lower()):
+            return
+        closed = datetime.fromisoformat(str(info.get("closedAt")).replace("Z", "+00:00"))
+        if closed.tzinfo is None or closed.timestamp() <= finished:
+            return
+        path = state / "issue-updates.sqlite"
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as updates:
+            if updates.execute("SELECT 1 FROM operations WHERE repo=? AND issue=? AND completed=0 LIMIT 1",
+                               (repo, issue)).fetchone():
+                return
+    except (OSError, ValueError, subprocess.TimeoutExpired, sqlite3.Error):
+        return
+    # Retire only derived tracking. A new workflow event can enqueue it again.
+    db.execute("""DELETE FROM tracked WHERE repo=? AND issue=? AND review_required=1
+        AND attempt_finished_at=? AND next_attempt_at=?""", (repo, issue, finished, now + 21600))
+    db.commit()
+
+
 def reconcile(state: Path, repo: str, *, limit: int = 5, timeout: int = 120) -> list[str]:
     path = state / "issue-sync.sqlite"
     if not path.exists():
@@ -166,6 +203,7 @@ def reconcile(state: Path, repo: str, *, limit: int = 5, timeout: int = 120) -> 
     warnings = []
     with closing(sqlite3.connect(path)) as db, db:
         _tracked(db)
+        _recheck_hold(db, state, repo, int(time.time()))
         rows = db.execute("""SELECT issue, consecutive_failures FROM tracked WHERE repo=? AND review_required=0 AND next_attempt_at<=?
                              ORDER BY next_attempt_at,issue LIMIT ?""", (repo, int(time.time()), max(1, int(limit)))).fetchall()
         for issue_num, prior_failures in rows:

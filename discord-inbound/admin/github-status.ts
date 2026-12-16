@@ -9,9 +9,19 @@ export function syncWarning(state: string, repo: string): string | undefined {
   using db = new Database(path, { readonly: true });
   const columns = db.query<{ name: string }, []>("PRAGMA table_info(tracked)").all().map(row => row.name);
   if (!columns.includes("last_outcome")) return "GitHub synchronization has no durable outcome history.";
-  const row = db.query<{ issue: number; last_outcome: string }, [string]>(
-    "SELECT issue,last_outcome FROM tracked WHERE repo=? AND last_outcome IN ('failed','partial','uncertain') ORDER BY attempted_at DESC,issue LIMIT 1").get(repo);
-  return row ? `GitHub https://github.com/${repo}/issues/${row.issue} synchronization is ${row.last_outcome}.` : undefined;
+  const row = db.query<{ issue: number; last_outcome: string; attempted_at: number;
+    failure_kind?: string; failure_stage?: string; review_required?: number }, [string]>(
+    "SELECT * FROM tracked WHERE repo=? AND last_outcome IN ('failed','partial','uncertain') ORDER BY attempted_at DESC,issue LIMIT 1").get(repo);
+  if (!row) return undefined;
+  const url = `https://github.com/${repo}/issues/${row.issue}`;
+  const when = row.attempted_at ? ` <t:${row.attempted_at}:R>` : "";
+  if (row.review_required) {
+    const reason = row.failure_kind === "human_edit_conflict" && row.failure_stage === "issue_review" ?
+      "Description changed" : "Review required";
+    return `${url} needs review · ${reason}${when}. Sync paused.`;
+  }
+  const status = row.last_outcome === "failed" ? "failed" : row.last_outcome === "partial" ? "partially completed" : "could not be verified";
+  return `${url} sync ${status}${when}. Helio will retry.`;
 }
 
 export async function probeGithub(home: string): Promise<RuntimeResult> {

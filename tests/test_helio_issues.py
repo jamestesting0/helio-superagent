@@ -90,6 +90,36 @@ else:
 
 
 class SyncReportingTests(unittest.TestCase):
+    def test_closed_issue_retires_only_a_superseded_description_hold(self):
+        import sqlite3
+        import subprocess
+
+        for case in ("closed", "pending", "open", "older", "unavailable", "wrong_issue", "pr_review"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                state = Path(temp)
+                SYNC["enqueue"](state, "o/r", 17)
+                with sqlite3.connect(state / "issue-sync.sqlite") as db:
+                    db.execute("""UPDATE tracked SET attempted_at=1000,attempt_finished_at=1001,review_required=1,
+                        last_outcome='failed',failure_kind='human_edit_conflict',failure_stage=?""",
+                        ("pr_review" if case == "pr_review" else "issue_review",))
+                with sqlite3.connect(state / "issue-updates.sqlite") as db:
+                    db.execute("CREATE TABLE operations(repo,issue,completed)")
+                    db.execute("INSERT INTO operations VALUES('o/r',17,?)", (int(case != "pending"),))
+                data = {"state": "OPEN" if case == "open" else "CLOSED", "number": 17,
+                        "url": "https://github.com/o/r/issues/" + ("18" if case == "wrong_issue" else "17"),
+                        "closedAt": "1970-01-01T00:01:00Z" if case == "older" else "1970-01-02T00:00:00Z"}
+                with patch("time.time", return_value=100000), patch.object(subprocess, "run",
+                        return_value=subprocess.CompletedProcess([], int(case == "unavailable"), json.dumps(data), "")) as run:
+                    SYNC["reconcile"](state, "o/r")
+                    SYNC["reconcile"](state, "o/r")
+                    self.assertLessEqual(run.call_count, 1)
+                    if run.called:
+                        self.assertEqual(run.call_args.args[0][:3], ["gh", "issue", "view"])
+                self.assertEqual(STATUS["queue_status"](state, "o/r")["Pending syncs"], "0" if case == "closed" else "1")
+                if case == "closed":
+                    SYNC["enqueue"](state, "o/r", 17)
+                    self.assertEqual(STATUS["queue_status"](state, "o/r")["Pending syncs"], "1")
+
     def test_link_review_survives_a_simultaneous_comment_write_failure_until_reviewed(self):
         import sqlite3
         import subprocess
