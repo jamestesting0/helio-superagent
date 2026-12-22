@@ -30,6 +30,9 @@ This directory is a Helio-owned fork of the upstream dori-mode skill (sisyphusla
 
 ## Code changes
 
+CLI help (`--help` or `-h`) prints usage before command dispatch. Looking up
+`completion` from a worker pane must never run checks or write a receipt.
+
 Managed phases carry an optional opaque descriptor through launch, queue and
 same-session resume. Deployments may configure read-only `beforeWake` and
 `beforeComplete` argv hooks; effects recheck the lane revision after the hook.

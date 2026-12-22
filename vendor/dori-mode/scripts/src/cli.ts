@@ -72,13 +72,11 @@ const USAGE = `dori <command> [options]
   inbound slack [--loop MIN]           print INBOUND lines: unread thread replies (threads view), replies in threads
                                        the Dori posted in (any helper), DMs and channels with unread mentions`;
 
-const die = (message: string, code = 1): never => {
+function die(message: string, code = 1): never {
   console.error(message);
   process.exit(code);
-};
+}
 
-const config = await loadConfig();
-const deps: FlowDeps = { run, clock: realClock, registry: new Registry(config.stateDir), config };
 const [command = "", ...rest] = process.argv.slice(2);
 
 const flags = parseArgs({
@@ -86,6 +84,7 @@ const flags = parseArgs({
   allowPositionals: true,
   strict: false,
   options: {
+    help: { type: "boolean", short: "h" },
     title: { type: "string" }, brief: { type: "string" }, done: { type: "string" }, thread: { type: "string" },
     model: { type: "string" }, cwd: { type: "string" }, pane: { type: "string" }, evidence: { type: "string" },
     reason: { type: "string", multiple: true }, note: { type: "string" }, write: { type: "boolean" }, "with-unpushed": { type: "boolean" }, loop: { type: "string" },
@@ -96,6 +95,14 @@ const flags = parseArgs({
     to: { type: "string" }, text: { type: "string" }, "text-file": { type: "string" }, edit: { type: "string" }, ping: { type: "string" },
   },
 });
+// Handle help before resolving the current pane or dispatching a command. Arguments
+// after "--" (for example a heavy command's own --help) belong to the child.
+if (command === "--help" || command === "-h" || flags.values.help) {
+  console.log(USAGE);
+  process.exit(0);
+}
+const config = await loadConfig();
+const deps: FlowDeps = { run, clock: realClock, registry: new Registry(config.stateDir), config };
 const opt = (name: string): string | undefined => {
   const v = flags.values[name];
   return typeof v === "string" ? v.trim() : undefined;

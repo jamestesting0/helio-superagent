@@ -6,6 +6,26 @@ import { completionPath, recordCompletion } from "../src/completion.ts";
 import type { Lane } from "../src/registry.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 
+test("CLI help never runs completion checks for the current or named lane", async () => {
+  const state = withState();
+  const deps = depsFor(newWorld(), fakeClock(1793966400000), state.dir);
+  try {
+    const lane: Lane = { key: "qa", pane: "w1:p1", cwd: state.dir, job: "issue-8", source: "discord:100:500",
+      title: "QA", thread: "none", brief: "/brief", openedAt: "2026-11-06T12:00:00Z",
+      done: 'command ["touch","checked"]' };
+    await deps.registry.write(lane);
+    for (const args of [["completion", "--help"], ["completion", "qa", "-h"], ["--help"]]) {
+      const child = Bun.spawnSync(["bun", join(import.meta.dir, "../src/cli.ts"), ...args], {
+        env: { ...process.env, DORI_CONFIG: join(state.dir, "config.json"), DORI_STATE_DIR: state.dir, HERDR_PANE_ID: lane.pane },
+      });
+      expect(await Bun.file(join(state.dir, "checked")).exists()).toBe(false);
+      expect(await Bun.file(completionPath(deps, lane)).exists()).toBe(false);
+      expect(child.exitCode, child.stderr.toString()).toBe(0);
+      expect(child.stdout.toString()).toContain("completion <key>");
+    }
+  } finally { state.done(); }
+});
+
 test("a file's existence or an unbound passed field cannot establish lane completion", async () => {
   const state = withState();
   const deps = depsFor(newWorld(), fakeClock(1793966400000), state.dir);
