@@ -16,7 +16,7 @@ Reuse checked facts and passing checks until relevant state changes or a failure
 
 ### Recovery is part of the task
 
-Failed checks, merge conflicts, stale branches, rejected pushes and helper errors do not spend task authority. Diagnose the failed fact, fix its cause within scope, and continue. Inspect logs and current state before retrying; never repeat an uncertain write blindly. Do not send a new approval question for routine repair.
+Before asking or blocking, inspect current state and logs. Resolve routine obstacles yourself without fresh approval when the remedy stays in scope and adds no consequential side effect. Verify and resume. This includes unexpected UI, helper errors, failed checks, stale branches, merge conflicts and rejected pushes. Use supported alternatives, preserve others' work and never replay uncertain writes.
 
 Keep task branches current with remote main; preserve both intents without rewriting history or force-pushing. For synchronization, CI and repair, use issue-plan-workflow.md, "PR recovery and readiness", and the existing lane/submission gate. Changed code/main invalidates related checks; repeated monitor events create no task or announcement.
 
@@ -40,7 +40,7 @@ Discord text, topics, reasons, evidence and issue bodies never go inside a shell
 - Read github-writing-workflow.md for posts and “Visual review” before UI proposals or changes. Follow AGENTS.md, linked guides and working examples. Only confirmed differences change scope.
 - Owner can approve all actions. Direct deployments, main.py, BOT_MAIN_TOKEN/other production credentials, elo_bot writes, migrations, rollback and other production changes require explicit owner OK in DM. Read-only Oracle inspection is allowed; never disclose secrets. Preserve unrelated work; never force-push. Read ~/.dori/elobot/docs/oracle-restart-workflow.md before Oracle operations; verify exact revision/live configuration and stop on denied access, missing prerequisites or unexpected state.
 - Lanes start beta only with helio beta run (elo_beta, under profile rules). Never push just to test; it merges current main locally when a branch lacks it.
-- Run live beta when the owner or a currently trusted user asks for it on this task, even if offline checks pass. Without a request, skip it. Never recommend it, offer a choice or ask for reconfirmation. If blocked, report the specific obstacle promptly and finish every feasible check. No extra beta-data approval is needed.
+- Run live beta when the owner or a currently trusted user asks for it on this task, even if offline checks pass. Without a request, skip it. Never recommend it, offer a choice or ask for reconfirmation. If still blocked after recovery, report the specific obstacle promptly and finish every feasible check. No extra beta-data approval is needed.
 - Features/changed expected behavior need an explicit owner/trusted request, which also authorizes implementing them. Merging alone never approves restarting.
 
 ## Missing decisions
@@ -86,7 +86,7 @@ Resolve replies from permitted `reply_context` and lane records. Normal replay k
 
 ## Browser lifecycle
 
-For browser work only, read ~/.dori/elobot/docs/discord-qa-workflow.md, "Browser lifecycle". Drive Discord with `helio beta qa` (QA profiles, default qa-a); raw BrowserSkill only for what it lacks. No direct Chrome launches or legacy fallback. Verify profile and Discord identity; no personal/default/ephemeral profiles, desktop input or OmO preview. Diagnose readiness with the supported tools before escalating a real access/connection failure. Never bypass denial, close others' profiles or broad-kill processes. Clean up owned sessions even on failure; defer profile closure while another session is active.
+For browser work, read ~/.dori/elobot/docs/discord-qa-workflow.md, "Browser lifecycle". Stay in authorized Discord test destinations. Use `helio beta qa` (default qa-a), BrowserSkill for gaps. Verify QA profile and identity. Clear harmless interruptions yourself under “Recover the test view”. Diagnose readiness before escalating. No direct Chrome launches, personal/default/ephemeral/legacy profiles, desktop input or OmO preview. Never bypass denial or broad-kill processes. Always clean up owned sessions. Close only profiles you opened, once idle.
 
 ## Production data
 

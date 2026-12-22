@@ -171,6 +171,20 @@ class ExitCodeTests(unittest.TestCase):
 
 
 class LivePageChangeTests(unittest.TestCase):
+    def test_covered_target_and_lost_acknowledgement_are_not_retried(self):
+        for response, expected in [
+            ({'code': 'target_covered', 'data': {'effect_state': 'none'}}, 'Refused'),
+            ({'code': 'permission_denied', 'message': 'target is covered', 'data': {'effect_state': 'none'}}, 'Refused'),
+            ({'code': 'transport_error'}, 'Uncertain'),
+        ]:
+            with self.subTest(response=response):
+                qa = runpy.run_path(str(SCRIPT))
+                run = mock.Mock(return_value=mock.Mock(returncode=1, stdout=json.dumps(response), stderr=''))
+                qa['act'].__globals__.update(subprocess=mock.Mock(run=run), evaluate=lambda *_a: {'inside': 'Nitro'})
+                with self.assertRaises(qa[expected]):
+                    qa['act']('click', 's', 'c', 'token')
+                run.assert_called_once()
+
     def test_an_executed_failure_or_script_error_is_never_repeated(self):
         qa = runpy.run_path(str(SCRIPT))
         calls = []
@@ -255,7 +269,8 @@ class StrictBrowser:
             self.issued.clear()
             return {}
         if argv[0] == 'click' and self.cover:
-            raise self.qa['Refused']('The pointer target is covered or unavailable; synchronize before clicking')
+            raise self.qa['Refused']('The pointer target is covered or unavailable; synchronize before clicking',
+                                     unexecuted=self.send_failure != 'unknown effect')
         if argv[0] in ('click', 'press', 'fill', 'navigate'):
             self.issued.clear()
             self.clicks += argv[0] == 'click'
@@ -306,6 +321,8 @@ class StrictBrowser:
         if 'x.includes(' in script:
             return {'ok': True, 'result': '/leaderboard lb_type:' if self.filled else ''}
         if 'if(!editorText())return' in script or 'return editorText();' in script:
+            if 'draft' in self.page:
+                return {'ok': True, 'result': self.page['draft']}
             # An empty message box reads as '': before the mention is clicked and once the command is sent.
             return {'ok': True, 'result': '/leaderboard lb_type: Hitrate' if self.filled and not self.sent else ''}
         return {'ok': True, 'result': '[]'}
@@ -323,6 +340,19 @@ class BrowserSkillContractTests(unittest.TestCase):
         with redirect_stdout(out), mock.patch.dict('os.environ', {'HELIO_TEST_CHANNEL': '100', 'HELIO_TEST_CATEGORY': 'cat', 'HELIO_ADMIN_GUILD': '1'}):
             code = qa['main'](namespace, home=home)
         return code, json.loads(out.getvalue().strip().splitlines()[-1]), browser
+
+    def test_existing_draft_is_preserved_before_posting_a_mention(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            qa = runpy.run_path(str(SCRIPT))
+            qa['save_sessions'](home, {'qa-a': {'session': 's1', 'channel': '100'}})
+            discord = {'collect': lambda *_a: ({'help': '</help:1>'}, {'help': []}), 'mention': mock.Mock()}
+            code, out, browser = self.drive(home, args('run', 'help'), page={'draft': 'unrelated message'},
+                                            rest=lambda _home: (discord, 't'))
+            self.assertEqual((code, browser.clicks, browser.sent), (2, 0, False), out)
+            discord['mention'].assert_not_called()
+            self.assertIn('preserve', out['error'])
+            self.assertNotIn('unrelated message', out['error'])
 
     def test_mention_timeout_cleans_up_without_sending_the_command(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -440,12 +470,19 @@ class BrowserSkillContractTests(unittest.TestCase):
             modal = {'state': 'modal', 'title': 'Jump', 'fields': ['Page number']}
             code, out, _ = drive(args('click', message='9', button='Jump'), answer=modal, page=tab, **api)
             self.assertEqual(out['state'], 'modal', out)
+            # An unrelated dialog can arrive immediately after a legitimate click. Timing alone
+            # doesn't identify a field. Refuse ambiguous matches without filling or submitting.
+            for names in [('',), ('Page number', 'Page size')]:
+                code, out, browser = drive(args('form', field=['Page=5']), dialog=names, page=tab, **api)
+                self.assertEqual((code, browser.calls.count('fill'), browser.calls.count('click')), (2, 0, 0), out)
             tab['tag'] = None  # it closed, and another dialog with the same field opened in its place
             code, out, browser = drive(args('form', field=['Page=5']), page=tab, **api)
             self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
             self.assertIn('no longer open', out['error'])
             drive(args('click', message='9', button='Jump'), answer=modal, page=tab, **api)
-            code, out, _ = drive(args('click', message='9', button='Next'), cover="DIV What's new", **api)
+            code, out, browser = drive(args('click', message='9', button='Spectate'), cover="DIV What's new", **api)
+            self.assertEqual(browser.calls.count('click'), 1)
+            self.assertIn('Recover the test view', out['error'])
             self.assertEqual(code, 2, out)
             self.assertIn("What's new", out['error'])
             code, out, browser = drive(args('form', field=['Page=5']), page=tab, **api)
@@ -457,6 +494,9 @@ class BrowserSkillContractTests(unittest.TestCase):
             code, out, browser = drive(args('form', field=['Season=13']), page=tab, **api)
             self.assertEqual((code, browser.calls.count('fill')), (2, 0), out)
             self.assertIn('Page number', out['error'])
+            code, out, browser = drive(args('click', message='9', button='Spectate'), cover='Nitro',
+                                       send_failure='unknown effect', **api)
+            self.assertEqual((code, out['state'], browser.calls.count('click')), (3, 'uncertain', 1), out)
             parsed = subprocess.run(['bun', '-e', 'const t=new Bun.Transpiler({loader:"js"});for(const s of JSON.parse(await Bun.stdin.text()))t.transformSync(s)'],
                                     input=json.dumps(scripts), capture_output=True, text=True, timeout=60)
             self.assertEqual(parsed.returncode, 0, parsed.stderr)

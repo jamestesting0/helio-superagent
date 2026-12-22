@@ -10,7 +10,7 @@
     helio beta qa doctor
     helio beta qa stop [--profile P | --all]
 
-Every call prints one JSON line. Exit 0: done (state done, failed or modal). Exit 2: refused before any input.
+Every call prints one JSON line. Exit 0: done (state done, failed or modal). Exit 2: refused before submission; check for partial UI progress.
 Exit 3: input may have been sent without an observed answer; never resend, follow up with `read`. Exit 4: a person holds the tab.
 """
 import contextlib, io, json, os, re, runpy, secrets, subprocess, time, traceback
@@ -30,6 +30,10 @@ class Refused(Exception):
         super().__init__(message)
         self.unexecuted = unexecuted
 
+    @property
+    def covered(self):
+        return bool(re.search(r'\b(?:target_)?covered\b', str(self), re.I))
+
 
 class Uncertain(Exception): code = 3
 class HumanHold(Exception): code = 4
@@ -43,9 +47,8 @@ def bsk(*args, timeout=60):
     """Run one bsk command with --json under BrowserSkill's cooperation rules.
 
     Scripts and navigation have no DOM recipient, so BrowserSkill accepts each only with an unused observation from
-    the latest sync; every such call gets its own, and any action invalidates it. A refusal that executed nothing
-    (effect_state none, e.g. Discord's media changing the page) is re-synced and retried; anything that may have run
-    never is.
+    the latest sync; every such call gets its own, and any action invalidates it. Retry stale observations only
+    when nothing ran. A covered target needs inspection before another attempt.
     """
     session = args[args.index('--session') + 1] if '--session' in args else None
     for attempt in range(4):
@@ -53,7 +56,7 @@ def bsk(*args, timeout=60):
         try:
             out = _bsk_once(*args, timeout=timeout)
         except Refused as error:
-            if not error.unexecuted or attempt == 3 or session is None:
+            if error.covered or not error.unexecuted or attempt == 3 or session is None:
                 raise
             sync(session)
             continue
@@ -87,7 +90,7 @@ def _bsk_once(*args, timeout=60):
     if proc.returncode:
         detail = out.get('message') if isinstance(out, dict) else None
         data = out.get('data') if isinstance(out, dict) and isinstance(out.get('data'), dict) else {}
-        unexecuted = out.get('code') == 'permission_denied' and data.get('effect_state') == 'none' if isinstance(out, dict) else False
+        unexecuted = data.get('effect_state') == 'none' and out.get('code') in ('permission_denied', 'target_covered')
         raise Refused(f"bsk {args[0]} failed: {out.get('code', '') if isinstance(out, dict) else ''} {detail or proc.stderr.strip()[:300]}",
                       unexecuted=unexecuted)
     return out
@@ -200,14 +203,18 @@ def act(kind, session, ctx, token, *extra):
     try:
         bsk(kind, '--session', session, '--context', ctx, '--selector', sel, *extra)
     except Refused as error:
-        if 'covered' not in str(error):
+        if not error.unexecuted:
+            raise Uncertain(f'{error}; inspect the result before continuing. Do not replay the input') from None
+        if not error.covered:
             raise
         top = evaluate(session, ctx, page(f"""const e=document.querySelector({json.dumps(sel)});if(!e)return 'the target is gone';
 e.scrollIntoView({{block:'center'}});const r=e.getBoundingClientRect(),c=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
 if(!c)return 'nothing at the target point';const d=c.closest('[role=dialog],[role=menu],[role=tooltip],[role=alert]');
 return JSON.stringify({{covered_by:(c.tagName+' '+(c.getAttribute('aria-label')||c.innerText||'').slice(0,80)).trim(),
 inside:d?(d.getAttribute('role')+': '+(d.innerText||'').slice(0,120)):''}});"""))
-        raise Refused(f'{error} (on top of the target: {json.dumps(top, ensure_ascii=False)}); nothing was {kind}ed') from None
+        raise Refused(f'{error} (on top of the target: {json.dumps(top, ensure_ascii=False)}). '
+                      'This input did not run. Follow "Recover the test view" in discord-qa-workflow.md. '
+                      'Inspect with BrowserSkill, dismiss only harmless UI and verify before resuming.') from None
 
 
 def find(session, ctx, body, what):
@@ -215,7 +222,8 @@ def find(session, ctx, body, what):
     token = secrets.token_hex(4)
     got = evaluate(session, ctx, page(f"const t={json.dumps(token)};" + body))
     if got != token:
-        raise Refused(f'{what} not found on the page; nothing was clicked')
+        raise Refused(f'{what} not found on the page; nothing was clicked. '
+                      'Check for loading or an obstruction under "Recover the test view" in discord-qa-workflow.md.')
     return token
 
 
@@ -480,7 +488,7 @@ def run(home, profile, command, opts, channel, timeout, screenshot):
     if draft is None:
         raise Refused('could not identify a single Discord message box; nothing was sent')
     if draft:
-        raise Refused('the message box already holds a draft; clear it or send it before running another command')
+        raise Refused('the message box holds a draft; preserve it. Resume only your verified unfinished command under "Recover the test view"')
     table = m['placement'](mentions, m['source_root']())
     posted_output = io.StringIO()
     try:
@@ -590,12 +598,14 @@ def form(home, profile, fields, submit, timeout, screenshot, message=None):
         raise Refused('the form Elo Beta opened is no longer open; open it again; nothing was typed')
     plan = []
     for label, value in fields:
-        index = next((n for n, name in enumerate(names) if _norm(name) and _norm(name).startswith(_norm(label))), None)
-        if index is None and len(names) == 1 and len(fields) == 1 and not _norm(names[0]):
-            index = 0  # the form's only field has no name; it is the one being asked for
-        if index is None:
-            raise Refused(f'form field {label!r} not found; the open form has fields {names}; nothing was typed')
-        plan.append((index, value))
+        key = _norm(label)
+        matches = [i for i, name in enumerate(names) if key and _norm(name) == key]
+        if not matches:
+            matches = [i for i, name in enumerate(names) if key and _norm(name).startswith(key)]
+        if len(matches) != 1:
+            raise Refused(f'cannot identify a unique form field for {label!r} in {names}; nothing was typed. '
+                          'Inspect the dialog in BrowserSkill and verify the expected Elo Beta form before continuing.')
+        plan.append((matches[0], value))
     for index, value in plan:
         tok = find(session, ctx, f"const d={dialog};return mark(d&&fields(d)[{index}],t);", f'form field {names[index]!r}')
         act('fill', session, ctx, tok, '--value', value)
