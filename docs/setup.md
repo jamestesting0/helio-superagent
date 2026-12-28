@@ -68,10 +68,14 @@ omo is the coding agent every Helio session runs in. herdr is the terminal
 multiplexer Dori uses to open, read and message sessions.
 
 ```sh
-bun add -g omo-ai          # provides the `omo` command
-omo                        # first run: sign in to your ChatGPT subscription, then exit
+curl -fsSL https://get.omo.dev/install.sh | bash  # installs standalone `omo` into ~/.local/bin
+omo                                               # first run: sign in to your ChatGPT subscription, then exit
 curl -fsSL https://herdr.dev/install.sh | sh
 ```
+
+If an older Bun `omo-ai` install is present (npm/Bun stays at 5.1.164), pass
+`-s -- --remove-other-installs` to `install.sh` so `~/.local/bin/omo` is not
+shadowed by `~/.bun/bin/omo`.
 
 Helio only uses OpenAI models through the `chatgpt-subscription` provider; the
 exact models are set in `helio.env` (part 7) and `omo/omo.jsonc`.

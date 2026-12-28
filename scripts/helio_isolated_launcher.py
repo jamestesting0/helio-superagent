@@ -153,7 +153,7 @@ try:
     with tempfile.TemporaryDirectory(prefix='helio-sandbox-',dir='/run') as control:
         os.chown(control,account.pw_uid,account.pw_gid);os.chmod(control,0o700)
         dns=Path(control,'resolv.conf');dns.write_text('nameserver 1.1.1.1\noptions timeout:2 attempts:1\n');os.chown(dns,account.pw_uid,account.pw_gid)
-        check=Path(control,'check.py');check.write_text('''import os,socket,subprocess\nfrom pathlib import Path\nassert os.getuid()==999\nassert not Path("/home/james/PythonProjects/elo-bot/.env").exists()\nassert not Path("/home/james/.ssh").exists()\nassert not Path("/mnt/c/Windows/System32/wsl.exe").exists()\ns=socket.socket(socket.AF_UNIX);s.connect("/run/helio-beta-service/maintenance.sock");s.close()\nassert subprocess.run(["/home/james/PythonProjects/elo-bot/.venv/bin/python","--version"],stdout=subprocess.DEVNULL).returncode==0\nassert subprocess.run(["/home/james/.bun/bin/omo","--version"],stdout=subprocess.DEVNULL).returncode==0\nsocket.getaddrinfo("github.com",443)\nprint("Isolated runtime basic checks passed.")\n''');os.chown(check,account.pw_uid,account.pw_gid)
+        check=Path(control,'check.py');check.write_text('''import os,socket,subprocess\nfrom pathlib import Path\nassert os.getuid()==999\nassert not Path("/home/james/PythonProjects/elo-bot/.env").exists()\nassert not Path("/home/james/.ssh").exists()\nassert not Path("/mnt/c/Windows/System32/wsl.exe").exists()\ns=socket.socket(socket.AF_UNIX);s.connect("/run/helio-beta-service/maintenance.sock");s.close()\nassert subprocess.run(["/home/james/PythonProjects/elo-bot/.venv/bin/python","--version"],stdout=subprocess.DEVNULL).returncode==0\nassert subprocess.run(["omo","--version"],stdout=subprocess.DEVNULL).returncode==0\nsocket.getaddrinfo("github.com",443)\nprint("Isolated runtime basic checks passed.")\n''');os.chown(check,account.pw_uid,account.pw_gid)
         info_r,info_w=os.pipe()
         if '--connectivity-check' in sys.argv[1:]:
             command=['/home/james/PythonProjects/elo-bot/.venv/bin/python','/home/james/.cache/test_isolated_connectivity.py']
@@ -175,7 +175,7 @@ try:
         cmd=['setpriv','--reuid',uid,'--regid',gid,'--clear-groups','--no-new-privs','bwrap',
              '--unshare-user','--unshare-pid','--unshare-ipc','--unshare-uts','--unshare-net','--unshare-cgroup-try','--die-with-parent','--info-fd',str(info_w),
              '--clearenv','--setenv','HOME','/home/james','--setenv','USER','helio-agent','--setenv','LOGNAME','helio-agent','--setenv','SHELL','/bin/bash',
-             '--setenv','TERM',os.environ.get('TERM','xterm-256color'),'--setenv','PATH','/home/james/.bun/bin:/home/james/.local/bin:/usr/bin:/bin',
+             '--setenv','TERM',os.environ.get('TERM','xterm-256color'),'--setenv','PATH','/home/james/.local/bin:/home/james/.bun/bin:/usr/bin:/bin',
              '--setenv','XDG_RUNTIME_DIR','/run/user/'+uid,'--setenv','WAYLAND_DISPLAY','wayland-0',
              '--ro-bind','/usr','/usr','--symlink','usr/bin','/bin','--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64',
              '--dir','/etc','--ro-bind','/etc/alternatives','/etc/alternatives','--ro-bind','/etc/ssl','/etc/ssl','--ro-bind','/etc/fonts','/etc/fonts','--ro-bind','/etc/machine-id','/etc/machine-id','--ro-bind','/etc/hosts','/etc/hosts','--ro-bind','/etc/nsswitch.conf','/etc/nsswitch.conf','--ro-bind','/etc/passwd','/etc/passwd','--ro-bind','/etc/group','/etc/group','--ro-bind',str(dns),'/etc/resolv.conf',

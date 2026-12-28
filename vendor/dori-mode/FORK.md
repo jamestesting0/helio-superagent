@@ -182,3 +182,11 @@ its launch is unfinished, for a legacy lane without a verified job, with an open
 readable checkpoint. Paused lanes, idle reclamation and `--stop` are unchanged. `dori reclaim KEY --if-gone`
 releases only such a lane and never an open terminal, for callers that must not stop a starting session. After a
 stop and start, Helio's PR controller could otherwise never resume a worker with its next phase brief (issue 68).
+
+## Standalone OmO process matching (2026-12-28)
+
+`scripts/src/session-state.ts` exports `isOmoAgentArgv`, shared with `scripts/src/session-id.ts`, to match both
+legacy Bun `senpi/dist/bundle/cli.js` sessions and standalone `omo` binaries while ignoring bundled `omo` helper
+children (`*.js`/`*.ts` scripts such as `ast-grep-mcp/cli.js`, `__*` internal bootstrappers, `-e`/`--eval`) and
+non-session CLI subcommands (`doctor`, `update`, etc.). Covered by `scripts/test/session-state.test.ts` and
+`scripts/test/sweeps.test.ts`.

@@ -26,7 +26,7 @@ const working: Lane = { key: "quiet-lane", title: "quiet", thread: "chat:team/9"
 test("a lane silent past the nudge time is nudged once, then its last report is posted for it", async () => {
   const deps = (ms: number) => depsFor(world, fakeClock(ms), state.dir, { hooks: { threadReply: ["notify", "{thread}", "{text}"] } });
   await deps(T0).registry.write(working);
-  world.panes = [{ pane_id: "w:p7", workspace_id: "w", agent: "omo", agent_status: "idle" }];
+  world.panes = [{ pane_id: "w:p7", workspace_id: "w", agent: "pi", agent_status: "idle" }];
   world.screen = "noise\n[REPORT] quiet-lane | milestone | tests green on /home/test/repo, PR open\n❯ ";
   expect(await freshnessTick(deps(T0 + 10 * MIN), "/home/test")).toEqual([]);
   expect((await freshnessTick(deps(T0 + 16 * MIN), "/home/test")).map((a) => a.kind)).toEqual(["nudged"]);
@@ -216,6 +216,15 @@ test("the session id is read from --session, then a child's environment, then th
   const listDir = () => ["2026-01-01T09-00-00-000Z_01a10000-0000-7000-8000-000000000000.jsonl", "2026-01-01T12-00-02-113Z_01a11440-ee81-7f90-b2ed-dcc7d51a0adf.jsonl"];
   const byStart = await resolveSession("w:p1", "/repo", table, { run: fake({ "ps eww": "bun mcp X=1", "ps -o lstart=": "Thu Jan  1 12:00:01 2026 GMT" }), sessionsDir: "/s", listDir });
   expect(byStart).toEqual({ id: "01a11440-ee81-7f90-b2ed-dcc7d51a0adf", via: "start-time", pid: 11 });
+  const standalone = [
+    { pid: 10, ppid: 1, cmd: "bash" },
+    { pid: 11, ppid: 10, cmd: "/home/james/.omo/binary-runtime/5.1.201/omo __device-service-bootstrap --json" },
+    { pid: 12, ppid: 10, cmd: "/home/james/.omo/binary-runtime/5.1.201/omo /home/james/.omo/binary-runtime/5.1.201/plugin/runtime/ast-grep-mcp/cli.js mcp" },
+    { pid: 13, ppid: 10, cmd: "/home/james/.omo/binary-runtime/5.1.201/omo --session-id 01a0e129-23ce-7329-bbd1-fc0c1e7a6b8b --no-ask-user check mcp" },
+  ];
+  expect(await resolveSession("w:p1", "/repo", standalone, { run: fake({}), sessionsDir: "/s" })).toEqual({
+    id: "01a0e129-23ce-7329-bbd1-fc0c1e7a6b8b", via: "argv", pid: 13,
+  });
 });
 
 test("a [REPORT] template with an unfilled placeholder is source, not a report: the last emitted report wins (#22)", () => {

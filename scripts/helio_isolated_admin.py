@@ -114,7 +114,7 @@ def backup():
 def offline_sync(policy: Path) -> str:
     binds = ['--ro-bind', str(policy), '/home/james/.dori/elobot/policy']
     cmd = [*AS_AGENT, 'bwrap', '--unshare-all', '--die-with-parent',
-           '--clearenv', '--setenv', 'HOME', '/home/james', '--setenv', 'PATH', '/home/james/.bun/bin:/home/james/.local/bin:/usr/bin:/bin',
+           '--clearenv', '--setenv', 'HOME', '/home/james', '--setenv', 'PATH', '/home/james/.local/bin:/home/james/.bun/bin:/usr/bin:/bin',
            '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
            '--dir', '/etc', '--ro-bind', '/etc/passwd', '/etc/passwd', '--ro-bind', '/etc/group', '/etc/group',
            '--dir', '/home', '--bind', HOME, '/home/james', *binds, '--tmpfs', '/tmp', '--proc', '/proc', '--dev', '/dev',

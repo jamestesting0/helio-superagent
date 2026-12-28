@@ -84,9 +84,50 @@ def herdr(*args: str) -> dict:
     return json.loads(result.stdout)["result"]
 
 
+NON_SESSION_OMO = frozenset((
+    "-e", "--eval", "-p", "--print", "-v", "--version", "-h", "--help",
+    "--smol", "--bun", "--preload", "--cwd", "--env-file",
+    "setup", "doctor", "update", "daemon", "thread", "remote",
+    "login", "logout", "whoami", "sync", "account", "telemetry",
+    "mcp", "run", "exec", "x", "test", "build", "add", "install", "remove", "pm",
+))
+SCRIPT_EXT = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
+
+
+def is_agent_argv(argv) -> bool:
+    """Match an interactive OmO/Senpi session (legacy Bun or standalone binary), never bundled helpers or subcommands."""
+    args = [arg for arg in argv if isinstance(arg, str)]
+    if any(arg == "senpi/dist/bundle/cli.js" or arg.endswith("/senpi/dist/bundle/cli.js") for arg in args):
+        return True
+    if not args or not (args[0] == "omo" or args[0].endswith("/omo")):
+        return False
+    if len(args) == 1:
+        return True
+    first = args[1]
+    return not (first.startswith("__") or first.endswith(SCRIPT_EXT) or first in NON_SESSION_OMO)
+
+
 OBSERVE_SCRIPT = r'''
 import fcntl, hashlib, json, os, stat, subprocess
 from pathlib import Path
+NON_SESSION_OMO = frozenset((
+    "-e", "--eval", "-p", "--print", "-v", "--version", "-h", "--help",
+    "--smol", "--bun", "--preload", "--cwd", "--env-file",
+    "setup", "doctor", "update", "daemon", "thread", "remote",
+    "login", "logout", "whoami", "sync", "account", "telemetry",
+    "mcp", "run", "exec", "x", "test", "build", "add", "install", "remove", "pm",
+))
+SCRIPT_EXT = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
+def is_agent_argv(argv):
+    args = [arg for arg in argv if isinstance(arg, str)]
+    if any(arg == "senpi/dist/bundle/cli.js" or arg.endswith("/senpi/dist/bundle/cli.js") for arg in args):
+        return True
+    if not args or not (args[0] == "omo" or args[0].endswith("/omo")):
+        return False
+    if len(args) == 1:
+        return True
+    first = args[1]
+    return not (first.startswith("__") or first.endswith(SCRIPT_EXT) or first in NON_SESSION_OMO)
 def h(*a):
     r = subprocess.run(["/home/james/.local/bin/herdr", *a], capture_output=True, text=True, timeout=6, check=True)
     return json.loads(r.stdout)["result"]
@@ -122,7 +163,7 @@ if pane and any(item.get("pane_id") == pane for item in panes):
 needs_lock = True
 if isinstance(info, dict):
     fg = info.get("foreground_processes") or []
-    agents = [row for row in fg if any(arg.endswith("/senpi/dist/bundle/cli.js") for arg in row.get("argv", ()))]
+    agents = [row for row in fg if is_agent_argv(row.get("argv", ()))]
     if len(agents) >= 1 or any(row.get("pid") != info.get("shell_pid") for row in fg):
         needs_lock = False
 locked = None
@@ -172,7 +213,7 @@ def observe() -> Observation:
         info = data.get("info")
         if isinstance(info, dict):
             foreground = info["foreground_processes"]
-            agents = [row for row in foreground if any(arg.endswith("/senpi/dist/bundle/cli.js") for arg in row["argv"])]
+            agents = [row for row in foreground if is_agent_argv(row.get("argv", ()))]
             if len(agents) == 1:
                 return Observation("running", identity, f"{generation}:{pane}:{agents[0]['pid']}", pane=pane)
             if len(agents) > 1 or any(row["pid"] != info["shell_pid"] for row in foreground):

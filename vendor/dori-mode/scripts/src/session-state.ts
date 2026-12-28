@@ -10,6 +10,28 @@ export type SessionExecution =
       readonly pid: number; readonly since: string; readonly state: string; readonly version: string; readonly reason: string;
       readonly stopReady: boolean };
 
+const SENPI_CLI = /(?:^|\/)senpi\/dist\/bundle\/cli\.js$/;
+const OMO_BIN = /(?:^|\/)omo$/;
+const SCRIPT_EXT = /\.(?:[cm]?js|[cm]?ts)$/;
+const NON_SESSION_OMO = new Set([
+  "-e", "--eval", "-p", "--print", "-v", "--version", "-h", "--help",
+  "--smol", "--bun", "--preload", "--cwd", "--env-file",
+  "setup", "doctor", "update", "daemon", "thread", "remote",
+  "login", "logout", "whoami", "sync", "account", "telemetry",
+  "mcp", "run", "exec", "x", "test", "build", "add", "install", "remove", "pm",
+]);
+
+/** Match an interactive OmO/Senpi session (legacy Bun or standalone binary), never bundled helpers or subcommands. */
+export function isOmoAgentArgv(argv: readonly unknown[]): boolean {
+  const args = argv.filter((arg): arg is string => typeof arg === "string");
+  if (args.some(arg => SENPI_CLI.test(arg))) return true;
+  const binary = args[0];
+  if (!binary || !OMO_BIN.test(binary)) return false;
+  const first = args[1];
+  if (first === undefined) return true;
+  return !first.startsWith("__") && !SCRIPT_EXT.test(first) && !NON_SESSION_OMO.has(first);
+}
+
 class StateUnavailable extends Error {}
 const lifecycleStates = new Set(["running", "waiting_children", "waiting_background", "waiting_human",
   "paused", "held", "done", "failed", "cancelled"]);
@@ -97,8 +119,7 @@ export async function paneExecution(run: Runner, pane: string): Promise<SessionE
     const processes = row(row(JSON.parse(reply.out)).result).process_info;
     const foreground = row(processes).foreground_processes;
     if (!Array.isArray(foreground)) throw new StateUnavailable("Missing foreground process identity");
-    const agents = foreground.map(row).filter(process => Array.isArray(process.argv) &&
-      process.argv.some((arg: unknown) => typeof arg === "string" && /(?:^|\/)senpi\/dist\/bundle\/cli\.js$/.test(arg)));
+    const agents = foreground.map(row).filter(process => Array.isArray(process.argv) && isOmoAgentArgv(process.argv));
     if (!agents.length) return undefined;
     if (agents.length !== 1) throw new StateUnavailable("Ambiguous foreground session");
     const agent = agents[0];

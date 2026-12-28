@@ -7,7 +7,7 @@ h=Path.home(); base=h/'.dori/elobot'; config=base/'config.json'; project=h/'Pyth
 def show(label, value): print(f'{label}: {value}')
 def command(argv):
  try:
-  p=subprocess.run(argv, capture_output=True, text=True, timeout=8, env={**os.environ,'PATH':str(h/'.bun/bin')+':'+str(h/'.local/bin')+':'+os.environ.get('PATH','')})
+  p=subprocess.run(argv, capture_output=True, text=True, timeout=8, env={**os.environ,'PATH':str(h/'.local/bin')+':'+str(h/'.bun/bin')+':'+os.environ.get('PATH','')})
   return p.returncode, p.stdout.strip()
  except (OSError, subprocess.TimeoutExpired): return 1, ''
 show('Project', str(project) if (project/'.git').exists() else 'MISSING')

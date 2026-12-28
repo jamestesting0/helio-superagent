@@ -141,3 +141,49 @@ test.each([
     rmSync(agent, { recursive: true, force: true });
   }
 });
+
+test("standalone omo foreground process is matched while bundled helper children and CLI subcommands are ignored", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dori-standalone-"));
+  const previous = process.env.HOME;
+  const socket = join(home, "control.sock");
+  const secret = Buffer.alloc(32, 9);
+  const session = "33333333-3333-4333-8333-333333333333";
+  const sessionFile = join(home, `session_${session}.jsonl`);
+  const directory = join(home, ".omo/agent/rpc-host-daemon",
+    createHash("sha256").update(socket).digest("hex").slice(0, 16));
+  mkdirSync(join(directory, "generations", session), { recursive: true });
+  writeFileSync(join(directory, "endpoint.json"), JSON.stringify({ socket, endpoint_kind: "tui" }));
+  writeFileSync(join(directory, "host.pid"), JSON.stringify({ instance_id: session }));
+  writeFileSync(join(directory, "generations", session, "host.pid"), JSON.stringify({ pid: 200 }));
+  writeFileSync(`${socket}.secret`, secret, { mode: 0o600 });
+  const server = createServer(connection => connection.on("data", chunk => {
+    const request = JSON.parse(Buffer.from(chunk).subarray(32).toString());
+    connection.end(JSON.stringify({ id: request.id, type: "response", command: "get_state", success: true,
+      data: { sessionId: session, sessionFile, isStreaming: false, isCompacting: false, pendingMessageCount: 0,
+        lifecycle: { state: "waiting_background", seq: 2, since: "2026-12-28T00:00:00Z", restoring: false, persisted: true,
+          waitingOn: { children: 0, background: [{ source: "terminal-monitors", activeCount: 1 }], human: [] } } } }) + "\n");
+  }));
+  const runWith = (foreground: unknown[]): Runner => async argv => ({ code: 0, err: "", out: JSON.stringify({ result:
+    argv[2] === "list" ? { panes: [{ pane_id: "worker", workspace_id: "w", agent: "pi", agent_status: "idle" }] } :
+      { process_info: { shell_pid: 199, foreground_processes: foreground } } }) });
+  try {
+    await new Promise<void>(resolve => server.listen(socket, resolve));
+    process.env.HOME = home;
+    const standalone = await listPanes(runWith([
+      { pid: 200, argv: ["/home/james/.omo/binary-runtime/5.1.201/omo", "--session-id", session, "--no-ask-user"] },
+      { pid: 201, argv: ["/home/james/.omo/binary-runtime/5.1.201/omo", "/home/james/.omo/binary-runtime/5.1.201/plugin/runtime/ast-grep-mcp/cli.js", "mcp"] },
+      { pid: 202, argv: ["/home/james/.omo/binary-runtime/5.1.201/omo", "__device-service-bootstrap", "--json"] },
+      { pid: 203, argv: ["/home/james/.omo/binary-runtime/5.1.201/omo", "-e", "lookup"] },
+    ]));
+    expect(standalone).toMatchObject([{ agent_status: "idle", execution: { status: "idle", id: session, pid: 200, stopReady: true } }]);
+
+    const nonSession = await listPanes(runWith([
+      { pid: 204, argv: ["/home/james/.local/bin/omo", "doctor"] },
+    ]));
+    expect(nonSession[0]?.execution).toBeUndefined();
+  } finally {
+    if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+});

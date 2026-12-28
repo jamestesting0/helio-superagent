@@ -202,6 +202,83 @@ class WorkspaceTests(unittest.TestCase):
                               capture_output=True, text=True, check=True)
         self.assertEqual(MODULE["json"].loads(out2.stdout)["pane"], "")
 
+    def test_observe_recognizes_standalone_omo_and_ignores_bundled_helpers(self):
+        import os, types
+        scope = self.root / "cgroup.procs"
+        scope.write_text("999999\n")
+        fake_cmd = b"\0".join([b"/usr/bin/python3", b"-I", os.fsencode(HOST["LAUNCHER"]), b"--start", b""])
+        real_read_bytes, real_stat = Path.read_bytes, Path.stat
+        def fake_read_bytes(p):
+            return fake_cmd if str(p) == "/proc/999999/cmdline" else real_read_bytes(p)
+        def fake_stat(p, *a, **k):
+            return types.SimpleNamespace(st_uid=0) if str(p) == "/proc/999999" else real_stat(p, *a, **k)
+
+        def run_observe(foreground):
+            payload = MODULE["json"].dumps({
+                "pane": "w1:p1", "generation": "gen1",
+                "info": {"shell_pid": 42, "foreground_processes": foreground},
+                "locked": None,
+            })
+            proc_result = subprocess.CompletedProcess(["nsenter"], 0, payload, "")
+            with (patch.dict(HOST, {
+                    "SCOPE": scope,
+                    "process": lambda pid: WORKSPACE,
+                    "runtime_command": lambda argv, **kw: proc_result,
+                  }), patch.object(Path, "read_bytes", fake_read_bytes), patch.object(Path, "stat", fake_stat)):
+                return MODULE["observe"]()
+
+        # Standalone omo alongside its bundled ast-grep-mcp and internal bootstrap helpers counts as one running lead.
+        obs = run_observe([
+            {"pid": 100, "argv": ["/home/james/.omo/binary-runtime/5.1.201/omo", "--session-id", "sid-1", "--no-ask-user"]},
+            {"pid": 101, "argv": ["/home/james/.omo/binary-runtime/5.1.201/omo",
+                                  "/home/james/.omo/binary-runtime/5.1.201/plugin/runtime/ast-grep-mcp/cli.js", "mcp"]},
+            {"pid": 102, "argv": ["/home/james/.omo/binary-runtime/5.1.201/omo", "__device-service-bootstrap", "--json"]},
+            {"pid": 103, "argv": ["/home/james/.omo/binary-runtime/5.1.201/omo", "-e", "console.log(1)"]},
+        ])
+        self.assertEqual(obs.state, "running")
+        self.assertEqual(obs.lead, "gen1:w1:p1:100")
+
+        # Legacy Bun/senpi cli.js remains supported.
+        legacy = run_observe([
+            {"pid": 104, "argv": ["bun", "/home/james/.bun/install/global/node_modules/@code-yeongyu/senpi/dist/bundle/cli.js", "--session-id", "sid-2"]},
+        ])
+        self.assertEqual(legacy.state, "running")
+        self.assertEqual(legacy.lead, "gen1:w1:p1:104")
+
+        # Non-session omo CLI commands in the lead pane are unverified, never a running lead.
+        for bad_argv in (
+            ["/home/james/.local/bin/omo", "doctor"],
+            ["/home/james/.local/bin/omo", "update"],
+            ["/home/james/.local/bin/omo", "--version"],
+            ["/home/james/.omo/binary-runtime/5.1.201/omo", "/path/to/helper.js"],
+        ):
+            with self.subTest(bad_argv=bad_argv):
+                bad = run_observe([{"pid": 105, "argv": bad_argv}])
+                self.assertEqual(bad.state, "unavailable")
+
+        # Verify OBSERVE_SCRIPT itself skips lead.lock when standalone omo runs alongside its MCP helper.
+        state_dir = self.root / "standalone-state"
+        state_dir.mkdir()
+        (state_dir / "lead-pane").write_text("w1:p1\n")
+        (state_dir / "lead-start.json").write_text('{"at":"2026-12-28"}\n')
+        fake_herdr = self.root / "fake-herdr-standalone"
+        fake_herdr.write_text(
+            "#!/usr/bin/env python3\nimport json, sys\n"
+            "if sys.argv[2] == 'list': print(json.dumps({'result': {'panes': [{'pane_id': 'w1:p1'}]}}))\n"
+            "else: print(json.dumps({'result': {'process_info': {'shell_pid': 42, 'foreground_processes': ["
+            "{'pid': 100, 'argv': ['/home/james/.omo/binary-runtime/5.1.201/omo', '--session-id', 'sid-1']},"
+            "{'pid': 101, 'argv': ['/home/james/.omo/binary-runtime/5.1.201/omo', '/home/james/.omo/binary-runtime/5.1.201/plugin/runtime/ast-grep-mcp/cli.js', 'mcp']}"
+            "]}}}))\n"
+        )
+        fake_herdr.chmod(0o755)
+        script = (HOST["OBSERVE_SCRIPT"]
+                  .replace("/home/james/.local/bin/herdr", str(fake_herdr))
+                  .replace("/home/james/.dori/elobot/state", str(state_dir)))
+        out = subprocess.run([__import__("sys").executable, "-I", "-B", "-c", script],
+                             capture_output=True, text=True, check=True)
+        parsed = MODULE["json"].loads(out.stdout)
+        self.assertIsNone(parsed["locked"])
+
 
 class AutomationTests(unittest.TestCase):
     def setUp(self):
