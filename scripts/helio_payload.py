@@ -199,7 +199,10 @@ def documents(profile: str, mapping: dict[str, str]) -> dict[str, bytes]:
            ("lead-turns.md", "request-intake.md", "questions.md", "monitor-events.md", "discord-reference.md", "prod-read.md")},
     }
     for name in PROFILE_RUNBOOKS:
-        rendered[name] = render_text([overlay / "runbooks" / name], mapping)
+        sources = [overlay / "runbooks" / name]
+        if name == "oracle-restart-workflow.md":
+            sources.append(AGENT / "runbooks" / name)
+        rendered[name] = render_text(sources, mapping)
     return rendered
 
 
