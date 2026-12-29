@@ -269,17 +269,19 @@ No Elo Beta record is protected. Helio runs live beta only when you or a current
 
 ## Automatic PR review
 
-`HELIO_GATE_REVIEW` controls admission of new jobs. The shipped default is `off`. Use `shadow` to sample
-ten jobs privately, once each, without gating publication or sending verdicts. Use `enforced` only after
-reviewing that pilot. Architect must be advisory or enforced. Turn automatic review off to stop new admission.
+`HELIO_GATE_REVIEW` controls admission of new jobs. The shipped default is `off`. Set it to `enforced`
+to require approval before publication on jobs routed to review. Architect must be advisory or enforced.
+The optional `shadow` pilot samples ten jobs privately, once each, without gating publication or sending
+verdicts. Switching modes leaves existing jobs on their original route. Turn review off to stop new admission.
 Existing mandatory gates and human holds survive rollback. Explicit patch assessments stay separate.
 
 Read `helio issue brief N` for current acceptance IDs and `helio pr phase show --issue N` for custody,
 feedback, review status and delivery destinations. The private `gate_jobs` table in the issue database
 retains admission, decision, observation, candidate and runs. Inspect timings and failure stages privately.
-Check at least one local and one consequential case. Compare delivery and correction times, repeated
-verification, false blockers, unnecessary questions and missed cases before promotion. Rehearse a missed
-consumer, unchanged first load and stale score. Never promote on a missed case or unavailable reviewer.
+Check at least one local and one consequential case. For the first ten enforced jobs, compare delivery
+and correction times, repeated verification, false blockers, unnecessary questions and missed cases.
+Rehearse a missed consumer, unchanged first load and stale score. Investigate missed cases or unavailable
+reviewers before relying on their verdicts.
 
 The controller reserves at most three native tasks per PR, including timeouts. Each has five minutes.
 It supplies a restricted Git snapshot and evidence to a fresh native reviewer and verifies its receipt.
@@ -299,7 +301,7 @@ Set `HELIO_ARCHITECT` through the usual Helio configuration and update process.
 | --- | --- |
 | `off` | Skip initial review. Keep existing task permissions and explicit timing restrictions. |
 | `advisory` (default) | Privately sample up to ten eligible tasks per repository. Start workers immediately. No design is published or attached to the worker. |
-| `enforced` | Save an initial decision before dispatch and include it in the brief. The ordinary submit path needs no further model call. |
+| `enforced` | Save an initial design decision before dispatch and include it in the brief. The separate PR review policy still applies at submission. |
 
 Keep rollout deliberate. Compare the private pilot with the worker's actual approach, avoidable
 corrections, missed consumers and elapsed time. Only promote if the pilot demonstrates useful
