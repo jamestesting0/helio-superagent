@@ -2,12 +2,13 @@
 // bun visuals/cli.ts fonts                 fetch Discord's gg sans and gg mono into private/fonts (never committed)
 // bun visuals/cli.ts compare SCREEN REFERENCE.png OUT.png   render one capture and report its pixel difference
 // render and compare need HELIO_CHROME and HELIO_CHROME_PKG (scripts/helio-browser.py's CHROME and PKG).
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import sharp from "sharp";
 import { FONTS, page, render, type Screen } from "./render.ts";
-import { shoot, type Browser } from "./shoot.ts";
+import { shoot, type Browser, type Page } from "./shoot.ts";
 
 export const FONT_DIR = join(import.meta.dir, "private", "fonts");
 const MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
@@ -74,12 +75,51 @@ function browser(): Browser {
   return { chrome, pkg };
 }
 
-async function renderAll(captures: string, out: string): Promise<void> {
+// The Python caller supplies an expiring, capture-specific directory. Hash the final
+// HTML so changes to resolved CDN files, CSS, embedded fonts and emoji all invalidate.
+export async function renderPages(pages: Page[], browser: Browser, slot?: string): Promise<void> {
+  if (!slot) return shoot(pages, browser);
+  const version = Bun.spawnSync([browser.chrome, "--version"], {
+    env: { ...process.env, LD_LIBRARY_PATH: join(browser.pkg, "usr/lib/x86_64-linux-gnu") }, timeout: 5000,
+  });
+  if (!version.success || !version.stdout.length) return shoot(pages, browser);
+  const renderer = createHash("sha256").update(version.stdout).update(JSON.stringify(browser))
+    .update(readFileSync(import.meta.path)).update(readFileSync(join(import.meta.dir, "shoot.ts"))).digest();
+  const missing = new Map<Page, string>();
+  for (const page of pages) {
+    const key = createHash("sha256").update(renderer).update(page.html).digest("hex");
+    const path = join(slot, key + ".shot");
+    try {
+      const file = readFileSync(path);
+      const png = file.subarray(32);
+      if (png.length && createHash("sha256").update(key).update(png).digest().equals(file.subarray(0, 32))) {
+        writeFileSync(page.out, png);
+        continue;
+      }
+    } catch { /* Missing or unreadable cache entry. */ }
+    missing.set(page, path);
+  }
+  if (!missing.size) return;
+  await shoot([...missing.keys()], browser);
+  for (const [page, path] of missing) {
+    const png = readFileSync(page.out);
+    const digest = createHash("sha256").update(basename(path, ".shot")).update(png).digest();
+    const temp = path + "." + crypto.randomUUID();
+    try {
+      writeFileSync(temp, Buffer.concat([digest, png]), { flag: "wx", mode: 0o600 });
+      renameSync(temp, path);
+    } catch { // A concurrent expiry or full cache cannot invalidate a successful shot.
+      try { rmSync(temp, { force: true }); } catch { /* Expires with the slot. */ }
+    }
+  }
+}
+
+async function renderAll(captures: string, out: string, slot?: string): Promise<void> {
   mkdirSync(out, { recursive: true });
   const keys = readdirSync(captures).filter((key) => existsSync(join(captures, key, "screen.json"))).sort();
   const pages = [];
   for (const key of keys) pages.push({ html: await renderCapture(join(captures, key), key), out: join(out, `${key}.png`) });
-  await shoot(pages, browser());
+  await renderPages(pages, browser(), slot);
   for (const item of pages) console.log(`VISUAL_RENDERED ${basename(item.out)}`);
 }
 
@@ -144,7 +184,7 @@ async function compare(capture: string, reference: string, out: string): Promise
 if (import.meta.main) {
   const [command, ...args] = Bun.argv.slice(2);
   try {
-    if (command === "render" && args.length === 2) await renderAll(args[0], args[1]);
+    if (command === "render" && (args.length === 2 || args.length === 3)) await renderAll(args[0], args[1], args[2]);
     else if (command === "fonts" && args.length === 0) await fetchFonts();
     else if (command === "compare" && args.length === 3) await compare(args[0], args[1], args[2]);
     else throw new Error("usage: cli.ts render CAPTURES OUT | fonts | compare CAPTURE REFERENCE.png OUT.png");

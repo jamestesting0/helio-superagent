@@ -18,6 +18,30 @@ from unittest.mock import patch
 from pr_custody_fixture import C, CLI, Custody, P, S
 
 
+class SubmitHandoffTests(unittest.TestCase):
+    def test_submit_transfer_rechecks_generation_and_reads_the_durable_ack(self):
+        world = Custody(self, handed_off=False)
+        world.publish()
+        output = io.StringIO()
+        with redirect_stdout(output):
+            transfer = CLI["after_submit"]
+            self.assertEqual(transfer(world.store, 7, 2, world.verification, world.run), 2)
+            self.assertFalse(S["load"](world.store, 7).data["receipt"])
+            self.assertEqual(transfer(world.store, 7, 1, world.verification, world.run), 0)
+        receipt = S["load"](world.store, 7).data["receipt"]
+        self.assertTrue(receipt)
+        self.assertIn(f"PR_CUSTODY_ACK issue=7 generation=1 receipt={receipt}", output.getvalue())
+        self.assertIn(f"PHASE_HANDED_OFF issue=7 generation=1 receipt={receipt}", output.getvalue())
+
+    def test_pending_gate_only_reads_the_phase(self):
+        world = Custody(self, handed_off=False)
+        output = io.StringIO()
+        with patch.dict(CLI["C"]["GATE"], pending=lambda *_: True), redirect_stdout(output):
+            self.assertEqual(CLI["after_submit"](world.store, 7, 1, None, world.run), 0)
+        self.assertIn("PHASE_REVIEW_PENDING", output.getvalue())
+        self.assertFalse(S["load"](world.store, 7).data["receipt"])
+
+
 class CustodyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.world = Custody(self)

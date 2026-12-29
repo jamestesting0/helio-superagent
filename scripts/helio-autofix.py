@@ -92,6 +92,11 @@ def _execute(args: argparse.Namespace) -> str:
         repo = os.environ["HELIO_GITHUB_REPO"]
         state = Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state")))
         store = ISSUES["Issues"](repo, state, command=lambda argv, _stdin=None: run(argv, project))
+        if getattr(args, "handoff", False):
+            recovery = LOADER["Lazy"](Path(__file__).with_name("helio_pr_recovery_cli.py"))
+            phase = recovery["S"]["load"](store, args.issue)
+            if not phase or phase.data["terminal"] or not phase.data["started_session"]:
+                raise Refused("phase", "--handoff requires a started managed phase")
         pulls = json.loads(run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "10000",
                                "--json", "url,headRefName,body,title,closingIssuesReferences,labels"], project))
         existing = next((p["url"] for p in pulls if p["headRefName"] == branch), None)
@@ -111,6 +116,8 @@ def _execute(args: argparse.Namespace) -> str:
             raise Refused(gate, "Requirements changed since the brief. Reconcile current scope before verification.")
         checks = store.checks(args.issue, scope)
         generation = VERIFICATION["phase"](store, args.issue)
+        if getattr(args, "handoff", False) and generation != phase.generation:
+            raise Refused("phase", "phase changed during submit")
         content = ISSUES["split"](issue.get("body") or "")[0]
         result = json.loads(args.result_file.read_text()) if getattr(args, "result_file", None) else {}
         summary = (args.report_file or args.summary_file).read_text() if args.command == "submit" else ""
@@ -169,23 +176,33 @@ def _execute(args: argparse.Namespace) -> str:
                 raise Refused(gate, f"denied path: {path}")
         if args.command == "submit":
             runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))["candidate"](repo, args.issue, base, head, branch)
-        visuals = None
-        python = None
-        if checks or VISUALS["touched"](project, base, head):
-            gate = "proof"
-            python = VERIFICATION["interpreter"](project)
-            vis_inputs = VERIFICATION["snapshot"](project, head, VISUALS["RUNNER"], python)
-            gate = "visuals"
-            visuals = VISUALS["review"](project, base, head, python, VISUALS["workspace"](args.issue), inputs=vis_inputs)
-            VISUALS["verify_messages"](visuals.messages, checks)
         gate = "proof"
+        needs_visuals = bool(checks or VISUALS["touched"](project, base, head))
+        python = VERIFICATION["interpreter"](project)
         resumed = VERIFICATION["continuation"](store, args.issue, project, branch, base, head, scope,
-                                               checks, result, summary) if args.command == "submit" else None
-        if docs_assets_only and not tests:
-            verified = resumed or VERIFICATION["full_suite"](project, head, python=python)
-            before = after = None
+                                               checks, result, summary, python=python) if args.command == "submit" else None
+
+        def capture(head_tree=None, inputs=None):
+            vis_inputs = inputs or VERIFICATION["snapshot"](project, head, VISUALS["RUNNER"], python)
+            try:
+                review = VISUALS["review"](project, base, head, python, VISUALS["workspace"](args.issue),
+                                           inputs=vis_inputs, head_tree=head_tree)
+                VISUALS["verify_messages"](review.messages, checks)
+                return review
+            except VISUALS["Refused"] as error:
+                raise Refused("visuals", str(error)) from error
+
+        def verify(head_tree=None, inputs=None):
+            if docs_assets_only and not tests:
+                return VERIFICATION["full_suite"](project, head, python=python, head_tree=head_tree, inputs=inputs)
+            return VERIFICATION["autofix_result"](project, head, tests, base=base, python=python, head_tree=head_tree, inputs=inputs)
+
+        if needs_visuals and not resumed:
+            visuals, verified = VERIFICATION["combined"](project, head, python, VISUALS["RUNNER"], capture, verify)
         else:
-            verified = resumed or VERIFICATION["autofix_result"](project, head, tests, base=base, python=python)
+            visuals, verified = capture() if needs_visuals else None, resumed or verify()
+        before = after = None
+        if not docs_assets_only or tests:
             before, after = verified["regressions"][0]["before"], verified["regressions"][0]["after"]
         verified = VERIFICATION["with_checks"](verified, checks)
         visual_rows = VISUALS["verification_row"](visuals, None) if visuals and visuals.screens else ()
@@ -228,6 +245,8 @@ def _execute(args: argparse.Namespace) -> str:
             "authority": VERIFICATION["digest"](json.dumps(authority, sort_keys=True)), "authority_proof": authority, "scope": scope,
             "job": f"issue-{args.issue}", "generation": generation,
         }, verified, content, result, summary, visuals, existing, args, body)
+        if getattr(args, "handoff", False):
+            args.transfer = (store, args.issue, generation, verification, ISSUES["run"])
         if pending:
             return pending
         VISUALS["hold"](branch, head)  # before the push exposes this head: readiness waits for its visual comment
@@ -264,6 +283,8 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("check", "submit"):
         sub = commands.add_parser(command)
+        if command == "submit":
+            sub.add_argument("--handoff", action="store_true", help="transfer a published managed phase and read it back")
         sub.add_argument("--issue", type=int, required=True)
         reports = sub.add_mutually_exclusive_group(required=command == "submit")
         reports.add_argument("--summary-file", type=Path)
@@ -284,6 +305,8 @@ def main() -> int:
                 sync["schedule"](os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot"), args.issue)
             except (OSError, sqlite3.Error) as error:
                 print(f"ISSUE_SYNC_PENDING issue={args.issue}: {type(error).__name__}; run helio issue sync")
+        if getattr(args, "transfer", None):
+            return LOADER["load"](Path(__file__).with_name("helio_pr_recovery_cli.py"))["after_submit"](*args.transfer)
         return 0
     except Refused as error:
         print(f"AUTOFIX_REFUSED {error}")

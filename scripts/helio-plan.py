@@ -1281,9 +1281,9 @@ def unblock_work(args: argparse.Namespace, discord: DiscordReader) -> list[str]:
 
 
 def visual_review(project: Path, base: str, head: str, out: Path, *, fresh: bool = False,
-                  python: Path | None = None, head_tree: Path | None = None):
+                  python: Path | None = None, head_tree: Path | None = None, inputs=None):
     resolved_python = python or VERIFICATION["interpreter"](project)
-    inputs = VERIFICATION["snapshot"](project, head, VISUALS["RUNNER"], resolved_python)
+    inputs = inputs or VERIFICATION["snapshot"](project, head, VISUALS["RUNNER"], resolved_python)
     return VISUALS["review"](project, base, head, resolved_python, out, inputs=inputs, fresh=fresh, head_tree=head_tree)
 
 
@@ -1420,44 +1420,36 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
     checks = store.checks(args.issue, scope)
     content = ISSUES["split"](issue.get("body") or "")[0]
     mapped = VERIFICATION["GATE"]["coverage"](store, args.issue, content, scope, result, None if authorization else data)
-    resumed = None if args.fresh else VERIFICATION["continuation"](
-        store, args.issue, project, branch, base, head, scope, checks, result, summary)
+    if getattr(args, "handoff", False) and (not wait or wait.data["terminal"] or not wait.data["started_session"]):
+        raise Refused("--handoff requires a started managed phase")
     ARCH["candidate"](REPO, args.issue, base, head, branch)
-    visuals = None
     needs_visuals = bool(checks or VISUALS["touched"](project, base, head))
-    if not resumed and needs_visuals and suite is full_suite and review is visual_review:
-        from concurrent.futures import ThreadPoolExecutor
-        shared_python = VERIFICATION["interpreter"](project)
-        with tempfile.TemporaryDirectory(prefix="helio-submit-head-") as shared_tmp:
-            shared_head = Path(shared_tmp) / "head"
-            command(["git", "worktree", "add", "--detach", str(shared_head), head], cwd=project)
-            try:
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    visual_fut = pool.submit(
-                        visual_review, project, base, head, VISUALS["workspace"](args.issue),
-                        fresh=bool(args.fresh), python=shared_python, head_tree=shared_head)
-                    suite_fut = pool.submit(
-                        VERIFICATION["retry_suite"], state_dir, args.issue, project, base, head, scope,
-                        args.fresh, python=shared_python, head_tree=shared_head)
-                    visuals = visual_fut.result()
-                    visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
-                    if checks:
-                        VISUALS["verify_messages"](visuals.messages if visuals else {}, checks)
-                    verified = suite_fut.result()
-            finally:
-                command(["git", "worktree", "remove", "--force", str(shared_head)], cwd=project)
-    else:
-        if needs_visuals:
-            visuals = review(project, base, head, VISUALS["workspace"](args.issue), **({"fresh": True} if args.fresh else {}))
-        visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
+    shared = needs_visuals and suite is full_suite and review is visual_review
+    python = VERIFICATION["interpreter"](project) if shared else None
+    resumed = None if args.fresh else VERIFICATION["continuation"](
+        store, args.issue, project, branch, base, head, scope, checks, result, summary, python=python)
+
+    def capture(head_tree=None, inputs=None):
+        options = {"python": python, "head_tree": head_tree, "inputs": inputs} if shared else {}
+        if args.fresh:
+            options["fresh"] = True
+        screens = review(project, base, head, VISUALS["workspace"](args.issue), **options) if needs_visuals else None
+        rows = VISUALS["verification_row"](screens, result.get("visuals"))
         if checks:
-            VISUALS["verify_messages"](visuals.messages if visuals else {}, checks)
-        if resumed:
-            verified = resumed
-        elif suite is full_suite:
-            verified = VERIFICATION["retry_suite"](state_dir, args.issue, project, base, head, scope, args.fresh)
-        else:
-            verified = suite(project, head)
+            VISUALS["verify_messages"](screens.messages if screens else {}, checks)
+        return screens, rows
+
+    def verify(head_tree=None, inputs=None):
+        if suite is not full_suite:
+            return suite(project, head)
+        return VERIFICATION["retry_suite"](state_dir, args.issue, project, base, head, scope,
+                                           args.fresh, python=python, head_tree=head_tree, inputs=inputs)
+
+    if shared and not resumed:
+        (visuals, visual_rows), verified = VERIFICATION["combined"](project, head, python, VISUALS["RUNNER"], capture, verify)
+    else:
+        visuals, visual_rows = capture()
+        verified = resumed or verify()
     VERIFICATION["check_suite"](verified)
     passed, skipped = verified["counts"]["run"], verified["counts"]["skips"]
     tier = verified.get("tier") or "full"
@@ -1505,6 +1497,8 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
         "authority_proof": proof,
         "scope": scope, "job": f"issue-{args.issue}", "generation": wait.generation if wait else None,
     }, verified, content, result, summary, visuals, existing, args, text)
+    if getattr(args, "handoff", False):
+        args.transfer = (store, args.issue, wait.generation, verification, gh.run)
     if pending:
         return [pending]
     VISUALS["hold"](branch, head)  # before the push exposes this head: readiness waits for its visual comment
@@ -1619,6 +1613,7 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
     pr.add_argument("--example", action="store_true", help="print a valid result file and report file, then exit")
     pr.add_argument("--issue", type=positive)
     pr.add_argument("--expect-scope", help="scope from the worker brief")
+    pr.add_argument("--handoff", action="store_true", help="transfer a published managed phase and read it back")
     pr.add_argument("--fresh", action="store_true", help="recapture the catalog and run the full suite again")
     pr.add_argument("--result-file", type=Path)
     reports = pr.add_mutually_exclusive_group()
@@ -1757,6 +1752,8 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
             sync["schedule"](gh.repo, args.issue)
         except (OSError, sqlite3.Error) as error:
             print(f"ISSUE_SYNC_PENDING issue={args.issue}: {type(error).__name__}; run helio issue sync")
+    if getattr(args, "transfer", None):
+        return PR_RECOVERY_CLI["after_submit"](*args.transfer)
     ok = ("PLAN_POSTED", "PLAN_APPROVED", "PLAN_ADOPTED", "PLAN_NONE", "PLAN_PR", "PLAN_DROPPED", "PLANS_AWAITING", "PLAN_REQUEST",
           "ARCHITECT_PENDING", "WORK_AUTHORIZED", "WORK_STARTED", "WORK_IN_CUSTODY", "WORK_BLOCKED", "WORK_CLARIFY", "WORK_UNBLOCKED", "ENV_SYNCED",
           "VISUALS_RENDERED", "VISUALS_NONE", "VISUALS_UNTOUCHED", "{")

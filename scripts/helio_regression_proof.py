@@ -65,7 +65,7 @@ def _workers_count(total):
     return max(1, min(6, os.cpu_count() or 1, total))
 
 top = list(suite) if type(suite) is unittest.TestSuite else []
-workers = _workers_count(len(top)) if (hasattr(os, 'fork') and len(top) >= 8 and threading.active_count() == 1) else 1
+workers = _workers_count(len(top)) if (hasattr(os, 'fork') and len(top) >= 2 and threading.active_count() == 1) else 1
 if workers <= 1:
     payload = _run_serial(suite)
 else:
@@ -391,7 +391,7 @@ def changed_tests(tree: Path, base: str, head: str) -> list[str]:
 
 
 def proof(project: Path, head: str, tests: list[str], *, full: bool = True,
-          base: str = "origin/main", python: Path | None = None) -> tuple[Counts, Counts, Counts | None]:
+          base: str = "origin/main", python: Path | None = None, head_tree: Path | None = None) -> tuple[Counts, Counts, Counts | None]:
     """`python` is the verification interpreter (helio_pr_verification.interpreter); the project's own by default."""
     if not tests:
         raise Failed("change at least one Python test module under tests/")
@@ -401,6 +401,9 @@ def proof(project: Path, head: str, tests: list[str], *, full: bool = True,
         trees = []
         try:
             for name, revision in (("before", base), ("after", head)):
+                if name == "after" and head_tree is not None:
+                    trees.append(head_tree)
+                    continue
                 tree = root / name
                 _run(["git", "worktree", "add", "--detach", str(tree), revision], project)
                 trees.append(tree)
@@ -432,4 +435,5 @@ def proof(project: Path, head: str, tests: list[str], *, full: bool = True,
             return before, after, whole
         finally:
             for tree in reversed(trees):
-                _run(["git", "worktree", "remove", "--force", str(tree)], project)
+                if tree != head_tree:
+                    _run(["git", "worktree", "remove", "--force", str(tree)], project)

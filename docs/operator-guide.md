@@ -113,7 +113,7 @@ The watcher supplies `attention: direct` for DMs and direct attention such as bo
 ~/.dori/elobot/ack show context <id>
 ~/.dori/elobot/ack check inbound <message_id>
 ~/.dori/elobot/ack accept inbound <message_id>
-~/.dori/elobot/ack done inbound <message_id>
+~/.dori/elobot/ack done inbound <id>[,<id>...]
 ~/.dori/elobot/ack done context <message_id>
 ~/.dori/elobot/ack irrelevant inbound <message_id> "Unrelated conversation between other participants"
 ~/.dori/elobot/ack status inbound <message_id>
@@ -123,7 +123,7 @@ The lead follows this protocol automatically. Manual acknowledgement means you h
 
 `INBOUND` and `CONTEXT` monitor lines are pointers capped at 1,000 characters. An inbound summary's `message_ids` and `read` command include every message in its turn. `ack show` rechecks current authorization before printing content; failures print `ACK_WITHHELD <id>: <reason>` and leave the record pending. Already-handled IDs print `ACK_HANDLED` with the recorded outcome. `ack working` also prints the turn and records a claim for every ID.
 
-`ACK_TURN` renders each section once: turn messages (8k), said_since (3k, a live read of up to 10 of the newest human messages after the turn began; `ack working` records how far it read, and the reply check then holds only for newer ones), conversation (4k, request/decided/waiting_on/result, summary, state, last 6 entries and any `recently_resolved` request), channel_since_last_claim (2k, up to 5 available messages), reply_chain (6k, up to 6 messages in trusted chats/DMs or the parent only in normal chats), and preceding (1.5k). The whole render has a 20k-character hard cap, including old stored payloads. Each section reports `truncated` and `read_more`; section detail pages use `ack show inbound <ids> --section <section> --offset N`. Learning details use `ack show context <id> --offset N`. Detail pages contain a slice of serialized JSON in `content`; concatenate the slices to recover the complete detail.
+`ACK_TURN` renders each section once: turn messages (8k), said_since (3k, a live read of up to 10 of the newest human messages after the turn began; `ack working` records how far it read, and the reply check then holds only for newer ones), conversation (4k, request/decided/waiting_on/result, summary, state, last 6 entries and any `recently_resolved` request), channel_since_last_claim (2k, up to 5 available messages), reply_chain (6k, up to 6 messages in trusted chats/DMs or the parent only in normal chats), and preceding (1.5k). The whole render has a 20k-character hard cap, including old stored payloads. Empty optional sections can be absent. Truncated sections retain `read_more`. Section detail pages use `ack show inbound <ids> --section <section> --offset N`. Learning details use `ack show context <id> --offset N`. Detail pages contain a slice of serialized JSON in `content`; concatenate the slices to recover the complete detail.
 
 Pending listings stay within 50 KB per page. Follow `ACK_PENDING ... next="ack pending <stream> --after <id>"` until no next command remains. Independently of reaction upkeep, the inbound watcher checks every five minutes and prints one `INBOUND_PENDING count=N oldest=<id>` for aged pending messages without a claim or accepted work; it stops at zero. An intake monitor overflow means run `ack pending inbound`; read other monitors' overflow files.
 
@@ -165,7 +165,7 @@ Fresh installs set `terminal.monitorMaxCharsPerInjection=16384` in the project's
 
 The reason, disposition and handling time are committed transactionally with removal from the pending queue. Failure rolls back the decision. `status` also distinguishes `accepted` work and `expired` requests. `check` verifies current authorization and age before a side effect; `accept` records that work has been durably accepted and should not expire just because its request ages. Cleanup happens after commit and can be retried if it fails. The separate handling tables let an already-running watcher continue staging without overwriting another process's decisions.
 
-For owner replies, the lead runs `bun ~/.dori/elobot/reply.ts <channel_id> <message_id> --text-file PATH` with the top-level IDs from the specific inbound owner payload, reading text from a UTF-8 file, never interpolating it into a shell command. It uses Discord's native message reference and reply-author ping, suppresses other mentions, and prints `SENT <reply_id>` only on success. `reply_to` and forwarded source IDs are not the owner message being answered. Missing references or permissions fail without an ordinary-send fallback; the message stays pending. The original stays pending for explicit acknowledgement; covered messages are marked handled. Humans in configured report channels may report bugs and request quality-of-life improvements for GitHub issues; ordinary sends and lane hooks use no-preview GitHub links.
+For owner replies, the lead runs `bun ~/.dori/elobot/reply.ts <channel_id> <message_id> --text-file PATH` with the top-level IDs from the specific inbound owner payload, reading text from a UTF-8 file, never interpolating it into a shell command. It uses Discord's native message reference and reply-author ping, suppresses other mentions, and prints `SENT <reply_id>` only on success. `reply_to` and forwarded source IDs are not the owner message being answered. Missing references or permissions fail without an ordinary-send fallback; the message stays pending. Covered messages are marked handled. By default the original stays pending until explicit acknowledgement. For a plain final reply, append `--done` to acknowledge the original after a durable send or an explicit `REPLY_SKIPPED`. Holds and uncertain sends stay pending. Keep progress, questions and evidence separate. Manual `ack done inbound` takes up to ten comma-separated IDs. The reply and evidence helpers and `dori send` accept `--text-file -` for standard input. Humans in configured report channels may report bugs and request quality-of-life improvements for GitHub issues; ordinary sends and lane hooks use no-preview GitHub links.
 
 Delivery is at least once. A crash after replying or saving memory but before acknowledgement can replay a completed message. Helio must check existing replies and lane records before repeating actions. A crash before recording irrelevance also replays the message for review; a committed disposition prevents requeueing. Pending payloads remain local until handled; completion removes their content from the logical queue and retains the stream/message ID plus any disposition, reason and handling time. SQLite and session history are not secure-erasure mechanisms.
 
@@ -316,6 +316,12 @@ the queue after a restart. After correcting an unavailable provider or failed la
 `helio architect resume --issue N` retries the unfinished step. For a missing fact or changed contract,
 the Lead verifies the source and passes `--resolution` with the answer. A separate on-demand assessment requires a
 fresh, explicit human request. See the [request and cancellation commands](../agent/runbooks/issue-plan-workflow.md#architectural-review).
+
+For a started managed phase, add `--handoff` to `helio pr submit` or `helio autofix submit`
+to run the custody transfer and phase check together. Look for `PR_CUSTODY_ACK` and
+`PHASE_HANDED_OFF` or `PHASE_READY`. On `GATE_PENDING`, preserve the tree and report files.
+The command checks the phase without transferring unpublished work. `PHASE_REVIEW_PENDING`
+means the controller owns the review wait.
 
 If a managed submit lost its response, use `helio issue sync --issue N` to reconcile the journal,
 then `helio pr wait --issue N --generation G --verification recover` for the same phase.

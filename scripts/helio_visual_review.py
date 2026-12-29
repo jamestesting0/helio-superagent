@@ -287,7 +287,7 @@ def capture_digest(root: Path) -> str:
 def review(project: Path, base: str, head: str, python: Path, out: Path,
            render: Callable | None = None, *, inputs: dict | None = None, fresh: bool = False,
            head_tree: Path | None = None) -> Review:
-    """Reuse the catalog on an identical retry. Always render again with the current browser and fonts."""
+    """Reuse the catalog on an identical retry. Render reuse additionally checks the fully resolved page and browser."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     cache = state_dir() / "visuals" / "captures"
@@ -326,7 +326,10 @@ def review(project: Path, base: str, head: str, python: Path, out: Path,
                     (slot / "checksum").write_text(capture_digest(slot / "bundle"))
         shown, messages, identity = data["shown"], data["messages"], data["identity"]
         if shown:
-            (render or render_captures)(pending, out)
+            if render:
+                render(pending, out)
+            else:
+                render_captures(pending, out, slot if inputs and not fresh else None)
     screens = tuple(Screen(key, screen["title"], screen["where"],
                            out / f"{key}--before.png" if had_before else None, out / f"{key}--after.png")
                     for key, screen, had_before in shown)
@@ -335,11 +338,11 @@ def review(project: Path, base: str, head: str, python: Path, out: Path,
                   {"changed": changed, "new": len(screens) - changed}, messages)
 
 
-def render_captures(captures: Path, out: Path) -> None:
+def render_captures(captures: Path, out: Path, slot: Path | None = None) -> None:
     browser = runpy.run_path(str(HERE / "helio-browser.py"))  # only here: plan commands load this module too
     env = {**os.environ, "HELIO_CHROME": str(browser["CHROME"]), "HELIO_CHROME_PKG": str(browser["PKG"])}
     try:
-        run(["bun", str(RENDERER), "render", str(captures), str(out)], RENDERER.parent, timeout=300, env=env)
+        run(["bun", str(RENDERER), "render", str(captures), str(out), *([str(slot)] if slot else [])], RENDERER.parent, timeout=300, env=env)
     except Refused as error:
         raise Refused(f"visual render failed: {error}") from None
 

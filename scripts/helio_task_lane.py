@@ -261,7 +261,8 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
             steps[0] = ("Fix within the original autofix path/size limits, using focused tests while editing. "
                         f"Commit and run `helio autofix submit --issue {task.issue} --worktree {tree} "
                         "--report-file REPORT --expect-scope HASH`; submit owns regression and full-suite verification.")
-        steps[-1] = (f"Use the submit result's verification ID in `helio pr wait --issue {task.issue} "
+        steps[-1] = ("Add `--handoff` to submit to run wait and phase check together. "
+                     f"Otherwise use the submit result's verification ID in `helio pr wait --issue {task.issue} "
                      f"--generation {phase.generation} --verification VERIFIED_ID`. After PR_CUSTODY_ACK, "
                      f"`helio pr phase check --issue {task.issue} --generation {phase.generation}` must read back "
                      "PHASE_HANDED_OFF or PHASE_READY. Stop only obsolete owned CI watches and finish this worker goal. "

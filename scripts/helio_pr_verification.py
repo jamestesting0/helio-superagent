@@ -474,7 +474,7 @@ def cached_base_skips(state: Path | None, project: Path, base: str, python: Path
 
 
 def retry_suite(state: Path, issue: int, project: Path, base: str, head: str, scope: str, fresh: bool = False,
-                *, python: Path | None = None, head_tree: Path | None = None) -> Suite:
+                *, python: Path | None = None, head_tree: Path | None = None, inputs: Inputs | None = None) -> Suite:
     """Reuse only a recent passing unit run. Authority, regression proof and publication are always checked anew."""
     directory = state / "unit-runs"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -484,15 +484,15 @@ def retry_suite(state: Path, issue: int, project: Path, base: str, head: str, sc
         # Include the runner's surrounding skip policy and inherited environment without saving its values.
         key = digest(json.dumps([str(project.resolve()), base, head, scope, digest(Path(__file__).read_text()),
                                  digest(Path(PROOF["__file__"]).read_text()), sorted(os.environ.items())]))
-        current_inputs: Inputs | None = None
+        current_inputs = inputs
         if not fresh and path.is_file():
             try:
                 cached = json.loads(path.read_text())
                 suite = cached["suite"]
                 if (cached["key"] == key and cached["checksum"] == digest(key + canonical(suite))
                         and 0 <= time.time() - suite["finished_at"] <= 1800 and not suite["regressions"]):
-                    current_inputs = (snapshot(project, head, PROOF["RUNNER"], python) if python is not None
-                                      else snapshot(project, head, PROOF["RUNNER"]))
+                    if current_inputs is None:
+                        current_inputs = snapshot(project, head, PROOF["RUNNER"], python)
                     if suite["inputs"] == current_inputs:
                         check_suite(suite)
                         print(f"UNIT_SUITE_REUSED issue={issue} head={head} finished={suite['finished_at']}", file=sys.stderr)
@@ -582,14 +582,31 @@ def regression(project: Path, head: str, tests: list[str], suite: Suite, *, base
     return result
 
 
+def combined(project, head, python, visual_runner, visuals, verify):
+    """Both readers observe the same detached checkout. Join them before removing it, even on failure."""
+    from concurrent.futures import ThreadPoolExecutor
+    inputs = snapshot(project, head, PROOF["RUNNER"], python)
+    visual_inputs = {**inputs, "runner_sha256": digest(visual_runner)}
+    with tempfile.TemporaryDirectory(prefix="helio-submit-head-") as directory:
+        tree = Path(directory) / "head"
+        command(["git", "worktree", "add", "--detach", str(tree), head], project)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                screens = pool.submit(visuals, tree, visual_inputs)
+                proof = pool.submit(verify, tree, inputs)
+                return screens.result(), proof.result()
+        finally:
+            command(["git", "worktree", "remove", "--force", str(tree)], project)
+
+
 def autofix_result(project: Path, head: str, tests: list[str], *, base: str | None = None,
-                   python: Path | None = None) -> Suite:
+                   python: Path | None = None, head_tree: Path | None = None, inputs: Inputs | None = None) -> Suite:
     started = time.time()
     resolved_python = python or interpreter(project)
-    inputs = snapshot(project, head, PROOF["RUNNER"], resolved_python)
+    inputs = inputs or snapshot(project, head, PROOF["RUNNER"], resolved_python)
     base = base or command(["git", "rev-parse", "origin/main"], project).strip()
     try:
-        before, after, whole = PROOF["proof"](project, head, tests, base=base, python=resolved_python)
+        before, after, whole = PROOF["proof"](project, head, tests, base=base, python=resolved_python, head_tree=head_tree)
     except PROOF["Failed"] as error:
         raise Refused(str(error)) from error
     if whole is None:
@@ -603,7 +620,7 @@ def autofix_result(project: Path, head: str, tests: list[str], *, base: str | No
     return result
 
 
-def continuation(store, issue, project, branch, base, head, scope, checks, result, summary):
+def continuation(store, issue, project, branch, base, head, scope, checks, result, summary, *, python=None):
     job = GATE["load"](store.state, store.repo, issue)
     if not job or not job.get("prepared") or job["runs"][-1]["status"] != "APPROVE":
         return None
@@ -614,7 +631,7 @@ def continuation(store, issue, project, branch, base, head, scope, checks, resul
     if (job["resume"]["inputs"] != GATE["digest"]([result, summary])
             or not 0 <= time.time() - suite["finished_at"] <= 1800
             or suite.get("checks_sha256") != (digest(json.dumps(checks, sort_keys=True)) if checks else None)
-            or snapshot(project, head, PROOF["RUNNER"]) != suite["inputs"]):
+            or snapshot(project, head, PROOF["RUNNER"], python) != suite["inputs"]):
         return None
     check_suite(suite)
     return suite

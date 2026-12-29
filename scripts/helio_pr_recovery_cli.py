@@ -167,6 +167,18 @@ def feedback(args, store, wait, run):
     return f"FEEDBACK_RECORDED issue={wait.issue}"
 
 
+def after_submit(store: Store, issue: int, generation: int, verification: str | None, run: Runner) -> int:
+    """Run only after the publication window closes. A pending gate has no verification to transfer."""
+    if verification is not None:
+        code = execute(argparse.Namespace(pr_command="wait", issue=issue, generation=generation,
+                                          verification=verification), store, run)
+        if code:
+            return code
+    # Deliberately reload through the normal phase command, including superseded/blocked states.
+    return execute(argparse.Namespace(pr_command="phase", phase_action="check", issue=issue,
+                                      generation=generation), store, run)
+
+
 def execute(args: argparse.Namespace, store: Store, run: Runner) -> int:
     try:
         if getattr(args, "generation", 1) < 1:

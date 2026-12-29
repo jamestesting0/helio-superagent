@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { renderPages } from "./cli.ts";
 import { shoot } from "./shoot.ts";
 
 // The hermetic preload replaces HOME, so Helio's Chrome is found from the account's real home.
@@ -43,3 +44,23 @@ test.skipIf(!present)("multi-page concurrent rendering captures every screen and
   await expect(shoot(mixed, browser)).rejects.toThrow("the page requested https://example.com/bad.png");
   expect(existsSync(join(badDir, "bad.png"))).toBe(false);
 });
+
+test.skipIf(!present)("resolved page cache repairs corrupt PNGs and never serves changed pages", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "visual-retry-"));
+  const out = join(dir, "page.png");
+  const pages = [{ html: '<div class="screen" style="width:160px;height:120px"></div>', out }];
+  try {
+    await renderPages(pages, browser, dir);
+    const original = readFileSync(out);
+    const entry = join(dir, readdirSync(dir).find(name => name.endsWith(".shot"))!);
+    rmSync(out);
+    await renderPages(pages, browser, dir);
+    expect(readFileSync(out)).toEqual(original);
+    writeFileSync(entry, "broken");
+    await renderPages(pages, browser, dir);
+    expect(readFileSync(entry).subarray(32)).toEqual(original);
+    pages[0]!.html = pages[0]!.html.replace("160px", "210px");
+    await renderPages(pages, browser, dir);
+    expect(readFileSync(out).readUInt32BE(16)).toBe(420);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30000);

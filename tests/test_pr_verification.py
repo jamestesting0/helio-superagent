@@ -529,6 +529,27 @@ class EnvironmentSyncTests(unittest.TestCase):
             self.run_git("fetch", "-q", "origin")
         return self.run_git("rev-parse", "HEAD")
 
+    def test_combined_readers_share_one_snapshot_and_release_the_detached_tree_on_failure(self):
+        head = self.commit({"requirements.txt": "# fixture"})
+        python = self.project / ".venv/bin/python"
+        observed = {}
+        def capture(tree, inputs):
+            observed["capture"] = tree, inputs
+            raise RuntimeError("visual mismatch")
+        def verify(tree, inputs):
+            observed["verify"] = tree, inputs
+            observed["file"] = (tree / "requirements.txt").read_text()
+        with patch.dict(V["combined"].__globals__, snapshot=unittest.mock.Mock(wraps=V["snapshot"])):
+            with self.assertRaisesRegex(RuntimeError, "visual mismatch"):
+                V["combined"](self.project, head, python, "visual", capture, verify)
+            V["combined"].__globals__["snapshot"].assert_called_once()
+        self.assertEqual(observed["file"], "# fixture")
+        tree, inputs = observed["verify"]
+        self.assertEqual(inputs["runner_sha256"], V["digest"](V["PROOF"]["RUNNER"]))
+        self.assertEqual(observed["capture"], (tree, {**inputs, "runner_sha256": V["digest"]("visual")}))
+        self.assertFalse(tree.exists())
+        self.assertNotIn(str(tree), self.run_git("worktree", "list"))
+
     def uv_calls(self) -> list[dict]:
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.is_file() else []
 
