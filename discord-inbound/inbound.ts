@@ -14,6 +14,7 @@
 //   DORI_DISCORD_SCOPE_CATEGORY  optional category; server messages outside it are ignored unread
 //   DORI_STATE_DIR         where the last message seen per channel is kept
 
+import { readBatches, startTicks as processTicks } from "./lib/util.ts";
 import { DiscordBotClient, DiscordBotListener, DiscordIntent } from "agent-messenger/discordbot";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fetchBacklog, PAGE_SIZE, skippedThrough, type Caps, type FetchPage, type RestMessage } from "./intake/catchup.ts";
@@ -120,7 +121,7 @@ acknowledgePolicy("intake", appliedPolicy);
 const delivery = new Delivery(`${stateDir}/discord-delivery.sqlite`, LOCK_WAIT_MS);
 // A native monitor notification can coalesce events under an older timestamp.
 // Record readiness at its source, bound to this process even across PID reuse/namespaces.
-const startTicks = readFileSync("/proc/self/stat", "utf8").split(") ").at(-1)!.split(" ")[19]!;
+const startTicks = processTicks();
 const recordReadiness = (phase: "starting" | "ready") => {
   const path = `${stateDir}/intake-readiness.json`;
   const temporary = `${path}.${process.pid}.tmp`;
@@ -167,7 +168,7 @@ const preceding = new Preceding(() => Date.now());
 const turns = new TurnAssembler((turn) => {
   delivery.snapshots.capture(turn.turn.message_ids);
   if (turn.turn.preceding?.length) {
-    const first = delivery.pending("inbound").find((item) => item.id === turn.turn.id);
+    const first = delivery.get("inbound", turn.turn.id);
     if (first) delivery.refresh(first.id, first.payload,
       JSON.stringify({ ...JSON.parse(first.payload), preceding: turn.turn.preceding }));
   }
@@ -348,7 +349,7 @@ async function deliver(msg: IncomingMessage, backlog: boolean): Promise<boolean>
     throw new MessageAuthorizationError(msg.channel_id, msg.id, error);
   }
   let emitted = false;
-  const prior = recoveryNeeded.has(msg.id) ? delivery.pending("inbound").find((item) => item.id === msg.id) : undefined;
+  const prior = recoveryNeeded.has(msg.id) ? delivery.get("inbound", msg.id) : undefined;
   const recovering = prior !== undefined && delivery.status("inbound", msg.id).disposition === "pending";
   if (prior && !recovering) warn(`pending recovery skipped message_id=${msg.id}; accepted work retained`);
   if (prior && !inbound) warn(`pending recovery withheld by current authorization message_id=${msg.id}; retained pending`);
@@ -469,13 +470,17 @@ async function enrich(msg: IncomingMessage, inbound: Inbound, staged: Inbound & 
 
 async function catchUp(): Promise<number> {
   let count = 0;
-  for (const channel of await watchedChannels(cfg, rest, warn)) {
+  const channels = await watchedChannels(cfg, rest, warn);
+  const pages = readBatches(channels, async channel => {
     tracked.add(channel.id);
+    const after = lastSeen.get(channel.id);
+    const backlog = await fetchBacklog(fetchPage, channel.id, after, Date.now(),
+      { ...CAPS, counts: (msg) => !blockedAuthor(msg.author.id) && countsTowardCatchUp({ ...msg, guild_id: channel.guildId }, cfg) });
+    return { after, backlog };
+  });
+  for await (const { item: channel, value } of pages) {
     try {
-      const after = lastSeen.get(channel.id);
-      // The cap counts only what classify would admit, so a busy channel's chatter cannot push a request out of reach.
-      const backlog = await fetchBacklog(fetchPage, channel.id, after, Date.now(),
-        { ...CAPS, counts: (msg) => !blockedAuthor(msg.author.id) && countsTowardCatchUp({ ...msg, guild_id: channel.guildId }, cfg) });
+      const { after, backlog } = value();
       const { messages, truncated } = backlog;
       if (truncated) console.log(`INBOUND_BACKLOG_TRUNCATED channel=${channel.id} kept=${messages.length}`);
       const skipped = await skippedThrough(fetchPage, channel.id, backlog);
@@ -626,8 +631,10 @@ const listener = new DiscordBotListener(client, {
 
 // Clicks bypass the delivery queue: Discord needs an answer within three seconds.
 const prompts = new PromptStore(`${stateDir}/discord-prompts.sqlite`, 300);
+let questions: QuestionStore | undefined;
+process.on("exit", () => questions?.close());
 const clickDeps: Deps = {
-  prompts, questions: () => QuestionStore.open(`${stateDir}/discord-questions.sqlite`, 300),
+  prompts, sharedQuestions: true, questions: () => questions ??= QuestionStore.open(`${stateDir}/discord-questions.sqlite`, 300),
   ownerId: cfg.ownerId, trusted: () => filterConfig(process.env).trustedIds ?? new Set<string>(), call: discordCall(token),
   // After any policy change in progress has applied, like typed replies: a channel just removed must not answer.
   // Channels are read fresh, not from intake's cache, which can miss a move made while disconnected. Past two

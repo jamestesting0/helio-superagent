@@ -29,7 +29,7 @@ test("user_version guards a table rebuild that preserves followups and terminal 
     INSERT INTO working VALUES ('10','100','99',1,NULL,1,0,0,NULL);`);
   let store = new Conversations(path, NOW);
   try {
-    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 10 });
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 11 });
     expect(db.query("SELECT user_id,status,outcome FROM conversations ORDER BY user_id").all()).toEqual([
       { user_id: "65", status: "resolved", outcome: "other" },
       { user_id: "66", status: "resolved", outcome: "timed_out" },
@@ -88,4 +88,21 @@ test("migration keeps every message's own channel and audience when duplicate an
     }
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("current conversation and delivery stores open without acquiring a write lock", async () => {
+  const { Delivery } = await import("../delivery/delivery.ts");
+  const dir = await mkdtemp(join(tmpdir(), "current-schema-"));
+  try {
+    for (const [name, open] of [
+      ["conversation", (path: string) => new Conversations(path, NOW, 20).dispose()],
+      ["delivery", (path: string) => new Delivery(path, 20).close()],
+    ] as const) {
+      const path = join(dir, name);
+      open(path);
+      const writer = new Database(path);
+      writer.exec("BEGIN IMMEDIATE");
+      try { open(path); } finally { writer.exec("ROLLBACK"); writer.close(); }
+    }
+  } finally { await rm(dir, { recursive: true }); }
 });

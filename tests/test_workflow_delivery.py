@@ -18,6 +18,44 @@ ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests/fixtures"
 
 
+class SharedContracts(unittest.TestCase):
+    def test_reference_formatting_matches_in_both_runtimes(self):
+        issue = "https://github.com/dev/project/issues/42"
+        pull = "https://github.com/dev/project/pull/12#discussion_r123"
+        body = f"{issue} and <{pull}>.\n> {issue}\n`{pull}` [custom]({issue})"
+        expected = f"[Issue #42](<{issue}>) and [PR #12](<{pull}>).\n> {issue}\n`{pull}` [custom]({issue})"
+        formatter = runpy.run_path(str(ROOT / "scripts/helio_discord_text.py"))["format_links"]
+        self.assertEqual(formatter(body), expected)
+        script = 'import {githubReferences} from "./messages/references.ts";process.stdout.write(githubReferences(await Bun.stdin.text()))'
+        self.assertEqual(subprocess.check_output(["bun", "-e", script], cwd=ROOT / "discord-inbound",
+                                                 text=True, input=body), expected)
+
+    def test_component_migration_round_trips_python_question_store(self):
+        connect = runpy.run_path(str(ROOT / "scripts/helio-questions.py"))["db_connect"]
+        with tempfile.TemporaryDirectory() as state:
+            connect.__globals__["STATE"] = Path(state)
+            db = connect()
+            with db:
+                db.execute("""INSERT INTO questions(id,fingerprint,lane,audience,recipient,question,status,updated)
+                              VALUES('q','sig','lane','owner','7','Ready?','answering',1)""")
+            db.close()
+            script = """
+                import {QuestionStore} from "./interactive/question-store.ts";
+                const db = QuestionStore.open(Bun.argv.at(-1), 1000);
+                console.log(db.get("q").status);
+                db.close();
+            """
+            path = str(Path(state) / "discord-questions.sqlite")
+            value = subprocess.check_output(["bun", "-e", script, path], cwd=ROOT / "discord-inbound", text=True)
+            self.assertEqual(value.strip(), "awaiting_answer")
+            db = connect()
+            try:
+                row = db.execute("SELECT question,answer_display,status FROM questions WHERE id='q'").fetchone()
+                self.assertEqual(tuple(row), ("Ready?", None, "awaiting_answer"))
+            finally:
+                db.close()
+
+
 class WorkflowDeliveryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

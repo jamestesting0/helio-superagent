@@ -1,3 +1,4 @@
+import type { Rest } from "../discord-inbound/discord/rest.ts";
 // Deliver test results (text plus screenshots) to wherever the request came from.
 // Usage: bun evidence.ts CHANNEL_ID MESSAGE_ID --text-file PATH [--owner-only] FILE...
 import { lstat } from "node:fs/promises";
@@ -69,9 +70,8 @@ export function parseArgs(argv: readonly string[]) {
     ...(disposition ? { meaning: { disposition, ...(waiting_on ? { waiting_on } : {}), ...(job ? { job } : {}), ...(issue ? { issue } : {}) } } : {}) };
 }
 
-async function api<T>(token: string, method: string, path: string, body?: unknown, form?: FormData): Promise<T> {
-  const { discordRest } = await import("../discord-inbound/discord/rest.ts");
-  return discordRest(token)<T>(path, { method, body: form ?? body });
+async function api<T>(rest: Rest, method: string, path: string, body?: unknown, form?: FormData): Promise<T> {
+  return rest<T>(path, { method, body: form ?? body });
 }
 
 type Event = { readonly key: string; readonly state: string };
@@ -80,15 +80,13 @@ type Delivery = {
   readonly reference?: string; readonly event?: Event; readonly send: () => Promise<string>;
 };
 
-async function deliver(token: string, message: Delivery): Promise<string> {
+async function deliver(rest: Rest, message: Delivery): Promise<string> {
   if (!message.event) return message.send();
-  const [{ sendOnce, findSentReply }, { discordRest }] = await Promise.all([
-    import("../discord-inbound/conversations/reply-once.ts"), import("../discord-inbound/discord/rest.ts"),
-  ]);
+  const { sendOnce, findSentReply } = await import("../discord-inbound/conversations/reply-once.ts");
   const result = await sendOnce({
     path: join(message.event.state, "reply-sends.sqlite"), target: message.source,
     text: message.text, event: `${message.channel}:${message.event.key}`, now: () => Date.now(), sleep: (ms) => Bun.sleep(ms), send: message.send,
-    findSent: (original, otherReplyIds) => findSentReply(discordRest(token), {
+    findSent: (original, otherReplyIds) => findSentReply(rest, {
       channel_id: message.channel, message_id: message.reference ?? message.source, referenced: !!message.reference, otherReplyIds,
     }, original),
   });
@@ -96,7 +94,7 @@ async function deliver(token: string, message: Delivery): Promise<string> {
   return result.id;
 }
 
-async function post(token: string, message: Omit<Delivery, "send" | "text" | "reference"> & {
+async function post(rest: Rest, message: Omit<Delivery, "send" | "text" | "reference"> & {
   readonly content: string; readonly files: readonly string[]; readonly replyTo?: string;
 }): Promise<string> {
   const { channel, content, files, replyTo } = message;
@@ -108,17 +106,17 @@ async function post(token: string, message: Omit<Delivery, "send" | "text" | "re
   const form = new FormData();
   form.append("payload_json", JSON.stringify(payload));
   files.forEach((path, i) => { form.append(`files[${i}]`, Bun.file(path, { type: IMAGE_TYPES[extname(path).toLowerCase()] }), basename(path)); });
-  return deliver(token, { ...message, text: content, ...(replyTo ? { reference: replyTo } : {}),
-    send: async () => (await api<{ id: string }>(token, "POST", `/channels/${channel}/messages`, undefined, form)).id });
+  return deliver(rest, { ...message, text: content, ...(replyTo ? { reference: replyTo } : {}),
+    send: async () => (await api<{ id: string }>(rest, "POST", `/channels/${channel}/messages`, undefined, form)).id });
 }
 
-async function placeOf(token: string, channelId: string, trustedChannels: ReadonlySet<string>): Promise<Place> {
+async function placeOf(rest: Rest, channelId: string, trustedChannels: ReadonlySet<string>): Promise<Place> {
   type Channel = { id: string; type: number; parent_id?: string };
-  let channel: Channel | undefined = await api<Channel>(token, "GET", `/channels/${channelId}`);
+  let channel: Channel | undefined = await api<Channel>(rest, "GET", `/channels/${channelId}`);
   if (channel.type === 1 || channel.type === 3) return { kind: "dm" };
   for (let depth = 0; depth < 3 && channel; depth++) {
     if (trustedChannels.has(channel.id)) return { kind: "trusted" };
-    channel = channel.parent_id ? await api<Channel>(token, "GET", `/channels/${channel.parent_id}`) : undefined;
+    channel = channel.parent_id ? await api<Channel>(rest, "GET", `/channels/${channel.parent_id}`) : undefined;
   }
   return { kind: "normal" };
 }
@@ -139,12 +137,13 @@ async function main(): Promise<void> {
     import("../discord-inbound/intake/authorization.ts"), import("../discord-inbound/discord/rest.ts"),
     import("../discord-inbound/delivery/delivery.ts"), import("../discord-inbound/messages/references.ts"),
   ]);
+  const rest = discordRest(token);
   const people = state ? (() => {
     const delivery = new Delivery(join(state, "discord-delivery.sqlite"));
     try { return delivery.people.known([args.message]); }
     finally { delivery.close(); }
   })() : [];
-  await requireReplyChannel(args.channel, filterConfig(process.env), discordRest(token));
+  await requireReplyChannel(args.channel, filterConfig(process.env), rest);
   const [{ Conversations }, { ReplySettlements }] = await Promise.all([
     import("../discord-inbound/conversations/conversations.ts"), import("../discord-inbound/conversations/reply-settlement.ts"),
   ]);
@@ -157,8 +156,8 @@ async function main(): Promise<void> {
     if (recovered) { console.log(`EVIDENCE_SETTLED ${recovered.join(",")}; existing delivery retained`); return; }
   }
   const trustedIds = ids(await Bun.file(join(home, ".dori/elobot/trusted-users")).text().catch(() => ""));
-  const request = await api<{ author: { id: string }; guild_id?: string }>(token, "GET", `/channels/${args.channel}/messages/${args.message}`);
-  const place = await placeOf(token, args.channel, ids(process.env.DORI_DISCORD_TRUSTED_CHANNELS));
+  const request = await api<{ author: { id: string }; guild_id?: string }>(rest, "GET", `/channels/${args.channel}/messages/${args.message}`);
+  const place = await placeOf(rest, args.channel, ids(process.env.DORI_DISCORD_TRUSTED_CHANNELS));
   const plan = route(place, { ownerOnly: args.ownerOnly, requester: request.author.id, owner, trusted: trustedIds });
   if (args.meaning?.disposition === "question" && plan.send !== "in-place" &&
       !(place.kind === "dm" && request.author.id === owner)) {
@@ -171,9 +170,9 @@ async function main(): Promise<void> {
   const identity = { source: args.message, ...(event ? { event } : {}) };
   // Resolve every destination before taking the topic snapshot or posting any part of the report.
   const ownerDm = plan.send === "owner-dm" ?
-    (await api<{ id: string }>(token, "POST", "/users/@me/channels", { recipient_id: owner })).id : undefined;
+    (await api<{ id: string }>(rest, "POST", "/users/@me/channels", { recipient_id: owner })).id : undefined;
   const forwardDm = plan.send === "owner-dm" && plan.forwardTo ?
-    (await api<{ id: string }>(token, "POST", "/users/@me/channels", { recipient_id: plan.forwardTo })).id : undefined;
+    (await api<{ id: string }>(rest, "POST", "/users/@me/channels", { recipient_id: plan.forwardTo })).id : undefined;
   if (settlements && store && args.meaning && event) {
     const topic = store.forReply(args.channel, request.author.id, args.message);
     const destinations = plan.send === "in-place" ? [{ channel: args.channel, key: event.key }] : [
@@ -185,10 +184,10 @@ async function main(): Promise<void> {
       destinations.map(destination => ({ target: args.message, event: `${destination.channel}:${destination.key}` })));
   }
   if (plan.send === "in-place") {
-    console.log(`EVIDENCE_SENT in-place message=${await post(token, { ...identity, channel: args.channel, content: text, files: args.files, replyTo: args.message })}`);
+    console.log(`EVIDENCE_SENT in-place message=${await post(rest, { ...identity, channel: args.channel, content: text, files: args.files, replyTo: args.message })}`);
   } else {
     if (!ownerDm) throw new TypeError("Owner delivery destination unavailable");
-    const sent = await post(token, { ...identity, channel: ownerDm,
+    const sent = await post(rest, { ...identity, channel: ownerDm,
       ...(args.ownerOnly && event ? { event: { ...event, key: `${event.key}:owner-only` } } : {}),
       content: `${text}${footer}`,
       files: args.files, ...(ownerDm === args.channel ? { replyTo: args.message } : {}) });
@@ -196,15 +195,15 @@ async function main(): Promise<void> {
     if (plan.forwardTo) {
       if (!forwardDm) throw new TypeError("Forward delivery destination unavailable");
       const dm = forwardDm;
-      const forwarded = await deliver(token, { ...identity, channel: dm, text: "", reference: sent,
-        send: async () => (await api<{ id: string }>(token, "POST", `/channels/${dm}/messages`,
+      const forwarded = await deliver(rest, { ...identity, channel: dm, text: "", reference: sent,
+        send: async () => (await api<{ id: string }>(rest, "POST", `/channels/${dm}/messages`,
           { message_reference: { type: 1, channel_id: ownerDm, message_id: sent } })).id });
       console.log(`EVIDENCE_FORWARDED to=${plan.forwardTo} message=${forwarded}`);
     }
     if (plan.noteInPlace) {
       const note = args.ownerOnly ? "Some of these results are owner-only, so I sent them to the owner." :
         `Results sent to the owner${plan.forwardTo ? " and forwarded to you by DM" : ""}.`;
-      console.log(`EVIDENCE_NOTE message=${await post(token, { ...identity, channel: args.channel, content: note, files: [], replyTo: args.message })}`);
+      console.log(`EVIDENCE_NOTE message=${await post(rest, { ...identity, channel: args.channel, content: note, files: [], replyTo: args.message })}`);
     }
   }
   if (settlements && store) {

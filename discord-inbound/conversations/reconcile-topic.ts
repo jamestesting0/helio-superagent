@@ -46,7 +46,9 @@ export function inspectTopic(db: Database, topic: TopicSelection, requested: rea
 
 /** The existing conversation owner commits one topic and its resumable receipt together. */
 export class TopicReconciliation {
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database) {}
+
+  static migrate(db: Database): void {
     db.exec(`CREATE TABLE IF NOT EXISTS conversation_repairs (
       repair_key TEXT PRIMARY KEY,channel_id TEXT NOT NULL,user_id TEXT NOT NULL,anchor TEXT NOT NULL,
       before_digest TEXT NOT NULL,after_digest TEXT NOT NULL,notice_ids TEXT NOT NULL,

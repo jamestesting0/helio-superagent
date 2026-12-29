@@ -56,7 +56,9 @@ export async function neutralReason(stream: Stream, previous: string, ignoredCha
 }
 
 export class IgnoredStore {
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database) {}
+
+  static migrate(db: Database): void {
     db.exec(`CREATE TABLE IF NOT EXISTS ignored (
       stream TEXT NOT NULL, id TEXT NOT NULL, source_digest TEXT NOT NULL,
       ignored_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,

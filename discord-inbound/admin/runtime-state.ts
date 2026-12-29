@@ -11,10 +11,10 @@ export class RuntimeState {
   readonly home: string;
   readonly state: string;
   readonly published: AdminPolicy;
-  readonly conversations: Conversations;
-  readonly conversationDb: Database;
-  readonly delivery: Delivery;
-  readonly admin: Database;
+  private _conversations?: Conversations;
+  private _conversationDb?: Database;
+  private _delivery?: Delivery;
+  private _admin?: Database;
   readonly rest: Rest;
   readonly access: RuntimeAccess;
 
@@ -29,24 +29,39 @@ export class RuntimeState {
     this.access = new RuntimeAccess(proof, this.rest);
     this.access.authorize();
     mkdirSync(this.state, { recursive: true, mode: 0o700 });
-    this.conversations = new Conversations(join(this.state, "discord-conversations.sqlite"));
-    this.conversationDb = new Database(join(this.state, "discord-conversations.sqlite"), { readonly: true });
-    this.delivery = new Delivery(join(this.state, "discord-delivery.sqlite"));
+  }
+
+  get conversations(): Conversations {
+    return this._conversations ??= new Conversations(join(this.state, "discord-conversations.sqlite"));
+  }
+
+  get conversationDb(): Database {
+    void this.conversations; // finish any legacy migration before opening the reader
+    return this._conversationDb ??= new Database(join(this.state, "discord-conversations.sqlite"), { readonly: true });
+  }
+
+  get delivery(): Delivery {
+    return this._delivery ??= new Delivery(join(this.state, "discord-delivery.sqlite"));
+  }
+
+  get admin(): Database {
+    if (this._admin) return this._admin;
     const path = join(this.state, "discord-admin.sqlite");
-    this.admin = new Database(path, { create: true });
+    this._admin = new Database(path, { create: true });
     chmodSync(path, 0o600);
-    this.admin.exec(`PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL;
+    this._admin.exec(`PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS operations (
         id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
         target TEXT NOT NULL, channel TEXT, user TEXT, created_at INTEGER NOT NULL,
         status TEXT NOT NULL, result TEXT
       )`);
+    return this._admin;
   }
 
   [Symbol.dispose](): void {
-    this.admin.close();
-    this.delivery.close();
-    this.conversationDb.close();
-    this.conversations.dispose();
+    this._admin?.close();
+    this._delivery?.close();
+    this._conversationDb?.close();
+    this._conversations?.dispose();
   }
 }

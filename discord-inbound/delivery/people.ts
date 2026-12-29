@@ -37,7 +37,9 @@ export function peopleIn(payload: unknown): Person[] {
 
 /** Names Helio has seen with an ID in authorized intake, so outgoing text can link them. Bots are never linked. */
 export class PeopleStore {
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database) {}
+
+  static migrate(db: Database): void {
     db.exec(`CREATE TABLE IF NOT EXISTS people (
       user_id TEXT NOT NULL, label TEXT NOT NULL, bot INTEGER NOT NULL DEFAULT 0 CHECK (bot IN (0, 1)),
       human INTEGER NOT NULL DEFAULT 0 CHECK (human IN (0, 1)), seen_at INTEGER NOT NULL, PRIMARY KEY (user_id, label))`);

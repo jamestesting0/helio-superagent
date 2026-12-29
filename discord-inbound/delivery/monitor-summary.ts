@@ -1,9 +1,10 @@
+import { isObject } from "../lib/util.ts";
 import type { Turn } from "../intake/turns.ts";
 
 export const monitorLine = (line: string): string => line.replace(/[\r\n]/g, " ").slice(0, 1000);
 
 export function object(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isObject(value)) {
     throw new TypeError("Expected a stored message object");
   }
   return Object.fromEntries(Object.entries(value));

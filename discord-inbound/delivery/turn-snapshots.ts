@@ -3,7 +3,9 @@ import { object } from "./monitor-summary.ts";
 
 /** A burst owns one cached evidence snapshot, independently of any individual intake receipt. */
 export class TurnSnapshots {
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database) {}
+
+  static migrate(db: Database): void {
     db.exec(`CREATE TABLE IF NOT EXISTS turn_context_snapshots (
       id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, payload TEXT NOT NULL,
       created_at INTEGER NOT NULL

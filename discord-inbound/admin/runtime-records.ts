@@ -168,11 +168,11 @@ export class RuntimeRecords {
   }
 
   async read(section: Section, target?: string, suggest = false, filters: Readonly<Record<string, string>> = {}): Promise<AdminRecord[]> {
-    const { delivery, access, published } = this.runtime;
+    const { access, published } = this.runtime;
     switch (section) {
       case "conversations": return this.topics(target, suggest, filters);
       case "lanes": return this.lanes(target, suggest);
-      case "blocks": return Promise.all(delivery.moderation.list().map(async row => ({
+      case "blocks": return Promise.all(this.runtime.delivery.moderation.list().map(async row => ({
         id: row.user_id, title: suggest ? "Blocked user" : await access.userLabel(row.user_id), user: row.user_id,
         source: row.source === "auto" ? "auto" : "manual", revision: stamp(JSON.stringify(row)),
         summary: `${row.source === "auto" ? "Automatic" : "Manual"} | ${escapeMarkdown(row.reason.slice(0, 160))}`,

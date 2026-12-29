@@ -1,5 +1,5 @@
 import { omitLinks, prepareAttachments, type Attachment } from "./images.ts";
-import { linkedFiles } from "./linked-files.ts";
+import { DISCORD_FILE, linkedFiles } from "./linked-files.ts";
 import type { MessageReaction } from "../discord/rest.ts";
 import { componentText, embedImageUrls, embedText, mentionedUsers, type Component, type Embed, type MentionedUser } from "./message-text.ts";
 
@@ -30,7 +30,6 @@ export interface MessageBody {
   readonly message_snapshots?: readonly { readonly message: Snapshot }[];
 }
 
-const DISCORD_FILE = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/[0-9]+\/[0-9]+\/([^/?#\\]+)(?:\?[^#\\]*)?$/;
 
 // Only images Discord itself hosts are downloaded, through the same checks as attachments; others stay a text note.
 function embedImages(embeds: readonly Embed[] | undefined): Attachment[] {

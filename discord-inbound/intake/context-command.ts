@@ -138,7 +138,7 @@ export async function contextCommand(args: readonly string[]): Promise<number> {
   };
   try {
     queue.check(rootId);
-    const source = queue.pending("inbound").find(item => item.id === rootId);
+    const source = queue.get("inbound", rootId);
     if (!source) throw new RangeError("Source is not pending or accepted");
     const saved = object(JSON.parse(source.payload)), origin = object(saved.discord_origin);
     const cfg = filterConfig(process.env, store.intakeCallbacks());
@@ -209,7 +209,7 @@ export async function contextCommand(args: readonly string[]): Promise<number> {
     queue.check(rootId);
     if (parent && queue.moderation.isBlocked(parent.author)) throw new RangeError("Reply author is now blocked");
     if (queue.moderation.isBlocked(authorized.author_id)) throw new RangeError("Source author is now blocked");
-    if (queue.pending("inbound").find(item => item.id === rootId)?.payload !== source.payload) {
+    if (queue.get("inbound", rootId)?.payload !== source.payload) {
       throw new RangeError("Source changed while context was read");
     }
     for (const [key, value] of messages) {

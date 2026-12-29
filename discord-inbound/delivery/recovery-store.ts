@@ -20,7 +20,9 @@ export function sourceHash(payload: string): string {
 
 /** Review receipts share the delivery database; they never authorize an external action. */
 export class RecoveryStore {
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database) {}
+
+  static migrate(db: Database): void {
     db.exec(readFileSync(new URL("./recovery-schema.sql", import.meta.url), "utf8"));
   }
 

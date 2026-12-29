@@ -60,7 +60,7 @@ try {
     if (!existsSync(`${state}/discord-delivery.sqlite`)) return undefined;
     const delivery = new Delivery(`${state}/discord-delivery.sqlite`);
     try {
-      const item = delivery.pending("inbound").find(entry => entry.id === id);
+      const item = delivery.get("inbound", id);
       return item ? { ...object(JSON.parse(item.payload)), message_id: id } : undefined;
     } finally { delivery.close(); }
   };

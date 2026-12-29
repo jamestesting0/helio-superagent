@@ -8,6 +8,7 @@
 //     Adds to DORI_DISCORD_ALLOWED minus DORI_DISCORD_TRUSTED_CHANNELS.
 //   DORI_STATE_DIR        where the last message read per channel is kept
 
+import { readBatches } from "./lib/util.ts";
 import { fetchBacklog, PAGE_SIZE, type Caps, type FetchPage, type RestMessage } from "./intake/catchup.ts";
 import { requestMessage } from "./intake/filter.ts";
 import { LastSeen } from "./intake/lastseen.ts";
@@ -142,11 +143,15 @@ async function refresh(): Promise<{ channels: number; messages: number; skipped:
     warned.add(`withheld:${withheld}`);
   }
   if (total) console.log(`CONTEXT_PENDING count=${total} read="ack pending context"`);
-  for (const channel of channels) {
+  const pages = readBatches(channels, async channel => {
+    const after = lastRead.get(channel.id);
+    const caps = after === undefined ? FIRST_READ : LATER_READ;
+    return { after, ...await fetchBacklog(fetchPage, channel.id, after, Date.now(), caps) };
+  });
+  for await (const { item: channel, value } of pages) {
+    if (runtimePolicy()?.revision !== revision) return;
     try {
-      const after = lastRead.get(channel.id);
-      const caps = after === undefined ? FIRST_READ : LATER_READ;
-      const { messages, truncated, reason = "cap" } = await fetchBacklog(fetchPage, channel.id, after, Date.now(), caps);
+      const { messages, truncated, reason = "cap", after } = value();
       // Only a later read can miss messages; the first read's limits are the intended sample. Messages past the
       // 30-day horizon expire unlearned by design; only a cap or page cut leaves an unread gap.
       if (truncated && after !== undefined) {

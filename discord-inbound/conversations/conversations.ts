@@ -2,7 +2,7 @@ import type { describeMessage } from "../messages/reply-context.ts";
 import { conversationDatabase } from "./conversation-db.ts";
 import { WorkingStore, WORKING_WINDOW_MS, snowflakeTime } from "./working-store.ts";
 import type { ReplyMeaning } from "./reply-settlement.ts";
-import { NoticeStore, type NoticeIntent } from "./notice-store.ts";
+import { NoticeStore } from "./notice-store.ts";
 import { TopicReconciliation } from "./reconcile-topic.ts";
 export { WORKING_WINDOW_MS, snowflakeTime, type Working } from "./working-store.ts";
 
@@ -633,11 +633,6 @@ export class Conversations extends WorkingStore {
     }).immediate();
   }
 
-  markNudged(row: Conversation, now: number): void {
-    this.db.query(`UPDATE conversations SET nudged_at=? WHERE channel_id=? AND user_id=? AND opened_at=?
-      AND status='open' AND last_activity=?`).run(now, row.channel_id, row.user_id, row.opened_at, row.last_activity);
-  }
-
   recordNotice(messageId: string, now: number): void {
     this.db.query("INSERT OR IGNORE INTO conversation_notices VALUES (?,?)").run(messageId, now);
   }
@@ -648,20 +643,6 @@ export class Conversations extends WorkingStore {
 
   observeNotice(channel: string, nonce: string | number | undefined, messageId: string, now: number): boolean {
     return this.notices.observe(channel, nonce, messageId, now) || this.isNotice(messageId);
-  }
-
-  settleNotice(intent: NoticeIntent, now: number): void {
-    this.db.transaction(() => {
-      if (!intent.message_id || intent.settled) return;
-      if (this.notices.current(intent)) {
-        const row = this.db.query<Conversation, [string, string, number]>(
-          "SELECT * FROM conversations WHERE channel_id=? AND user_id=? AND opened_at=?")
-          .get(intent.channel_id, intent.user_id, intent.opened_at)!;
-        if (intent.kind === "timeout") this.resolveIfCurrent(row, "timed_out", now);
-        else this.markNudged(row, now);
-      }
-      this.notices.markSettled(intent);
-    }).immediate();
   }
 
   resolveIfCurrent(row: Conversation, outcome: ConversationOutcome, now: number): void {

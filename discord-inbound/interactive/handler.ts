@@ -148,7 +148,7 @@ export async function handleInteraction(raw: unknown, base: Deps): Promise<void>
       return;
     }
     deps.warn(`interaction ${click.kind}:${click.verb} failed: ${error instanceof Error ? error.message : String(error)}`);
-  } finally { store?.close(); }
+  } finally { if (!deps.sharedQuestions) store?.close(); }
 }
 
 async function closePrompt(deps: Deps, row: Prompt): Promise<void> {
@@ -195,5 +195,5 @@ export async function sweep(base: Deps): Promise<void> {
     }
     for (const question of store.toAnnounce()) await announceQuestion(deps, store, question);
     for (const question of store.toClear()) await announceQuestion(deps, store, question);
-  } finally { store?.close(); }
+  } finally { if (!deps.sharedQuestions) store?.close(); }
 }

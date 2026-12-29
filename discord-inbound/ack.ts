@@ -187,7 +187,7 @@ try {
           console.log(`ACK_HANDLED ${JSON.stringify({ stream, message_id: messageId, ...status })}`);
           continue;
         }
-        const item = queue.pending(stream).find((item) => item.id === messageId);
+        const item = queue.get(stream, messageId);
         if (!item) throw new RangeError("Delivery changed while reading");
         if (await quietIgnored(item)) continue;
         const message = object(redactBlocked(queue.snapshots.hydrate(object(JSON.parse(await authorized(item)))),
@@ -236,7 +236,7 @@ try {
         if (action === "working") {
           for (const message of messages) {
             if (typeof message.message_id === "string") {
-              const item = queue.pending("inbound").find((row) => row.id === message.message_id);
+              const item = queue.get("inbound", message.message_id);
               if (item) queue.recovery.requireReviewed(item.id, item.payload);
             }
           }
@@ -303,7 +303,7 @@ try {
     for (const messageId of ids) {
       let result: ReturnType<typeof queue.irrelevant>;
       try {
-        const item = queue.pending("inbound").find((item) => item.id === messageId);
+        const item = queue.get("inbound", messageId);
         if (item) await authorized(item);
         result = queue.irrelevant(messageId, reason);
       } catch (error) {
@@ -334,7 +334,7 @@ try {
     console.log(`ACK_DONE stream=${stream} message_id=${id}`);
   } else if ((action === "accept" || action === "check") && id) {
     queue.check(id);
-    const item = queue.pending("inbound").find((item) => item.id === id);
+    const item = queue.get("inbound", id);
     if (item) queue.recovery.requireReviewed(item.id, item.payload);
     if (!item) throw new RangeError(`Unknown inbound delivery ${id}`);
     await authorized(item);

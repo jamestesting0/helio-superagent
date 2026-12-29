@@ -6,7 +6,7 @@ import type { Embed } from "./message-text.ts";
 
 export const MAX_LINKED_FILES = 4;
 const LINK = /\bhttps?:\/\/[^\s<>"`]+/gi;
-const DISCORD_FILE = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/[0-9]+\/[0-9]+\/([^/?#\\]+)(?:\?[^#\\]*)?$/;
+export const DISCORD_FILE = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/[0-9]+\/[0-9]+\/([^/?#\\]+)(?:\?[^#\\]*)?$/;
 const IMAGE_PATH = /\.(?:png|jpe?g|webp|gif)(?:[?#]|$)/i;
 const LABEL_UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\]]/g;
 

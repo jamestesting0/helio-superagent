@@ -1,3 +1,4 @@
+import { startTicks } from "../lib/util.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -55,10 +56,8 @@ export function acknowledgePolicy(consumer: "intake" | "learning", expected?: st
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, `policy-applied-${consumer}.json`);
   const temporary = `${path}.${process.pid}.tmp`;
-  const stat = readFileSync("/proc/self/stat", "utf8").split(") ").at(-1);
-  if (!stat) throw new TypeError("Process identity is unavailable");
   writeFileSync(temporary, JSON.stringify({ consumer, revision: policy.revision, pid: process.pid,
-    start_ticks: stat.split(" ")[19], at_ms: Date.now() }), { mode: 0o600 });
+    start_ticks: startTicks(), at_ms: Date.now() }), { mode: 0o600 });
   renameSync(temporary, path);
   return true;
 }

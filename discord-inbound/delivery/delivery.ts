@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { openWal, migrate } from "../lib/sqlite.ts";
+import { join } from "node:path";
 import { RecoveryStore } from "./recovery-store.ts";
 import { Moderation, type Blocked, type BlockRequest } from "./moderation.ts";
 import { IgnoredStore } from "./ignored-store.ts";
@@ -45,23 +46,17 @@ export class Delivery {
   readonly people: PeopleStore;
 
   constructor(path: string, busyMs = 5000) {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    this.db = new Database(path, { create: true });
-    chmodSync(path, 0o600);
-    this.db.exec(`PRAGMA busy_timeout=${busyMs};`);
-    // SQLite may return SQLITE_BUSY immediately during concurrent first WAL initialization.
-    const deadline = Date.now() + 5000;
-    for (;;) {
-      try { this.db.exec("PRAGMA journal_mode=WAL;"); break; }
-      catch (err) {
-        if ((err as { code?: string }).code !== "SQLITE_BUSY" || Date.now() >= deadline) {
-          this.db.close();
-          throw err;
-        }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-      }
-    }
-    this.db.exec("PRAGMA synchronous=FULL;");
+    this.db = openWal(path, busyMs);
+    try { migrate(this.db, 1, () => this.upgrade()); }
+    catch (error) { this.db.close(); throw error; }
+    this.snapshots = new TurnSnapshots(this.db);
+    this.people = new PeopleStore(this.db);
+    this.ignored = new IgnoredStore(this.db);
+    this.recovery = new RecoveryStore(this.db);
+    this.moderation = new Moderation(this.db);
+  }
+
+  private upgrade(): void {
     this.db.exec(`CREATE TABLE IF NOT EXISTS delivery (
       stream TEXT NOT NULL, id TEXT NOT NULL, payload TEXT,
       PRIMARY KEY (stream, id)
@@ -85,11 +80,11 @@ export class Delivery {
       PRIMARY KEY (stream, id)
     )`);
     this.db.exec(readFileSync(join(import.meta.dir, "plan-requests.sql"), "utf8"));
-    this.snapshots = new TurnSnapshots(this.db);
-    this.people = new PeopleStore(this.db);
-    this.ignored = new IgnoredStore(this.db);
-    this.recovery = new RecoveryStore(this.db);
-    this.moderation = new Moderation(this.db);
+    TurnSnapshots.migrate(this.db);
+    PeopleStore.migrate(this.db);
+    IgnoredStore.migrate(this.db);
+    RecoveryStore.migrate(this.db);
+    Moderation.migrate(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS inbound_gaps (
       id INTEGER PRIMARY KEY, stream TEXT NOT NULL, channel_id TEXT NOT NULL, after_id TEXT NOT NULL, before_id TEXT NOT NULL,
       reason TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, acknowledged_at TEXT,
@@ -144,6 +139,12 @@ export class Delivery {
     return this.db.query<{ payload: string | null }, [string, string]>(
       "SELECT payload FROM delivery WHERE stream = ? AND id = ?",
     ).get(stream, id)?.payload !== null;
+  }
+
+  get(stream: Stream, id: string): { id: string; payload: string } | undefined {
+    return this.db.query<{ id: string; payload: string }, [string, string]>(
+      "SELECT id, payload FROM delivery WHERE stream = ? AND id = ? AND payload IS NOT NULL",
+    ).get(stream, id) ?? undefined;
   }
 
   pending(stream: Stream): readonly { id: string; payload: string }[] {

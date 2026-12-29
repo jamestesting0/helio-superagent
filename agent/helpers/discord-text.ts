@@ -10,8 +10,14 @@ export function outgoingText(text: string, issue?: string): string {
 export async function formatDiscordText(text: string): Promise<string> {
   const state = process.env.DORI_STATE_DIR;
   if (!state) return text;
-  const { Delivery } = await import("../discord-inbound/delivery/delivery.ts");
-  const delivery = new Delivery(join(state, "discord-delivery.sqlite"));
-  try { return personReferences(outgoingText(text), delivery.people.known()); }
-  finally { delivery.close(); }
+  const path = join(state, "discord-delivery.sqlite");
+  if (!await Bun.file(path).exists()) return outgoingText(text);
+  const { Database } = await import("bun:sqlite");
+  const { PeopleStore } = await import("../discord-inbound/delivery/people.ts");
+  const db = new Database(path, { readonly: true });
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='people'").get()) return outgoingText(text);
+    return personReferences(outgoingText(text), new PeopleStore(db).known());
+  } finally { db.close(); }
 }

@@ -1,3 +1,4 @@
+import { migrate } from "../lib/sqlite.ts";
 import { openPrivate, QUESTION_TTL_MS, type Question, type ComponentAnswer } from "./store.ts";
 import type { Database } from "bun:sqlite";
 import { lstatSync } from "node:fs";
@@ -22,12 +23,14 @@ export class QuestionStore {
     const db = openPrivate(path, busyMs, false);
     const names = new Set(db.query<{ name: string }, []>("PRAGMA table_info(questions)").all().map((row) => row.name));
     if (!COLUMNS.every((name) => names.has(name))) { db.close(); return undefined; }
-    db.transaction(() => {
-      const current = db.query<{ name: string }, []>("PRAGMA table_info(questions)").all();
-      if (!current.some(column => column.name === "answer_display")) db.exec("ALTER TABLE questions ADD COLUMN answer_display TEXT");
-    }).immediate();
-    // Only the retired draft flow used this state; old unsubmitted choices become replyable again.
-    db.query("UPDATE questions SET status='awaiting_answer',pending_by=NULL,pending_at=NULL WHERE status='answering'").run();
+    try {
+      migrate(db, 1, () => {
+        const current = db.query<{ name: string }, []>("PRAGMA table_info(questions)").all();
+        if (!current.some(column => column.name === "answer_display")) db.exec("ALTER TABLE questions ADD COLUMN answer_display TEXT");
+        // Only the retired draft flow used this state.
+        db.exec("UPDATE questions SET status='awaiting_answer',pending_by=NULL,pending_at=NULL WHERE status='answering'");
+      });
+    } catch (error) { db.close(); throw error; }
     return new QuestionStore(db);
   }
   close(): void { this.db.close(); }

@@ -1,27 +1,25 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { openWal, migrate } from "../lib/sqlite.ts";
+import { NoticeStore } from "./notice-store.ts";
+import { TopicReconciliation } from "./reconcile-topic.ts";
 import { policyValues } from "../intake/runtime-policy.ts";
 
 /** Every TypeScript writer enters through this migration, including short-lived commands. */
 export function conversationDatabase(path: string, now: number, busyMs = 5000): Database {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const db = new Database(path, { create: true });
-  chmodSync(path, 0o600);
-  db.exec(`PRAGMA busy_timeout=${busyMs};`);
-  const deadline = Date.now() + 5000;
-  for (;;) {
-    try { db.exec("PRAGMA journal_mode=WAL;"); break; }
-    catch (error) {
-      if (!(error instanceof Error) || !("code" in error) ||
-          error.code !== "SQLITE_BUSY" || Date.now() >= deadline) {
-        db.close();
-        throw error;
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-  }
-  db.exec(`PRAGMA synchronous=FULL;
+  const db = openWal(path, busyMs);
+  try {
+    migrate(db, 11, () => {
+      upgrade(db, now);
+      NoticeStore.migrate(db);
+      TopicReconciliation.migrate(db);
+    });
+    return db;
+  } catch (error) { db.close(); throw error; }
+}
+
+function upgrade(db: Database, now: number): void {
+  const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+  db.exec(`
     CREATE TABLE IF NOT EXISTS conversations (
       channel_id TEXT NOT NULL, user_id TEXT NOT NULL, opened_at INTEGER NOT NULL,
       last_activity INTEGER NOT NULL, anchor_message_id TEXT NOT NULL, topic TEXT NOT NULL,
@@ -38,9 +36,7 @@ export function conversationDatabase(path: string, now: number, busyMs = 5000): 
       warned INTEGER NOT NULL DEFAULT 0, guards INTEGER NOT NULL DEFAULT 0, first_guard_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS working_author ON working(channel_id,user_id,started_at);`);
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 1) return;
+  if (version < 1) {
     db.exec(`CREATE TABLE conversations_next (
         channel_id TEXT NOT NULL, user_id TEXT NOT NULL, opened_at INTEGER NOT NULL,
         last_activity INTEGER NOT NULL, anchor_message_id TEXT NOT NULL, topic TEXT NOT NULL,
@@ -84,89 +80,63 @@ export function conversationDatabase(path: string, now: number, busyMs = 5000): 
       CREATE TABLE conversation_notices (message_id TEXT PRIMARY KEY,created_at INTEGER NOT NULL);`);
     db.query(`INSERT INTO conversation_migrations (channel_id,user_id,opened_at,migrated_at)
       SELECT channel_id,user_id,opened_at,? FROM conversations WHERE status='open'`).run(now);
-    db.exec("PRAGMA user_version=1");
-  }).immediate();
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 2) return;
+  }
+  if (version < 2) {
     // What Helio understood, kept apart from the transcript so it survives the context window.
     for (const column of ["request", "decided", "waiting_on", "result"]) {
       db.exec(`ALTER TABLE conversations ADD COLUMN ${column} TEXT NOT NULL DEFAULT '' CHECK(length(${column})<=300)`);
     }
     db.exec("UPDATE conversations SET request=substr(summary,1,300) WHERE summary!=''");
-    db.exec("PRAGMA user_version=2");
-  }).immediate();
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 3) return;
+  }
+  if (version < 3) {
     // Separate topics from one person in one channel are separate conversations.
     db.exec(`DROP INDEX IF EXISTS conversations_open;
-      CREATE INDEX IF NOT EXISTS conversations_active ON conversations(channel_id,user_id,status);
-      PRAGMA user_version=3`);
-  }).immediate();
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 4) return;
+      CREATE INDEX IF NOT EXISTS conversations_active ON conversations(channel_id,user_id,status);`);
+  }
+  if (version < 4) {
     db.exec(`ALTER TABLE conversations ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE conversations ADD COLUMN job TEXT;
       ALTER TABLE conversations ADD COLUMN reply_disposition TEXT;
       ALTER TABLE conversations ADD COLUMN question_started_at INTEGER;
       ALTER TABLE conversations ADD COLUMN question_generation INTEGER NOT NULL DEFAULT 0;
-      ALTER TABLE conversations ADD COLUMN last_reply_key TEXT;
-      PRAGMA user_version=4`);
-  }).immediate();
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 5) return;
+      ALTER TABLE conversations ADD COLUMN last_reply_key TEXT;`);
+  }
+  if (version < 5) {
     db.exec(`ALTER TABLE conversations ADD COLUMN latest_input_id TEXT;
       UPDATE conversations SET latest_input_id=coalesce((SELECT message_id FROM transcript t
         WHERE t.channel_id=conversations.channel_id AND t.user_id=conversations.user_id
           AND t.opened_at=conversations.opened_at AND t.author_id=conversations.user_id
-        ORDER BY length(message_id) DESC,message_id DESC LIMIT 1),anchor_message_id);
-      PRAGMA user_version=5`);
-  }).immediate();
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 6) return;
+        ORDER BY length(message_id) DESC,message_id DESC LIMIT 1),anchor_message_id);`);
+  }
+  if (version < 6) {
     db.exec(`CREATE TABLE conversation_admin_operations (
       id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL
-    ); PRAGMA user_version=6`);
-  }).immediate();
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 7) return;
+    );`);
+  }
+  if (version < 7) {
     sharedTopics(db, now);
-    db.exec("PRAGMA user_version=7");
-  }).immediate();
+  }
   // When an unthreaded message may count as the answer to Helio's question: one window per delivered question,
   // kept after it ends so catch-up judges each message by the window that applied when it was sent.
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 8) return;
+  if (version < 8) {
     db.exec(`CREATE TABLE question_windows (
         anchor_message_id TEXT NOT NULL, user_id TEXT NOT NULL, channel_id TEXT NOT NULL,
         opened_at INTEGER NOT NULL, closed_at INTEGER, PRIMARY KEY(anchor_message_id,opened_at));
       CREATE INDEX question_windows_person ON question_windows(user_id,channel_id);
       INSERT OR IGNORE INTO question_windows
         SELECT anchor_message_id,coalesce(waiting_on_user,user_id),coalesce(question_channel_id,channel_id),question_started_at,NULL
-        FROM conversations WHERE status='open' AND reply_disposition='question' AND question_started_at IS NOT NULL;
-      PRAGMA user_version=8`);
-  }).immediate();
+        FROM conversations WHERE status='open' AND reply_disposition='question' AND question_started_at IS NOT NULL;`);
+  }
   // How far Helio has read the channel after a claimed message, so the reply check looks only at what is newer.
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 9) return;
-    db.exec("ALTER TABLE working ADD COLUMN reviewed_through TEXT; PRAGMA user_version=9");
-  }).immediate();
-  db.transaction(() => {
-    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
-    if (version && version.user_version >= 10) return;
-    db.exec("ALTER TABLE conversations ADD COLUMN held_at INTEGER; ALTER TABLE conversations ADD COLUMN review_revision INTEGER; PRAGMA user_version=10");
-  }).immediate();
+  if (version < 9) {
+    db.exec("ALTER TABLE working ADD COLUMN reviewed_through TEXT;");
+  }
+  if (version < 10) {
+    db.exec("ALTER TABLE conversations ADD COLUMN held_at INTEGER; ALTER TABLE conversations ADD COLUMN review_revision INTEGER;");
+  }
   // Closing notes are recorded per topic and channel before sending, so a retry reuses its target and recipients.
   db.exec(`CREATE TABLE IF NOT EXISTS closure_notes (anchor_message_id TEXT NOT NULL, channel_id TEXT NOT NULL,
     target TEXT NOT NULL, users TEXT NOT NULL, PRIMARY KEY(anchor_message_id,channel_id))`);
-  return db;
 }
 
 /**

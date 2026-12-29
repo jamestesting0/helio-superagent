@@ -52,7 +52,9 @@ export type StrikeEvidence = { readonly message_id: string; readonly channel_id:
 
 /** Blacklist, strikes and ping throttle share the delivery database so a strike commits with its dismissal. */
 export class Moderation {
-  constructor(private readonly db: Database, private readonly configured?: ModerationSettings) {
+  constructor(private readonly db: Database, private readonly configured?: ModerationSettings) {}
+
+  static migrate(db: Database): void {
     db.exec(`CREATE TABLE IF NOT EXISTS blocked_users (
       user_id TEXT PRIMARY KEY, source TEXT NOT NULL CHECK (source IN ('owner', 'auto')), reason TEXT NOT NULL,
       created_by TEXT NOT NULL, evidence_message_id TEXT, evidence_channel_id TEXT, created_at INTEGER NOT NULL,
@@ -70,12 +72,10 @@ export class Moderation {
     CREATE TABLE IF NOT EXISTS moderation_proofs (
       proof TEXT PRIMARY KEY, user_id TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('add', 'remove')), used_at INTEGER NOT NULL
     );`);
-    db.transaction(() => {
-      const columns = (table: string) => new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((column) => column.name));
-      if (!columns("strikes").has("reason")) db.exec("ALTER TABLE strikes ADD COLUMN reason TEXT");
-      // Keep block evidence after strikes are pruned; concurrent openers must observe this migration atomically.
-      if (!columns("blocked_users").has("strike_evidence")) db.exec("ALTER TABLE blocked_users ADD COLUMN strike_evidence TEXT");
-    }).immediate();
+    const columns = (table: string) => new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((column) => column.name));
+    if (!columns("strikes").has("reason")) db.exec("ALTER TABLE strikes ADD COLUMN reason TEXT");
+    // Keep block evidence after strikes are pruned; concurrent openers must observe this migration atomically.
+    if (!columns("blocked_users").has("strike_evidence")) db.exec("ALTER TABLE blocked_users ADD COLUMN strike_evidence TEXT");
   }
 
   get settings(): ModerationSettings {

@@ -71,7 +71,7 @@ export async function checkBeforeReply(options: {
   readonly warn: (message: string) => void; readonly owner?: string;
 }): Promise<ReplyCheck> {
   const { delivery, store, rest, channel, target, known, now, warn, owner } = options;
-  const staged = delivery.pending("inbound").find((item) => item.id === target);
+  const staged = delivery.get("inbound", target);
   const payload = staged ? JSON.parse(staged.payload) as Payload : undefined;
   if (staged) {
     try { delivery.recovery.requireReviewed(target, staged.payload); }
@@ -87,8 +87,17 @@ export async function checkBeforeReply(options: {
   let edited: string | undefined;
   let author_id: string | undefined;
   let sleeping = false;
+  // The claim showed Helio the channel up to `reviewed`; only what came after needs a look now. Answering for the owner
+  // still reads from the original, since the owner speaking at any point makes the answer theirs.
+  const reviewed = store.working(target)?.reviewed_through ?? undefined;
+  const forOwner = payload?.for_owner === true && owner !== undefined;
+  const [original, since] = await Promise.allSettled([
+    rest<{ content: string; author?: { id: string }; reactions?: readonly MessageReaction[] }>(`/channels/${channel}/messages/${target}`),
+    channelSince(rest, channel, forOwner || !reviewed ? target : reviewed),
+  ]);
   try {
-    const current = await rest<{ content: string; author?: { id: string }; reactions?: readonly MessageReaction[] }>(`/channels/${channel}/messages/${target}`);
+    if (original.status === "rejected") throw original.reason;
+    const current = original.value;
     author_id = current.author?.id;
     sleeping = hasSleepingReaction(current.reactions);
     if (payload?.author_id && author_id && payload.author_id !== author_id) {
@@ -104,13 +113,12 @@ export async function checkBeforeReply(options: {
     warn(`could not re-read message_id=${target}; reply retained pending: ${error.message}`);
     return { action: "withhold", reason: "Current source message is unavailable; inspect before retrying." };
   }
-  // The claim showed Helio the channel up to `reviewed`; only what came after needs a look now. Answering for the owner
-  // still reads from the original, since the owner speaking at any point makes the answer theirs.
-  const reviewed = store.working(target)?.reviewed_through ?? undefined;
-  const forOwner = payload?.for_owner === true && owner !== undefined;
   let read: ChannelSince | undefined;
   let unchecked: string | undefined;
-  try { read = await channelSince(rest, channel, forOwner || !reviewed ? target : reviewed); }
+  try {
+    if (since.status === "rejected") throw since.reason;
+    read = since.value;
+  }
   catch (error) {
     if (error instanceof IgnoredChannelError) return { action: "withhold", reason: error.message };
     if (!(error instanceof Error)) throw error;

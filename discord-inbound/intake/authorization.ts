@@ -1,3 +1,4 @@
+import { readBatches } from "../lib/util.ts";
 import { createHash } from "node:crypto";
 
 import { addressingFacts, classify, guildChannelAllowed, insideAllowed, insideCategory, type AddressingFacts, type FilterConfig, type IncomingMessage } from "./filter.ts";
@@ -114,14 +115,20 @@ export async function validateChannelPolicy(
   };
   if (cfg.scopeCategory) {
     const configured = [...cfg.allowed, ...(cfg.trustedChannels ?? []), ...(cfg.normalChannels ?? []), ...(cfg.issueReportChannels ?? [])];
-    for (const id of new Set(configured)) {
+    const unique = [...new Set(configured)].filter(id => id !== cfg.scopeCategory);
+    for await (const { value } of readBatches(unique, channelOf)) value();
+    for (const id of unique) {
       if (id === cfg.scopeCategory || blocked.has(id) || await insideCategory(id, cfg.scopeCategory, channelOf)) continue;
       blocked.add(id);
       warn(`channel ${id} is outside DORI_DISCORD_SCOPE_CATEGORY ${cfg.scopeCategory}; ignored`);
     }
   }
   if (!cfg.trustedChannels?.size && !cfg.normalChannels?.size) return;
-  const parentOf = async (id: string) => (await rest<ApiChannel>(`/channels/${id}`)).parent_id ?? undefined;
+  const parentOf = async (id: string) => {
+    const channel = await channelOf(id);
+    if (!channel) throw new Error("channel metadata unavailable");
+    return channel.parent_id ?? undefined;
+  };
   for (const id of new Set([...(cfg.trustedChannels ?? []), ...(cfg.normalChannels ?? [])])) {
     const channel = await channelOf(id);
     if (!channel) continue;

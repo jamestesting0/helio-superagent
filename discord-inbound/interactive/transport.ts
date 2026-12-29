@@ -73,6 +73,7 @@ export function parseInteraction(raw: unknown): Click | undefined {
 
 export interface Deps {
   readonly prompts: PromptStore;
+  readonly sharedQuestions?: boolean;
   readonly questions: () => QuestionStore | undefined;
   readonly ownerId: string;
   readonly trusted: () => ReadonlySet<string>;

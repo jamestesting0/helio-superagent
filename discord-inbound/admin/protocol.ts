@@ -1,3 +1,4 @@
+import { isObject } from "../lib/util.ts";
 import type { DiscordReference } from "../messages/references.ts";
 
 export const SECTIONS = ["overview", "conversations", "lanes", "blocks", "trusted", "channels", "timeouts", "settings", "audit"] as const;
@@ -87,10 +88,6 @@ export class AdminError extends Error {
     super(message);
     this.name = "AdminError";
   }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function object(value: unknown): Record<string, unknown> {

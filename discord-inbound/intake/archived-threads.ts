@@ -1,3 +1,4 @@
+import { readBatches } from "../lib/util.ts";
 import { MESSAGE_CHANNEL_TYPES, type ApiChannel, type Rest } from "../discord/rest.ts";
 
 export interface ArchivedThread extends ApiChannel {
@@ -37,10 +38,12 @@ export async function discoverArchivedThreads(
 ): Promise<ArchivedThread[]> {
   const oldestAllowed = recovery.now - 72 * 60 * 60 * 1000;
   const found = new Map<string, ArchivedThread>();
-  const visited = new Set<string>();
+  const parents = new Map<string, ApiChannel>();
   for (const parent of authorizedParents) {
-    if (!MESSAGE_CHANNEL_TYPES.has(parent.type) || visited.has(parent.id)) continue;
-    visited.add(parent.id);
+    if (MESSAGE_CHANNEL_TYPES.has(parent.type) && !parents.has(parent.id)) parents.set(parent.id, parent);
+  }
+  const pages = readBatches([...parents.values()], async parent => {
+    const threads: ArchivedThread[] = [];
     const endpoints = [`/channels/${parent.id}/threads/archived/public`];
     // Only text channels support private threads (not announcement channels).
     if (parent.type === 0) endpoints.push(`/channels/${parent.id}/users/@me/threads/archived/private`);
@@ -60,9 +63,8 @@ export async function discoverArchivedThreads(
           const expectedType = joinedPrivate ? 12 : parent.type === 5 ? 10 : 11;
           if (thread.parent_id === parent.id && thread.guild_id === parent.guild_id &&
               thread.type === expectedType && thread.thread_metadata.archived &&
-              Date.parse(thread.thread_metadata.archive_timestamp) >= oldestAllowed &&
-              !found.has(thread.id)) {
-            found.set(thread.id, thread);
+              Date.parse(thread.thread_metadata.archive_timestamp) >= oldestAllowed) {
+            threads.push(thread);
           }
         }
         if (!page.has_more) break;
@@ -82,6 +84,10 @@ export async function discoverArchivedThreads(
         before = next;
       }
     }
+    return threads;
+  });
+  for await (const page of pages) {
+    for (const thread of page.value()) if (!found.has(thread.id)) found.set(thread.id, thread);
   }
   return [...found.values()];
 }

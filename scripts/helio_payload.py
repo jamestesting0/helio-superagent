@@ -61,6 +61,7 @@ for _shipped in PREVIOUSLY_SHIPPED.values():
         "context": {"12c79bdb6532d8287300bc3ce4179789a4cfe055ddbcd641a05ef4a1765c63f0"},
     })
 INBOUND_FILES = (
+    "lib/sqlite.ts", "lib/util.ts",
     # entry points and package
     "ack.ts", "blacklist.ts", "bun.lock", "context.ts", "conversation.ts", "inbound.ts", "notification.ts", "package.json", "recovery.ts",
     "patches/agent-messenger@2.40.0.patch",
