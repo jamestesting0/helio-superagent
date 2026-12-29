@@ -171,7 +171,15 @@ export function renderTurn(messages: readonly Record<string, unknown>[], saidSin
       text = JSON.stringify(result);
     }
   }
-  return `ACK_TURN ${text}`;
+  // Only strip continuations after the total budget has made its last cut.
+  for (const name of ["turn", "conversation", "said_since", "preceding", "channel_since_last_claim", "reply_chain"] as const) {
+    const part: Record<string, unknown> | undefined = result[name];
+    if (!part || part.truncated || part.omitted_count || part.more || part.status === "unavailable") continue;
+    delete part.read_more;
+    if ((name === "preceding" || (name === "channel_since_last_claim" && !conversation?.context_status) || (name === "reply_chain" && !statuses.length))
+        && !result[name].messages.length) Reflect.deleteProperty(result, name);
+  }
+  return `ACK_TURN ${JSON.stringify(result)}`;
 }
 
 /** Detail pages retain the complete stored section; offset is a character offset in its JSON. */

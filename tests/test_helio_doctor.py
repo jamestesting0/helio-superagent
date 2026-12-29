@@ -234,3 +234,19 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(any("herdr" in arg or "systemctl" in arg for argv in commands for arg in argv))
         source_reads = [argv[argv.index("git"):] for argv in commands if argv not in runtime]
         self.assertTrue(all(argv[:2] == ["git", "-C"] and argv[3] in ("rev-parse", "status") for argv in source_reads))
+
+
+class StartupProbes(unittest.TestCase):
+    def test_plans_only_report_successful_counts(self):
+        plans = runpy.run_path(str(ROOT / "scripts/helio_doctor.py"))["plans_awaiting"]
+        for code, text, count in [(0, "PLANS_AWAITING count=3 issues=#1,#2,#3", 3),
+                                  (0, "PLANS_AWAITING count=0", 0), (1, "PLANS_AWAITING count=0", None),
+                                  (0, "error", None)]:
+            with patch("subprocess.run", return_value=SimpleNamespace(returncode=code, stdout=text)):
+                self.assertEqual(plans(), count)
+
+    def test_status_help_does_not_run_probes(self):
+        with patch("subprocess.run", side_effect=AssertionError), patch("sys.argv", ["status", "--help"]), \
+                patch("builtins.print"), self.assertRaises(SystemExit) as result:
+            runpy.run_path(str(ROOT / "scripts/helio-status.py"))
+        self.assertEqual(result.exception.code, 0)

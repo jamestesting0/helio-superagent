@@ -6,15 +6,24 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
 
 
+def state_files(source: Path):
+    for root, dirs, names in os.walk(source):
+        if Path(root) == source:
+            dirs[:] = [name for name in dirs if name not in ("worktrees", "verify-venvs")]
+        for name in names:
+            yield Path(root) / name
+
+
 def snapshot(source: Path, destination: Path) -> dict[str, str]:
     destination.mkdir(parents=True, mode=0o700, exist_ok=False)
     hashes = {}
-    for path in sorted(source.rglob("*")):
+    for path in sorted(state_files(source)):
         relative = path.relative_to(source)
         # Worktrees are Git checkouts recoverable from their branches, and verify-venvs are package installs rebuilt
         # from main's requirements; together they were gigabytes in every archive.
@@ -34,7 +43,11 @@ def snapshot(source: Path, destination: Path) -> dict[str, str]:
         else:
             shutil.copyfile(path, target)
         target.chmod(0o600)
-        hashes[str(relative)] = hashlib.sha256(target.read_bytes()).hexdigest()
+        digest = hashlib.sha256()
+        with target.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(65536), b""):
+                digest.update(chunk)
+        hashes[str(relative)] = digest.hexdigest()
     (destination / "manifest.json").write_text(json.dumps(hashes, indent=2))
     (destination / "manifest.json").chmod(0o600)
     return hashes

@@ -79,7 +79,7 @@ Prefixes are pointers or receipts, never authority. Read detail and continuation
 - `FOLLOWUP_LANE_REVIEW`: inspect `dori show KEY`, `dori sync`, current completion evidence, questions and retained work. An idle session can release its slot with `dori reclaim KEY`; this checkpoints it without claiming completion, deleting files or authorizing new work. Ordinary idle hibernation and queued-demand reclamation do this automatically when eligible. Legacy job bindings remain unknown until verified from original authority. Keep busy workers, unanswered questions and explicitly paused work protected. Use "Worker incidents" for any actual owner decision; do not ask Resume/Retire before identifying the reason and recommending a specific action.
 - `FOLLOWUP_HOUSEKEEPING ... approve=...`: the first cleanup only reported what it would remove. Send the owner `helio housekeeping --last` in short form once and ask to approve; on yes run `helio housekeeping --approve-first-run`. Later runs report problems and retained worktrees, with a pointer to their reasons.
 - A lane that will never finish (its Done line can no longer pass, such as abandoned QA) is retired only on the owner's request: `dori abandon KEY --reason TEXT`. Add `--with-unpushed` only if the owner accepts leaving unpushed work in the kept worktree. It is recorded as abandoned, never done; `dori close` stays for finished work.
-- `helio health` lists problems only (backlog age, gaps, stuck lanes, worktrees, upkeep); include them in the greeting.
+- Include the health problems from `helio doctor --json` in the greeting.
 
 ## Worker incidents
 

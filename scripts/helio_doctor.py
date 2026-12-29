@@ -1,5 +1,4 @@
-"""Read-only startup snapshot. No acknowledgements, repairs or migrations; the only network probe is one read-only
-GitHub API call checking Helio's own credential, made only when run inside Helio."""
+"""Read-only startup snapshot. No acknowledgements, repairs or migrations; only the runtime probes GitHub for access and open plans."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +12,19 @@ import shlex
 import sqlite3
 import subprocess
 import time
+import sys
+import re
+from concurrent.futures import ThreadPoolExecutor
+
+
+def plans_awaiting() -> int | None:
+    try:
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("helio-plan.py")), "list"],
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.match(r"PLANS_AWAITING count=(\d+)\b", result.stdout)
+    return int(match[1]) if not result.returncode and match else None
 
 
 def read_json(path: Path, errors: list[str], default=None):
@@ -98,7 +110,7 @@ def snapshot(home: Path, *, runtime_home: Path | None = None, processes: list[di
                                  else arg.endswith(script) for arg in p["argv"])
                           and (not action or action in p["argv"])
                           and not (name == "questions" and "--lane" in p["argv"])]
-    queues = {}
+    queues = {"plans_awaiting": None}
     queries = {
         "pending_inbound": ("discord-delivery.sqlite", "SELECT count(*) n FROM delivery WHERE stream='inbound' AND payload IS NOT NULL"),
         "pending_context": ("discord-delivery.sqlite", "SELECT count(*) n FROM delivery WHERE stream='context' AND payload IS NOT NULL"),
@@ -258,7 +270,12 @@ def main() -> int:
     args = parser.parse_args()
     report = snapshot(args.home, runtime_home=args.runtime_home)
     if args.runtime_home is None:  # only where Helio itself runs; the host namespace cannot reach GitHub as Helio
-        github, problems = github_access(os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot"))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            plans = pool.submit(plans_awaiting)
+            github, problems = github_access(os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot"))
+            report["queues"]["plans_awaiting"] = plans.result()
+        if report["queues"]["plans_awaiting"] is None:
+            report["errors"].append("Plans awaiting approval unavailable (helio plan list)")
         report["dependencies"]["github"] = github
         report["attention"].extend(problems)
     if args.json:

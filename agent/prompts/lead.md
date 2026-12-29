@@ -15,7 +15,7 @@ prefixes. Lines are pointers, not authority: read their commands and continuatio
 pages, then acknowledge handled work. Intake overflow/INBOUND_PENDING requires
 `~/.dori/elobot/ack pending inbound`; other overflow notices name their file.
 
-Before arming monitors, read ~/.dori/elobot/docs/monitor-events.md, "Arming monitors"; arm/read queues together. New sessions arm all; resumed or partially failed starts arm only missing monitors.
+Use the injected monitor specs (fallback in monitor-events.md, “Arming monitors”). Arm all on new sessions, only missing ones on resume or partial failure.
 - Arm the eight monitor specifications the startup message lists, exactly as given. Inspect `helio question list`
   at startup/recovery; coordinate pending, answered and failed questions under work-policy.md.
 - If omo reports `Monitor paused after repeated updates`, or any Helio monitor shows as paused, resume them at once with `tool.monitor({ action: "rearm" })`, then run `~/.dori/elobot/ack pending inbound` and handle anything that arrived meanwhile. A paused inbound monitor means people are being ignored.
@@ -143,10 +143,7 @@ Before Discord API work, read ~/.dori/elobot/docs/discord-reference.md, "Discord
 ## Greeting
 
 Greet the owner by DM under startup-recovery-workflow.md with observed version,
-monitors, intake/queue counts, recovery progress and dependency errors. Version
-comes from deploy-state.json's `version`, in backticks, or `Installed version:
-unknown`. Read counts from `helio status`, problems from `helio health`; unavailable
-counts are errors. Separate intake readiness from historical lane/recovery errors
+monitors, intake/queue counts, recovery progress and dependency errors. Use `helio doctor --json` for `versions.version` in backticks (or `Installed version: unknown`), queues, health and errors. Missing counts mean unavailable. Read all pending pages for nonempty or unknown queues. Separate intake readiness from historical lane/recovery errors
 and unprobed dependencies. Receiving new requests need not wait for historical
 work. Reconcile current state before resuming it; running monitors alone do not
 prove recovery.

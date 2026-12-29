@@ -63,3 +63,16 @@ test.each([0, 20])("cached context reports omitted entries within its hard outpu
   }
   expect(text.length).toBeLessThanOrEqual(20_000);
 });
+
+test("short turns omit empty context but keep incomplete and unavailable reads", () => {
+  const turn = [{ channel_id: "1", message_id: "2", content: "Hi" }];
+  const simple = JSON.parse(renderTurn(turn, { status: "unavailable", messages: [], reason: "held" }).slice(9));
+  expect(simple.turn.messages[0].content).toBe("Hi");
+  expect(simple.said_since).toEqual({ status: "unavailable", reason: "held" });
+  for (const key of ["preceding", "reply_chain", "channel_since_last_claim"]) expect(simple[key]).toBeUndefined();
+  expect(simple.turn.read_more).toBeUndefined();
+  const partial = JSON.parse(renderTurn([{ ...turn[0], reply_context: { status: "unavailable" } }],
+    { status: "complete", messages: [], more: true }).slice(9));
+  expect(partial.said_since.read_more).toContain("--section said_since");
+  expect(partial.reply_chain.read_more).toContain("--section reply_chain");
+});

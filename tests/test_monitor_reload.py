@@ -238,20 +238,11 @@ class MonitorReloadTests(unittest.TestCase):
                 helpers.mkdir(exist_ok=True)
                 script = helpers / f"helio-{name}.py"
                 script.write_text(source)
-                (helpers / "helio_discord_text.py").write_text((ROOT / "scripts/helio_discord_text.py").read_text())
+                from test_runtime_python import runtime_scripts
+                for helper in runtime_scripts():
+                    if helper.name != script.name:
+                        shutil.copyfile(helper, helpers / helper.name)
                 if name == "followups":
-                    for helper in ("helio_observations.py", "helio_decision_upkeep.py", "helio_decisions.py", "helio_issue_sync.py", "helio-issue.py", "helio_issues.py", "helio-plan.py", "helio-work.py", "helio_issue_link.py", "helio_housekeeping.py", "helio_retention.py", "helio_state_backup.py", "helio_pr_readiness.py", "helio_issue_followup.py", "helio_github_posts.py", "helio_github_body.py", "helio_issue_format.py", "helio_pr_publication.py", "helio_pr_authority.py", "helio_pr_finalize.py",
-                                   "helio_task_lane.py", "helio_regression_proof.py", "helio_cli.py", "helio_visual_review.py"):
-                        (helpers / helper).write_text((ROOT / "scripts" / helper).read_text())
-                    for helper in ("helio_followup_delivery.py", "helio_plan_publication.py", "helio_architect.py",
-                                   "helio_plan_request_cli.py", "helio_plan_requests.py", "helio_approval.py",
-                                   "helio_plan_source.py", "helio_runtime_policy.py",
-                                   "helio_gate.py", "helio_gate_native.py", "helio_architect_reader.py",
-                                   "helio_pr_verification.py", "helio_pr_recovery_store.py", "helio_pr_recovery_ci.py",
-                                   "helio_pr_phase.py", "helio_pr_recovery_actions.py", "helio_pr_recovery.py",
-                                   "helio_pr_recovery_cli.py", "helio_pr_escalation.py", "helio_health.py", "helio_doctor.py", "helio_merge_train.py",
-                                   "helio_obligations.py", "helio_canary.py"):
-                        (helpers / helper).write_text((ROOT / "scripts" / helper).read_text())
                     for relative in ("delivery/plan-requests.sql",):
                         destination = self.home / "discord-inbound" / relative
                         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -270,7 +261,6 @@ class MonitorReloadTests(unittest.TestCase):
                         db.execute("INSERT INTO followups(repo,issue,anchor_message_id,kind,created_at) VALUES('jamestesting0/elo-bot',1,'9','bug',0)")
                     argv.extend(["watch", "--interval", "1800"])
                 else:
-                    (helpers / "helio_runtime_policy.py").write_text((ROOT / "scripts/helio_runtime_policy.py").read_text())
                     argv.extend(["watch", "--lane", "lane-one"])
                 process = self.launch(argv)
                 self.assertEqual(self.line(process), f"START old {process.pid}")

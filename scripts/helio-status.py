@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Read-only summary of Helio's local setup. Never display credential values."""
-import json, os, re, sqlite3, subprocess
+import argparse, json, os, re, sqlite3, subprocess, runpy
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+argparse.ArgumentParser(description=__doc__).parse_args()
 h=Path.home(); base=h/'.dori/elobot'; config=base/'config.json'; project=h/'PythonProjects/elo-bot'
 def show(label, value): print(f'{label}: {value}')
 def command(argv):
@@ -10,6 +12,11 @@ def command(argv):
   p=subprocess.run(argv, capture_output=True, text=True, timeout=8, env={**os.environ,'PATH':str(h/'.local/bin')+':'+str(h/'.bun/bin')+':'+os.environ.get('PATH','')})
   return p.returncode, p.stdout.strip()
  except (OSError, subprocess.TimeoutExpired): return 1, ''
+doctor=runpy.run_path(str(Path(__file__).with_name('helio_doctor.py')))
+with ThreadPoolExecutor(max_workers=3) as pool:
+ plans=pool.submit(doctor['plans_awaiting'])
+ session=pool.submit(command,['herdr','--session','elobot','status','server'])
+ browser=pool.submit(command,['bsk','doctor','--json'])
 show('Project', str(project) if (project/'.git').exists() else 'MISSING')
 show('Private environment', 'present' if (base/'env').is_file() else 'MISSING')
 try:
@@ -20,8 +27,8 @@ if config.exists():
  try:
   c=json.loads(config.read_text()); show('Worker default',c.get('defaultModel','MISSING')); show('Lead pane',c.get('leadPane') or 'not registered')
  except (ValueError,OSError): show('Dori config','INVALID')
-code,out=command(['herdr','--session','elobot','status','server']); show('Herdr elobot session','running' if code==0 and 'status: running' in out.splitlines() else 'not running')
-code,out=command(['bsk','doctor','--json'])
+code,out=session.result(); show('Herdr elobot session','running' if code==0 and 'status: running' in out.splitlines() else 'not running')
+code,out=browser.result()
 try:
  checks=json.loads(out); conn=next((x for x in checks if x.get('name')=='extension connected'),{}); show('BrowserSkill',conn.get('detail','unknown'))
 except (ValueError,TypeError): show('BrowserSkill','unavailable')
@@ -72,9 +79,5 @@ if db.exists():
   show('Pending inbound','unavailable'); show('Unclaimed pending inbound','unavailable')
 else:
  show('Pending inbound','no local queue'); show('Unclaimed pending inbound','0')
-try:
- plans=subprocess.run(['python3',str(Path(__file__).resolve().parent/'helio-plan.py'),'list'],capture_output=True,text=True,timeout=60)
- m=re.match(r'PLANS_AWAITING count=(\d+)',plans.stdout)
- show('Plans awaiting approval',m.group(1) if plans.returncode==0 and m else 'unavailable')
-except (OSError,subprocess.TimeoutExpired): show('Plans awaiting approval','unavailable')
+show('Plans awaiting approval',plans.result() if plans.result() is not None else 'unavailable')
 show('Production SSH / beta setup','not checked by this status command')
