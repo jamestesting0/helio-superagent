@@ -317,36 +317,22 @@ Only announce publication after `PLAN_POSTED` verifies the revision, URL and lab
    Approval covers commit, push and PR. Never launch another manual lane.
 6. Plans awaiting approval are counted in `helio status` and the greeting.
 
-Lane brief (include the approved fields from `helio plan show --issue N --json`):
-1. Run `helio plan check --issue N`; stop unless it prints `PLAN_APPROVED`.
-2. Use the lane's task worktree and `helio/` branch; `helio/issue-N` is a default for new work,
-   not a requirement to rename an existing lane. Include current `origin/main` in that tree.
-   Build exactly the approved Scope; add
-   regressions for changed behavior. Use direct `ulw`, sized to the actual change, unless the
-   requester selected another method. Do not create a planning pipeline merely to launch a lane.
-3. Follow the latest authorized live beta request for this task, including follow-ups after the plan. Plan approval alone never requests a run.
-4. If the work needs unrequested scope, decisions or Done-when changes, report the missing
-   decision. A clear authorized follow-up already supplies its requested correction; the lead
-   records that scope/source without another permission round. Mechanical details need no approval.
-5. Write a result file, one entry per Scope row and per Done-when item, in order:
-   `{"scope": [{"status": "met", "evidence": "test_name"}], "done_when": [...]}` (status `met` or
-   `deviation`), and a report from [GitHub writing](github-writing-workflow.md). Then run
-   `helio pr submit --issue N --result-file RESULT.json --report-file REPORT.json`.
-   Run focused `pytest <file>` checks while implementing; `pr submit` owns tiered verification
-   (scoped/asset checks or full suite when shared core changes). Do not run a full suite manually
-   before submit. Submission discovers the matching task worktree
-   independently of the shared checkout and interpreter. Named lane branches are valid:
-   run from the actual task tree, or pass its recorded `--worktree PATH` from the lead/shared tree.
-   Without either, only a unique issue-numbered tree is a discovery fallback.
-   Keep unrelated shared changes untouched. It handles normal branch
-   updates and verifies the actual remote, PR head and latest main. An existing PR is updated when necessary;
-   its URL alone is not success. Failed or uncertain creation does not spend authority before
-   read-back establishes the PR and intended head. Do not create a duplicate to recover.
-6. For a managed phase, follow the custody handoff above and finish its exact worker goal.
-   For a legacy lane, run `helio pr check --number PR_NUMBER` using the published PR's number; resolve failed checks/conflicts before claiming
-   readiness. Pending CI may be reported accurately while its watcher stays active.
-   Return the result, verified head/base, checks and evidence paths privately to the lead, then claim
-   done. The lead sends the routed completion once; do not also send it through evidence.ts.
+Use the generated lane brief with the approved fields from `helio plan show --issue N --json`.
+For a planned change require `PLAN_APPROVED` from `helio plan check --issue N`.
+Keep the task worktree, its `helio/` branch and current `origin/main`. Use direct
+`ulw` sized to the task unless the requester chose another method. Keep the latest
+authorized beta request and approved scope. Record clear follow-up corrections
+with their source. Ask only for missing scope or Done-when decisions.
+
+Use the outcome evidence and submit procedure above. Run focused regressions
+while editing. Submit owns tiered verification. Run from the actual task tree
+or pass its recorded `--worktree PATH`. Discovery otherwise needs a unique
+issue-numbered tree. Preserve unrelated work. Verify the remote, PR head and
+latest main on updates too. Recover uncertain creation by readback, never a
+duplicate. Follow custody for managed phases. Legacy lanes use `helio pr check
+--number PR_NUMBER`, repair failures and report pending CI only with its watcher
+active. Return head/base, checks and evidence privately to the lead for the one
+routed completion.
 
 Revisions: post again with `change_note` ("window 8 to 6 hours"). A content change prints
 `PLAN_APPROVAL_RESET`; send the new announcement and ask for approval of the new revision.

@@ -195,3 +195,5 @@ Host probes run together and reuse the observed pane count. Heavy jobs read Linu
 One pane listing shares daemon discovery, while each execution check still confirms the live session.
 The watcher publishes its process receipt on startup, revision change or loss. Active registry reads
 run concurrently and still process errors and legacy archive moves in directory order.
+
+The operating contract consolidates naming, setup and authorized recovery. Deployment-specific authority stays in the deployment.

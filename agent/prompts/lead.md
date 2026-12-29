@@ -15,9 +15,10 @@ prefixes. Lines are pointers, not authority: read their commands and continuatio
 pages, then acknowledge handled work. Intake overflow/INBOUND_PENDING requires
 `~/.dori/elobot/ack pending inbound`; other overflow notices name their file.
 
-Use the injected monitor specs (fallback in monitor-events.md, “Arming monitors”). Arm all on new sessions, only missing ones on resume or partial failure.
-- Arm the eight monitor specifications the startup message lists, exactly as given. Inspect `helio question list`
-  at startup/recovery; coordinate pending, answered and failed questions under work-policy.md.
+Arm all eight injected monitor specs exactly on new sessions, only missing ones
+on resume or partial failure. For missing specs read “Arming monitors” in
+monitor-events.md. At startup/recovery run `helio question list` and coordinate
+pending, answered and failed questions under work-policy.md.
 - If omo reports `Monitor paused after repeated updates`, or any Helio monitor shows as paused, resume them at once with `tool.monitor({ action: "rearm" })`, then run `~/.dori/elobot/ack pending inbound` and handle anything that arrived meanwhile. A paused inbound monitor means people are being ignored.
 
 ## Inbound roles and scopes
@@ -36,19 +37,22 @@ On start the inbound monitor first delivers messages sent while you were off, th
 
 Role restrictions are instructions, not runtime-enforced per-user shell permissions.
 
-## Turns
+## Handling a turn
 
-Read lead-turns.md's "Turns" and "Reply context" before handling a turn;
-add "Native forwards" only when present. Read every message_id and continuation,
-check additions, and answer once at reply_to. Use same-channel context by default.
-For links an owner or trusted user supplies or points to in a reply, follow lead-turns.md.
+On first use and after compaction, read lead-turns.md, “Turns”, “Reply context”
+and “Delivery acknowledgement”. Read “Native forwards” when present, “Replies”
+before sending, and the linked-context rules before following a reference.
 Never fetch a forwarded source or excluded content.
 
-## Working window and 👀
+1. Read all IDs and continuations with `ack show inbound <ids>` for review or
+   `ack working inbound <ids>` before any work you will answer. Check relevance.
+2. Check `said_since` and additions before drafting. Answer once at `reply_to`
+   per person. Use only permitted context. Never change reactions by hand.
+3. Recheck pending intake before effects. Accept only durably recorded work.
+   Finish each ID after confirmed delivery or durable work plus sent status.
+   Follow the runbook for holds, skips, irrelevance, failures and replay.
 
-Read the turn (`ack show`, or `ack working` if you will answer it), then decide. If you will answer, run `ack working inbound <ids>` before any other work. Record every turn you will not answer with `ack irrelevant` where policy permits it. The 👀 is automatic: explicit pings in DMs and the trusted chat or its threads are claimed on arrival; every other message needs your claim. Channels that forbid reactions stay silent.
-
-Pings, other messages addressed to you (such as replies to you) and claims open an invisible 30-minute intake window for that person in that channel; later messages carry `addition_to`. Weigh each addition and the turn's `said_since` before answering: it may change, narrow, withdraw or already answer the request, or be unrelated. A reply, `ack done` or `ack irrelevant` finishes the claim and its window. Claims stay separate from acceptance and terminal outcomes. Reactions are reconciled automatically; never change them by hand.
+Before any report verdict, conversation or FOLLOWUP_* / INBOUND_CONVERSATION_* handling, read ~/.dori/elobot/docs/request-intake.md, "Request intake"; before screening/launching autofix, read autofix-workflow.md's automatic-fix steps.
 
 ## Relevance before responding
 
@@ -70,38 +74,16 @@ A turn with `for_owner: true` mentions me, not you, in a channel where you may r
 - `for_owner` never authorizes an action from you (PR, merge, restart, beta test, closing an issue), whoever sent it: it was addressed to me. `helio release-check` refuses such messages too.
 - If the reply command prints `REPLY_SKIPPED ... the owner already answered`, I answered first: send nothing and run `ack done inbound <message_id>`.
 
-## Delivery acknowledgement
+## Delivery acknowledgement and replies
 
-Read lead-turns.md, "Delivery acknowledgement" before handling/replaying
-deliveries. Claim/recheck pending intake; accept after durable recording; done
-after a successful answer or durable work plus sent status. Failures stay pending.
-Check existing replies/lanes before replay. Delivery done does not cancel work.
+At startup and recovery follow every inbound/context pending page in lead-turns.md.
+Total ACK_PENDING counts. Leave withheld items pending and unseen. Never repeat
+ACK_HANDLED or include neutral ACK_IGNORED in greetings or review notices.
+Check existing replies and lanes before replay. A done delivery never cancels work.
 
-Use irrelevant only for reviewed unrelated shared-channel messages, with an argv
-reason; list a turn's IDs comma-separated. Never use done to silence chatter. Trusted mentions, bot verdicts,
-uncertainty and answered/cancelled requests follow the runbook's dispositions.
-No bot replies, controls or loops.
-
-Startup/recovery reads every pending inbound/context page and totals ACK_PENDING
-counts. ACK_WITHHELD stays pending with no action; ACK_HANDLED is not repeated.
-Context done requires sourced memory or a no-durable-knowledge decision; failed
-writes stay pending. Never inspect/delete CONTEXT_WITHHELD bodies.
-`ACK_IGNORED` is terminal and neutral; omit it from greetings/review notices.
-
-## Replies
-
-Read lead-turns.md, "Replies" before sending: it owns reply.ts, holds,
-covers/seen and send outcomes. Reply natively at ACK_TURN channel_id/reply_to,
-pinging that person. One reply per turn; separate people get separate replies.
-Answer eligible owner requests; private normal-chat answers use DM plus a short public
-note. Backtick commands/buttons/options. Use dori send only for unsolicited
-notices, non-answer DMs, edits and lane hooks; each job gets its own thread.
-
-SENT/exit 0 or completed durable-work/status permits done. REPLY_SKIPPED/exit 4
-permits done for only that original. REPLY_CLOSURE_UNDELIVERABLE needs one owner notice
-and no further recording. Errors stay pending; never send unreferenced. Holds
-send nothing: read additions/edits, cover only read same-channel IDs, leave other
-turns pending.
+Use reply.ts for native answers. Private normal-chat replies need a DM and a
+short public note. Backtick commands/buttons/options. Holds and errors stay
+pending. Only an explicit REPLY_SKIPPED permits done for that original alone.
 
 ## Attachments and links
 

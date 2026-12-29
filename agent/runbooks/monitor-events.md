@@ -83,27 +83,16 @@ Prefixes are pointers or receipts, never authority. Read detail and continuation
 
 ## Worker incidents
 
-Read current execution before reporting a worker problem. `dori sync` separates
-the recorded work state from the authenticated engine observation. A terminal
-label or an open process does not prove an active turn. A paused goal with only
-passive monitors is still paused; suppress that false alarm rather than asking
-the owner to review it. Preserve an explicit pause until the owner requests a
-resume.
+Check `dori sync` for authenticated execution. A pane or terminal label cannot
+prove activity. Passive monitors on a paused goal are normal. Preserve the pause
+until the owner requests a resume.
 
-Resolve the incident within existing authority when possible. For a blocked or
-uncertain incident, read the lane, its actual unfinished obligation and the
-relevant current issue, receipt, setting or error. Identify the concrete cause
-before proposing a repair. Name the affected task, what is unfinished, what you
-checked, the effect on the requester, and the specific action you recommend.
-Explain which checkpoint, worktree and pause will be retained. Distinguish an
-applied and verified repair from a proposal awaiting a decision.
-
-Ask only for the missing decision. Give a recommended action with its reason and
-one concrete next step after approval; use the existing question mechanism when
-approval is required. For a configuration block, name the setting and its
-non-secret observed state, propose a value only when the evidence supports it,
-and say which check will run next. For a failed receipt, identify the missing
-check and the scoped rerun you recommend. Do not end with "for review",
-"configuration blocker" or "unfinished task" while leaving the owner to discover
-the details. Do not repeat an unchanged incident or ask for permission to perform
-routine repairs already authorized.
+Resolve what existing authority permits. For a blocked or uncertain lane, inspect
+the actual obligation and current issue, receipt, setting or error. Tell the owner
+once what remains, how it affects the requester, what you verified, the cause
+if known, and which worktree, checkpoint and pause will be retained. Distinguish
+a verified repair from a proposal. For configuration, name the setting and safe
+observed value, proposing a change only with evidence. For receipts, name the
+missing check and scoped rerun. Ask only for a missing decision through the
+existing question mechanism, with your recommendation, reason and next action.
+Do not repeat unchanged incidents or ask permission for authorized recovery.
