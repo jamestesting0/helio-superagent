@@ -250,20 +250,6 @@ commands or URL checks; explicit closure still runs the existing verification.
 
 Automatic worker reclamation is not part of the command catalog.
 
-## Verification
-
-Before gate corrections, offline checks passed: 469 Python tests, 609 inbound tests, 174 Dori tests, and
-35 installed-helper tests in a disposable home. The installer and managed-update
-suites also passed after the fresh-install lane-settings correction. The final
-controller bundle built without installation, and both administration service
-units passed `systemd-analyze verify`.
-
-A disposable socket running with the service's Python 3.12 accepted the owner UID,
-rejected the isolated UID even with filesystem access granted, and rejected an
-oversized request before dispatch. This checks Unix transport authorization and
-framing, not live namespace execution. The temporary-home rehearsal also packed
-and unpacked the locked package cache and completed a frozen offline install.
-
 Offline payload and interaction tests do not prove native Discord layout or
 service activation. Before acceptance, capture the actual Helio panels at
 desktop/phone widths and light/dark themes, including list boundaries, filters,

@@ -43,8 +43,8 @@ STEPS = {
     ),
     "autofix": (
         "Follow the automatic-fix steps in ~/.dori/elobot/docs/autofix-workflow.md for issue {issue}. This worktree is "
-        "already on helio/autofix-{issue} from origin/main; pass `--worktree {tree}` to `helio autofix check` and "
-        "`helio autofix submit`.",
+        "already on helio/autofix-{issue} from origin/main; go straight to `helio autofix submit --worktree {tree}` "
+        "once ready (it runs every check; use `helio autofix check --worktree {tree}` only for an explicit preflight).",
         "Run `helio pr check --issue {issue}` and repair under issue-plan-workflow.md, \"PR recovery and readiness\", "
         "until it prints FOLLOWUP_PR_READY. Stay within the original autofix limits.",
     ),

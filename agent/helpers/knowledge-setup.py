@@ -10,7 +10,11 @@ from pathlib import Path
 import sys
 
 
-MONITOR_SETTINGS = {"monitorWakeBudget": 100, "monitorWakesPerHour": 3600}
+MONITOR_SETTINGS = {
+    "monitorWakeBudget": 100,
+    "monitorWakesPerHour": 3600,
+    "monitorMaxCharsPerInjection": 16384,
+}
 
 
 def ensure_monitor_settings(path: Path) -> None:

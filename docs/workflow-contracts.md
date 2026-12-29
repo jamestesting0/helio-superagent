@@ -77,7 +77,7 @@ Run the model decision checks with an already configured subscription:
 python3 scripts/check-workflow-model.py --output /tmp/workflow-model.json
 ```
 
-This uses the source-default lead/worker models and effort levels (currently Terra),
+This uses the source-default lead/worker models and effort levels (currently GPT-6.3 Astra),
 rendered isolated-profile policy and relevant runbooks. No tools, saved session,
 project context discovery or extensions are enabled. Runtime configuration
 overrides and a full running session's accumulated context are not reproduced.

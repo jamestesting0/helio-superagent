@@ -46,8 +46,6 @@ The agent has the restricted beta credential for running the beta application. T
 
 The isolated checkout, browser profile, memory and session history were copied from the original setup. `helio start` and `helio resume` launch into this isolated runtime; `helio --check` checks basic startup. The owner-managed trusted-user and report-channel lists are copied into read-only mounts on launch. `helio update` inside the workspace updates managed Helio files; it does not install updates to the root-owned services or isolation launcher.
 
-Verification included an actual OpenAI request, GitHub and Discord authentication, BrowserSkill extension connection, session discovery, a Herdr worker, host-listener and Windows-interop probes, real scoped MongoDB synthetic updates with a stored preimage, a concurrent-write conflict, protected record and peer rejection, backup export/integrity tests, and read-only Oracle inspection. The synthetic fixtures were deleted; the empty `helio_broker_verification` collection and synthetic backup archives remain. A full Helio lead/monitor startup, a real beta bot startup against existing state, account login after profile copying, and an actual production restart were not performed in this verification.
-
 ## Interpreters
 
 Two Python environments follow EloBot's `origin/main`; a task branch never chooses packages for either.

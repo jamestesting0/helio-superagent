@@ -123,5 +123,34 @@ class MonitorSpecTests(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (2, ""))
 
 
+class KnowledgeSetupTests(unittest.TestCase):
+    def test_monitor_settings_raise_floors_and_preserve_larger_values(self) -> None:
+        import runpy
+        ks = runpy.run_path(str(ROOT / "agent/helpers/knowledge-setup.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary, "settings.json")
+            ks["ensure_monitor_settings"](path)
+            self.assertEqual(
+                json.loads(path.read_text())["terminal"],
+                {"monitorWakeBudget": 100, "monitorWakesPerHour": 3600, "monitorMaxCharsPerInjection": 16384},
+            )
+            path.write_text(json.dumps({"terminal": {
+                "monitorWakeBudget": 50, "monitorWakesPerHour": 7200, "monitorMaxCharsPerInjection": 4096,
+            }}))
+            ks["ensure_monitor_settings"](path)
+            self.assertEqual(
+                json.loads(path.read_text())["terminal"],
+                {"monitorWakeBudget": 100, "monitorWakesPerHour": 7200, "monitorMaxCharsPerInjection": 16384},
+            )
+            path.write_text(json.dumps({"terminal": {
+                "monitorWakeBudget": 200, "monitorWakesPerHour": 7200, "monitorMaxCharsPerInjection": 32768,
+            }}))
+            ks["ensure_monitor_settings"](path)
+            self.assertEqual(
+                json.loads(path.read_text())["terminal"],
+                {"monitorWakeBudget": 200, "monitorWakesPerHour": 7200, "monitorMaxCharsPerInjection": 32768},
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

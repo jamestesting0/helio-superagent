@@ -124,27 +124,3 @@ a full stop and `helio start`. It never restarts the lead unless you pass
 Root-owned pieces (`/opt/helio-beta-service/scripts`, `isolation/systemd`) are
 not updated by `helio deploy`; reinstall them as in setup.md part 8 when those
 files change.
-
-## One-time migration of an existing install to this layout
-
-For a laptop that ran the pre-reorganization kit (`~/.dori/elobot/env`,
-`channel-policy.env`, `GUIDE.md` exist):
-
-```sh
-cd ~/PythonProjects/helio-superagent
-python3 scripts/helio_config.py init --from-installed   # builds helio.env from the live files
-python3 scripts/helio_config.py check
-python3 scripts/sync-install.py --profile owner          # preview: owner profile, one time
-python3 scripts/sync-install.py --profile owner --apply
-helio update --preview                                   # from now on, the normal command
-```
-
-`init --from-installed` uses the same precedence the old wrappers did
-(`channel-policy.env` over `env`). The owner profile is recorded on the first
-apply; `GUIDE.md` and `channel-policy.env` are removed because nothing reads
-them any more.
-
-The isolated runtime has no `helio.env` of its own: the launcher copies the
-owner's generated `env` into it on every launch. So migrate the owner side
-first, then deploy (above) and run `helio update --profile isolated --apply`
-inside the workspace once.
