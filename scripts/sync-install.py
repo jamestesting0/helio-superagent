@@ -16,7 +16,7 @@ PROFILES=PAYLOAD['PROFILES']
 MANAGED=PAYLOAD['MANAGED']
 RETIRED=PAYLOAD['RETIRED']
 SHIPPED=PAYLOAD['PREVIOUSLY_SHIPPED']
-NEW_PAYLOAD=('helio-sessions.py','monitor-specs.py','evidence.ts','evidence.test.ts','discord-text.ts','discord-text.test.ts',*PAYLOAD['SKILLS'],
+NEW_PAYLOAD=('helio-sessions.py','monitor-specs.py','evidence.ts','discord-text.ts',*PAYLOAD['SKILLS'],
              *('@vendor/'+name for name in PAYLOAD['VENDOR_MANAGED']))
 def digest(b): return hashlib.sha256(b).hexdigest()
 def atomic(p, data):
@@ -177,14 +177,15 @@ def run(home, action, update_launcher=False, profile=None):
  if not isinstance(project_settings,dict) or not isinstance(project_settings.get('terminal',{}),dict):
   raise SystemExit(f'Expected project settings and terminal to be objects: {settings}')
  terminal=project_settings.setdefault('terminal',{})
- settings_changed=terminal.get('monitorMaxCharsPerInjection')!=16384
- terminal['monitorMaxCharsPerInjection']=16384
+ limit=terminal.get('monitorMaxCharsPerInjection')
+ settings_changed=not isinstance(limit,int) or limit<16384
+ if settings_changed: terminal['monitorMaxCharsPerInjection']=16384
  models_path=settings.with_name('omo.jsonc')
  models_data=project_models(models_path,baseline)
  reported=changes+(['omo/omo.jsonc'] if models_data else [])
  print('Managed updates: '+(', '.join(reported) if reported else 'none'))
  if bootstrap_limits: print('Worker settings: initialize the legacy installation projection')
- print(f'Project terminal.monitorMaxCharsPerInjection: {"set to 16384" if settings_changed else "unchanged (16384)"}')
+ print(f'Project terminal.monitorMaxCharsPerInjection: {"set to 16384" if settings_changed else "unchanged"}')
  if retired: print('Retired (no longer used, will be removed): '+', '.join(retired))
  print('Credentials, authorization lists, runtime state, other project settings and memory are excluded.')
  if action=='apply':

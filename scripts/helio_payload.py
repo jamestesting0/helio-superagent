@@ -15,9 +15,10 @@ AGENT = ROOT / "agent"
 CONFIG = runpy.run_path(str(ROOT / "scripts/helio_config.py"))
 PROFILES = ("isolated", "owner")
 EXECUTABLES = ("start", "inbound", "ack", "context")
-HELPERS = ("knowledge-setup.py", "helio-sessions.py", "monitor-specs.py", "browser-env", "browser-env.test.ts",
-           "reply.ts", "reply.test.ts", "evidence.ts", "evidence.test.ts", "thread-target.ts", "thread-target.test.ts",
-           "discord-text.ts", "discord-text.test.ts")
+HELPERS = ("knowledge-setup.py", "helio-sessions.py", "monitor-specs.py", "browser-env",
+           "reply.ts", "evidence.ts", "thread-target.ts", "discord-text.ts")
+HELPER_TESTS = ("browser-env.test.ts", "reply.test.ts", "evidence.test.ts", "thread-target.test.ts",
+                "discord-text.test.ts")
 RUNBOOKS = ("github-writing-workflow.md", "discord-qa-workflow.md", "beta-maintenance-workflow.md", "oracle-restart-workflow.md", "autofix-workflow.md",
             "issue-plan-workflow.md", "decisions-workflow.md", "issue-truth-workflow.md", "startup-recovery-workflow.md",
             "lead-turns.md", "request-intake.md", "questions.md", "monitor-events.md", "discord-reference.md", "prod-read.md")
@@ -29,7 +30,7 @@ VENDOR_FILES = ("LICENSE", "scripts/src/run.ts", *VENDOR_MANAGED,
                 "scripts/src/messenger/discord.ts", "scripts/src/messenger/http.ts")
 MESSENGER = ("http.ts", "discord.ts")
 MANAGED = ("setup-prompt.md", "work-policy.md", *RUNBOOKS, "config.json", *EXECUTABLES, *HELPERS, *SKILLS)
-RETIRED = ("GUIDE.md", "channel-policy.env")
+RETIRED = ("GUIDE.md", "channel-policy.env", *HELPER_TESTS)
 # sha256 of files shipped by the pre-reorganization kit, per profile. An installed
 # file with one of these digests was reviewed upstream, so replacing or retiring it
 # cannot lose a local edit. Owner digests only count for the owner profile, so an
@@ -64,78 +65,65 @@ INBOUND_FILES = (
     "ack.ts", "blacklist.ts", "bun.lock", "context.ts", "conversation.ts", "inbound.ts", "notification.ts", "package.json", "recovery.ts",
     "patches/agent-messenger@2.40.0.patch",
     # owner-side controller and isolated administration bridge
-    "admin/backend.ts", "admin/backend.test.ts", "admin/broker.ts", "admin/controller.ts", "admin/controller.test.ts", "admin/expiry.test.ts",
-    "admin/editor.ts", "admin/interaction.ts", "admin/lane-session.ts", "admin/idle.ts", "admin/idle.test.ts", "admin/main.ts", "admin/manifest.ts", "admin/panels.ts", "admin/panel-read.ts",
-    "admin/forms.ts", "admin/forms.test.ts", "admin/panel-output.ts", "admin/display-fields.ts",
-    "admin/records.test.ts", "admin/references.test.ts",
-    "admin/protocol.ts", "admin/render.ts", "admin/render.test.ts", "admin/runtime.ts",
+    "admin/backend.ts", "admin/broker.ts", "admin/controller.ts",
+    "admin/editor.ts", "admin/interaction.ts", "admin/lane-session.ts", "admin/idle.ts", "admin/main.ts", "admin/manifest.ts", "admin/panels.ts", "admin/panel-read.ts",
+    "admin/forms.ts", "admin/panel-output.ts", "admin/display-fields.ts",
+    "admin/protocol.ts", "admin/render.ts", "admin/runtime.ts",
     "admin/lane-records.ts", "admin/lane-evidence.ts", "admin/policy-records.ts", "admin/record-format.ts",
     "admin/github-status.ts",
-    "admin/transport.ts", "admin/transport.test.ts", "admin/registration.ts", "admin/registration.test.ts", "admin/command-schema.ts",
-    "admin/command-sync.ts", "admin/command-sync-state.ts", "admin/command-sync.test.ts",
-    "admin/main.test.ts", "admin/fixtures/main-preload.ts",
-    "admin/sleep-reaction.ts", "admin/sleep-reaction.test.ts",
-    "admin/autocomplete.test.ts", "admin/navigation.test.ts", "admin/fixtures/controller.ts",
-    "admin/suggestions.test.ts", "admin/fixtures/runtime.ts", "admin/record-reads.ts",
+    "admin/transport.ts", "admin/registration.ts", "admin/command-schema.ts",
+    "admin/command-sync.ts", "admin/command-sync-state.ts",
+    "admin/sleep-reaction.ts",
+    "admin/record-reads.ts",
     "admin/runtime-access.ts", "admin/runtime-mutations.ts", "admin/runtime-records.ts", "admin/runtime-state.ts", "admin/runtime-recovery.ts",
     # discord
-    "discord/rest-cache.test.ts", "discord/rest.test.ts", "discord/rest.ts",
+    "discord/rest.ts",
     # intake
-    "intake/archived-threads.test.ts", "intake/archived-threads.ts", "intake/authorization.ts",
-    "intake/bug-reports.test.ts", "intake/catchup-gaps.test.ts", "intake/catchup.test.ts", "intake/catchup.ts", "intake/channel-policy.test.ts",
-    "intake/filter.test.ts", "intake/filter.ts", "intake/attention.test.ts", "intake/lastseen.ts", "intake/owner-mentions.test.ts",
-    "intake/preceding.test.ts", "intake/preceding.ts", "intake/recent-ids.test.ts", "intake/recent-ids.ts", "intake/turns.test.ts", "intake/turns.ts",
+    "intake/archived-threads.ts", "intake/authorization.ts",
+    "intake/catchup.ts",
+    "intake/filter.ts", "intake/lastseen.ts",
+    "intake/preceding.ts", "intake/recent-ids.ts", "intake/turns.ts",
     "intake/watched-channels.ts", "intake/nearby-context.ts", "intake/context-command.ts",
-    "intake/source-proof.ts", "intake/source-proof.test.ts",
-    "intake/runtime-policy.ts", "intake/runtime-policy.test.ts",
+    "intake/source-proof.ts",
+    "intake/runtime-policy.ts",
     # delivery
-    "delivery/context-render.ts", "delivery/context-render.test.ts", "delivery/context-excerpt.ts",
-    "delivery/delivery.test.ts", "delivery/delivery.ts", "delivery/expiry.test.ts",
+    "delivery/context-render.ts", "delivery/context-excerpt.ts",
+    "delivery/delivery.ts",
     "delivery/expiry.ts", "delivery/monitor-summary.ts", "delivery/pending-reminder.ts", "delivery/plan-requests.sql",
-    "delivery/turn-snapshots.ts", "delivery/turn-snapshots.test.ts", "delivery/people.ts", "delivery/people.test.ts",
-    "delivery/ignored-store.ts", "delivery/ignored-cleanup.ts", "delivery/ignored.test.ts",
+    "delivery/turn-snapshots.ts", "delivery/people.ts",
+    "delivery/ignored-store.ts", "delivery/ignored-cleanup.ts",
     "delivery/reconcile.ts", "delivery/reconcile-manifest.ts",
-    "delivery/recovery-schema.sql", "delivery/recovery-store.ts", "delivery/moderation.ts", "delivery/moderation.test.ts",
-    "delivery/moderation-effects.ts", "delivery/owner-proof.ts", "delivery/owner-proof.test.ts",
+    "delivery/recovery-schema.sql", "delivery/recovery-store.ts", "delivery/moderation.ts",
+    "delivery/moderation-effects.ts", "delivery/owner-proof.ts",
     # messages
-    "messages/channel-since.test.ts", "messages/channel-since.ts",
-    "messages/embed-images.test.ts", "messages/forwarded.test.ts", "messages/forwarded.ts",
-    "messages/image-worker.test.ts", "messages/image-worker.ts", "messages/images.test.ts", "messages/images.ts",
-    "messages/linked-files.test.ts", "messages/linked-files.ts", "messages/links.test.ts",
-    "messages/message-text.test.ts", "messages/message-text.ts", "messages/reply-context.test.ts",
-    "messages/reply-context.ts", "messages/references.ts", "messages/references.test.ts",
+    "messages/channel-since.ts",
+    "messages/forwarded.ts",
+    "messages/image-worker.ts", "messages/images.ts",
+    "messages/linked-files.ts",
+    "messages/message-text.ts",
+    "messages/reply-context.ts", "messages/references.ts",
     # conversations
-    "conversations/conversation-context.ts", "conversations/conversation-db.test.ts",
-    "conversations/conversation-db.ts", "conversations/conversation-upkeep.test.ts",
-    "conversations/conversation-upkeep.ts", "conversations/conversations.test.ts", "conversations/conversations.ts",
-    "conversations/issue-review.ts", "conversations/understanding.test.ts",
-    "conversations/question-answer.test.ts", "conversations/question-answer.ts", "conversations/receipts.test.ts",
-    "conversations/reply-guard.ts", "conversations/reply-once.test.ts", "conversations/reply-once.ts",
-    "conversations/terminal-notification.ts", "conversations/terminal-notification.test.ts",
-    "conversations/followup-status.ts", "conversations/closure.ts", "conversations/closure.test.ts", "conversations/topics.test.ts",
-    "conversations/reply-settlement.ts", "conversations/fulfillment.test.ts",
+    "conversations/conversation-context.ts",
+    "conversations/conversation-db.ts",
+    "conversations/conversation-upkeep.ts", "conversations/conversations.ts",
+    "conversations/issue-review.ts",
+    "conversations/question-answer.ts",
+    "conversations/reply-guard.ts", "conversations/reply-once.ts",
+    "conversations/terminal-notification.ts",
+    "conversations/followup-status.ts", "conversations/closure.ts",
+    "conversations/reply-settlement.ts",
     "conversations/notice-store.ts",
     "conversations/pending-input.ts",
     "conversations/reconcile-topic.ts", "conversations/reconcile-final.ts",
-    "conversations/working-store.ts", "conversations/working.test.ts", "conversations/working.ts",
+    "conversations/working-store.ts", "conversations/working.ts",
     # learning
-    "learning/context-replay.ts", "learning/context-replay.test.ts", "learning/learning-scope.test.ts", "learning/learning-scope.ts",
+    "learning/context-replay.ts", "learning/learning-scope.ts",
     # interactive
-    "interactive/cli-flow.test.ts", "interactive/cli.ts", "interactive/handler.ts", "interactive/question-store.ts", "interactive/questions.ts", "interactive/satisfaction.ts", "interactive/transport.ts",
-    "interactive/questions.test.ts", "interactive/recovery.test.ts",
-    "interactive/interactive.test.ts", "interactive/store.ts", "interactive/text.ts",
-    # tests
-    "tests/context-pending.test.ts", "tests/context-read.test.ts", "tests/conversation.test.ts", "tests/flow.test.ts", "tests/catchup-pages.test.ts", "tests/ignored-threads.test.ts", "tests/upkeep-independent.test.ts", "tests/moderation-flow.test.ts", "tests/blacklist-cli.test.ts",
-    "tests/stage-first.test.ts", "tests/gateway-message.test.ts", "tests/quiet-input.test.ts", "tests/reconciliation.test.ts",
-    "tests/learning-context.test.ts", "tests/learning-recovery.test.ts", "tests/monitor-contract.test.ts", "tests/normal-flow.test.ts",
-    "tests/policy-flow.test.ts", "tests/recovery-flow.test.ts", "tests/startup-recovery.test.ts",
-    "tests/turns-flow.test.ts", "tests/reply-media-replay.test.ts", "tests/trusted-attention.test.ts",
-    # fixtures
-    "fixtures/clock.ts", "fixtures/delivery-output.ts", "fixtures/discord-client.ts", "fixtures/discord-data.ts",
-    "fixtures/discord.ts", "fixtures/now.ts", "fixtures/working.ts", "fixtures/hermetic.ts", "bunfig.toml",
+    "interactive/cli.ts", "interactive/handler.ts", "interactive/question-store.ts", "interactive/questions.ts", "interactive/satisfaction.ts", "interactive/transport.ts",
+    "interactive/store.ts", "interactive/text.ts",
     # offline visual review renderer (scripts/helio_visual_review.py)
-    "visuals/cli.ts", "visuals/discord.css", "visuals/markdown.ts", "visuals/render.ts", "visuals/render.test.ts",
-    "visuals/shoot.ts", "visuals/shoot.test.ts",
+    "visuals/cli.ts", "visuals/discord.css", "visuals/markdown.ts", "visuals/render.ts",
+    "visuals/shoot.ts",
 )
 # Discord's gg sans and gg mono, which the renderer needs (FONTS in visuals/render.ts). Both repositories are public,
 # so the files are never committed: `bun visuals/cli.ts fonts` fetches them into the gitignored folder and

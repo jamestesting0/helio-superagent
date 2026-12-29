@@ -196,7 +196,8 @@ PYTHONDONTWRITEBYTECODE=1 ~/PythonProjects/elo-bot/.venv/bin/python -m unittest 
   mkdir -p "$test_home/.agents/skills"
   cp -R vendor/dori-mode "$test_home/.agents/skills/dori-mode"
   python3 scripts/install.py --profile isolated --home "$test_home" --apply
-  HOME="$test_home" bun test "$test_home/.dori/elobot/"{browser-env,thread-target,reply}.test.ts
+  cp agent/helpers/*.test.ts "$test_home/.dori/elobot/"
+  HOME="$test_home" bun test "$test_home/.dori/elobot/"{browser-env,thread-target,reply,evidence,discord-text}.test.ts
 )
 ```
 

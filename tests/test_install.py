@@ -33,12 +33,34 @@ class PayloadTests(unittest.TestCase):
                 self.assertLess(sum(len(documents[name].decode()) for name in ("setup-prompt.md", "work-policy.md")), 32000)
 
     def test_every_intake_source_file_is_installed(self):
-        # A file the payload omits is never deployed, and intake crashes importing it.
+        # Every runtime file in discord-inbound ships and has complete relative import closure;
+        # test suites and fixtures remain in the source repository instead of runtime homes.
         source = ROOT / "discord-inbound"
-        shipped = {str(path.relative_to(source)) for path in source.rglob("*")
-                   if path.is_file() and "node_modules" not in path.parts and path.name != "AGENTS.md"
-                   and "private" not in path.relative_to(source).parts}  # Discord's files: the font test covers them
-        self.assertEqual(sorted(shipped - set(runpy.run_path(str(INSTALLER))["INBOUND_FILES"])), [])
+        payload = runpy.run_path(str(ROOT / "scripts/helio_payload.py"))
+        installed = set(payload["INBOUND_FILES"])
+        def is_test_or_fixture(rel: Path) -> bool:
+            return (rel.name.endswith(".test.ts") or rel.name == "bunfig.toml"
+                    or "tests" in rel.parts or "fixtures" in rel.parts)
+        runtime_files = {str(path.relative_to(source)) for path in source.rglob("*")
+                         if path.is_file() and "node_modules" not in path.parts and path.name != "AGENTS.md"
+                         and "private" not in path.relative_to(source).parts
+                         and not is_test_or_fixture(path.relative_to(source))}
+        self.assertEqual(sorted(runtime_files - installed), [])
+        self.assertEqual([name for name in installed if is_test_or_fixture(Path(name))], [])
+        self.assertEqual([name for name in payload["HELPERS"] if name.endswith(".test.ts")], [])
+        import_re = re.compile(r"""(?:from|import\s*\()\s*["'](\.[^"']+)["']""")
+        missing_imports = []
+        for rel in sorted(installed):
+            if not rel.endswith(".ts"):
+                continue
+            file_path = source / rel
+            for target in import_re.findall(file_path.read_text()):
+                resolved = (file_path.parent / target).resolve()
+                if resolved.is_relative_to(source.resolve()):
+                    rel_target = str(resolved.relative_to(source.resolve()))
+                    if rel_target not in installed:
+                        missing_imports.append((rel, rel_target))
+        self.assertEqual(missing_imports, [])
 
     def test_renderer_fonts_ship_only_as_the_complete_set_the_renderer_loads(self):
         # A partial set would render some weights in a fallback face; a renamed font would refuse every render.

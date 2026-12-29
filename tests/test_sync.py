@@ -42,6 +42,12 @@ class SyncTests(unittest.TestCase):
    with patch.dict(os.environ,{'DEPENDENCY_FAIL':'17'}), redirect_stdout(StringIO()), self.assertRaisesRegex(SystemExit,'dependency'):
     SYNC['run'](self.home,'apply')
    self.assertEqual(state.read_text(),'keep accepted work')
+ def test_preserve_larger_monitor_limit_on_update(self):
+  quiet(SYNC['run'],self.home,'adopt')
+  path=self.home/'project/.omo/settings.json'
+  path.write_text('{"terminal":{"monitorMaxCharsPerInjection":32768}}')
+  quiet(SYNC['run'],self.home,'apply')
+  self.assertEqual(json.loads(path.read_text())['terminal']['monitorMaxCharsPerInjection'],32768)
  def test_category_upgrade_preserves_local_overrides_and_other_project_settings(self):
   quiet(SYNC['run'],self.home,'adopt')
   path=self.home/'project/.omo/omo.jsonc'

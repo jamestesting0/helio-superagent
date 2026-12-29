@@ -30,7 +30,10 @@ LEGACY_INBOUND = (
     "lastseen.ts", "package.json", "rest.ts",
 )
 # The kit now keeps these modules in area folders; their bytes are what the flat layout shipped.
-SOURCE = {name: next(f for f in SYNC["INBOUND_FILES"] if f == name or f.endswith("/" + name)) for name in LEGACY_INBOUND}
+_ALL_INBOUND = [str(p.relative_to(ROOT / "discord-inbound"))
+                for p in (ROOT / "discord-inbound").rglob("*")
+                if p.is_file() and "node_modules" not in p.parts]
+SOURCE = {name: next(f for f in _ALL_INBOUND if f == name or f.endswith("/" + name)) for name in LEGACY_INBOUND}
 
 
 class LegacySyncTests(unittest.TestCase):
@@ -140,9 +143,13 @@ class LegacySyncTests(unittest.TestCase):
         for name in ("discord-qa-workflow.md", "oracle-restart-workflow.md", "beta-maintenance-workflow.md"):
             self.assertTrue((self.base / name).is_symlink())
             self.assertEqual((self.base / name).read_bytes(), documents[name])
-        for name in ("intake/archived-threads.ts", "intake/archived-threads.test.ts", "intake/authorization.ts", "interactive/handler.ts"):
+        for name in ("intake/archived-threads.ts", "intake/authorization.ts", "interactive/handler.ts"):
             self.assertEqual((self.home / ".dori/discord-inbound" / name).read_bytes(),
                              (ROOT / "discord-inbound" / name).read_bytes())
+        self.assertFalse((self.home / ".dori/discord-inbound/intake/archived-threads.test.ts").exists())
+        for retired_test in ("reply.test.ts", "thread-target.test.ts", "browser-env.test.ts"):
+            self.assertFalse((self.base / retired_test).exists())
+            self.assertNotIn(retired_test, manifest)
         for name in ("http.ts", "discord.ts"):
             self.assertEqual((self.base / "vendor/dori-mode/scripts/src/messenger" / name).read_bytes(),
                              (ROOT / "vendor/dori-mode/scripts/src/messenger" / name).read_bytes())
