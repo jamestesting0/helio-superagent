@@ -26,11 +26,12 @@ import sqlite3
 import subprocess
 import sys
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 HERE = Path(__file__).resolve().parent
-PLAN = runpy.run_path(str(HERE / "helio-plan.py"))
+PLAN = LOADER["Lazy"](HERE / "helio-plan.py")
 WORK = PLAN["WORK"]
 LANE = PLAN["LANE"]
-READINESS = runpy.run_path(str(HERE / "helio_pr_readiness.py"))
+READINESS = LOADER["Lazy"](HERE / "helio_pr_readiness.py")
 REPO = os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot")
 AUTOFIX_AUTHORITY = ("Standing automatic-fix authority for this confirmed bug: `helio autofix submit` is the only push and "
                      "PR path, and its proof, size, path and rate gates are binding.")

@@ -18,10 +18,12 @@ from typing import Callable, TYPE_CHECKING
 if TYPE_CHECKING:
     from helio_pr_recovery_store import Store, Wait
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 HERE = Path(__file__).resolve().parent
-C = runpy.run_path(str(HERE / "helio_pr_recovery.py"))
-S, P = C["S"], C["P"]
-OBLIGATIONS = runpy.run_path(str(HERE / "helio_obligations.py"))
+C = LOADER["Lazy"](HERE / "helio_pr_recovery.py")
+S = LOADER["Lazy"](HERE / "helio_pr_recovery_store.py")
+P = LOADER["Lazy"](HERE / "helio_pr_phase.py")
+OBLIGATIONS = LOADER["Lazy"](HERE / "helio_obligations.py")
 Runner = Callable[[list[str]], str]
 
 

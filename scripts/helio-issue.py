@@ -13,15 +13,16 @@ import subprocess
 import sys
 from typing import TypedDict
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 HERE = Path(__file__).resolve().parent
-ISSUES = runpy.run_path(str(HERE / "helio_issues.py"))
-ISSUE_LINK = runpy.run_path(str(HERE / "helio_issue_link.py"))
-SYNC = runpy.run_path(str(HERE / "helio_issue_sync.py"))
-FOLLOWUP = runpy.run_path(str(HERE / "helio_issue_followup.py"))
-POSTS = runpy.run_path(str(HERE / "helio_github_posts.py"))
-CLI = runpy.run_path(str(HERE / "helio_cli.py"))
-CUSTODY = runpy.run_path(str(HERE / "helio_pr_recovery_store.py"))
-FORMAT = runpy.run_path(str(HERE / "helio_issue_format.py"))
+ISSUES = LOADER["Lazy"](HERE / "helio_issues.py")
+ISSUE_LINK = LOADER["Lazy"](HERE / "helio_issue_link.py")
+SYNC = LOADER["Lazy"](HERE / "helio_issue_sync.py")
+FOLLOWUP = LOADER["Lazy"](HERE / "helio_issue_followup.py")
+POSTS = LOADER["Lazy"](HERE / "helio_github_posts.py")
+CLI = LOADER["Lazy"](HERE / "helio_cli.py")
+CUSTODY = LOADER["Lazy"](HERE / "helio_pr_recovery_store.py")
+FORMAT = LOADER["Lazy"](HERE / "helio_issue_format.py")
 ExampleParser, positive = CLI["ExampleParser"], CLI["positive"]
 REPO = os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot")
 STATE = Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state")))
@@ -53,7 +54,7 @@ def projection(issue: int, gh, transition: str | None = None) -> Projection:
                                   "state,stateReason,title,url,comments,closedByPullRequestsReferences"]))
     if transition:
         info.update(state="CLOSED", stateReason=transition.upper())
-    plan = runpy.run_path(str(HERE / "helio-plan.py"))
+    plan = runpy.run_path(str(HERE / "helio_plan_format.py"))
     login = gh.command(["gh", "api", "user", "--jq", ".login"]).strip()
     plans = [plan["parse"](item.get("body", "")) for item in info.get("comments", [])
              if (item.get("author") or {}).get("login") == login and item.get("body", "").startswith(plan["MARKER"])

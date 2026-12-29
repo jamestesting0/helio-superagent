@@ -19,15 +19,16 @@ if TYPE_CHECKING:
     from helio_pr_recovery_store import Store, Wait
     from helio_pr_readiness import DetailedPull
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 HERE = Path(__file__).resolve().parent
-S = runpy.run_path(str(HERE / "helio_pr_recovery_store.py"))
-P = runpy.run_path(str(HERE / "helio_pr_phase.py"))
-CI = runpy.run_path(str(HERE / "helio_pr_recovery_ci.py"))
-A = runpy.run_path(str(HERE / "helio_pr_recovery_actions.py"))
-READINESS = runpy.run_path(str(HERE / "helio_pr_readiness.py"))
-SYNC = runpy.run_path(str(HERE / "helio_issue_sync.py"))
-E = runpy.run_path(str(HERE / "helio_pr_escalation.py"))
-POLICY = runpy.run_path(str(HERE / "helio_runtime_policy.py"))
+S = LOADER["Lazy"](HERE / "helio_pr_recovery_store.py")
+P = LOADER["Lazy"](HERE / "helio_pr_phase.py")
+CI = LOADER["Lazy"](HERE / "helio_pr_recovery_ci.py")
+A = LOADER["Lazy"](HERE / "helio_pr_recovery_actions.py")
+READINESS = LOADER["Lazy"](HERE / "helio_pr_readiness.py")
+SYNC = LOADER["Lazy"](HERE / "helio_issue_sync.py")
+E = LOADER["Lazy"](HERE / "helio_pr_escalation.py")
+POLICY = LOADER["Lazy"](HERE / "helio_runtime_policy.py")
 GATE = P["V"]["GATE"]
 Runner = Callable[[list[str]], str]
 FIELDS = READINESS["FIELDS"] + ",body"

@@ -24,7 +24,8 @@ if TYPE_CHECKING:
     from helio_pr_recovery_store import Store, Wait
 
 HERE = Path(__file__).resolve().parent
-S = runpy.run_path(str(HERE / "helio_pr_recovery_store.py"))
+LOADER = runpy.run_path(str(HERE / "helio_loader.py"))
+S = LOADER["Lazy"](HERE / "helio_pr_recovery_store.py")
 Runner = Callable[[list[str]], str]
 Condition = tuple[str, str] | None
 

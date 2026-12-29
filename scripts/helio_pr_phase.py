@@ -20,13 +20,14 @@ from typing import Callable, TYPE_CHECKING, TypedDict
 if TYPE_CHECKING:
     from helio_pr_recovery_store import Data, Store, Wait
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 HERE = Path(__file__).resolve().parent
-S = runpy.run_path(str(HERE / "helio_pr_recovery_store.py"))
-V = runpy.run_path(str(HERE / "helio_pr_verification.py"))
-AUTH = runpy.run_path(str(HERE / "helio_pr_authority.py"))
-WORK = runpy.run_path(str(HERE / "helio-work.py"))
-LINK = runpy.run_path(str(HERE / "helio_issue_link.py"))
-FORMAT = runpy.run_path(str(HERE / "helio_issue_format.py"))
+S = LOADER["Lazy"](HERE / "helio_pr_recovery_store.py")
+V = LOADER["Lazy"](HERE / "helio_pr_verification.py")
+AUTH = LOADER["Lazy"](HERE / "helio_pr_authority.py")
+WORK = LOADER["Lazy"](HERE / "helio-work.py")
+LINK = LOADER["Lazy"](HERE / "helio_issue_link.py")
+FORMAT = LOADER["Lazy"](HERE / "helio_issue_format.py")
 Runner = Callable[[list[str]], str]
 
 

@@ -14,15 +14,16 @@ import subprocess
 import sys
 import time
 
-FORMAT = runpy.run_path(str(Path(__file__).with_name("helio_issue_format.py")))
-FOLLOWUP = runpy.run_path(str(Path(__file__).with_name("helio_issue_followup.py")))
-ARCH = runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
+FORMAT = LOADER["Lazy"](Path(__file__).with_name("helio_issue_format.py"))
+FOLLOWUP = LOADER["Lazy"](Path(__file__).with_name("helio_issue_followup.py"))
+ARCH = LOADER["Lazy"](Path(__file__).with_name("helio_architect.py"))
 START, END, HASH = (FORMAT[key] for key in ("START", "END", "HASH"))
 split, render, without_timestamp, only_status_refreshed = (FORMAT[key] for key in (
     "split", "render", "without_timestamp", "only_status_refreshed"))
-SYNC = runpy.run_path(str(Path(__file__).with_name("helio_issue_sync.py")))
-VERIFICATION = runpy.run_path(str(Path(__file__).with_name("helio_pr_verification.py")))
-PR_RECOVERY_STORE = runpy.run_path(str(Path(__file__).with_name("helio_pr_recovery_store.py")))
+SYNC = LOADER["Lazy"](Path(__file__).with_name("helio_issue_sync.py"))
+VERIFICATION = LOADER["Lazy"](Path(__file__).with_name("helio_pr_verification.py"))
+PR_RECOVERY_STORE = LOADER["Lazy"](Path(__file__).with_name("helio_pr_recovery_store.py"))
 
 
 class Refused(RuntimeError):

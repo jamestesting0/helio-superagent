@@ -18,12 +18,13 @@ if TYPE_CHECKING:
     from helio_pr_recovery_ci import Observation
     from helio_pr_recovery_store import Incident, Retry, Store, Wait
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 HERE = Path(__file__).resolve().parent
-S = runpy.run_path(str(HERE / "helio_pr_recovery_store.py"))
-CI = runpy.run_path(str(HERE / "helio_pr_recovery_ci.py"))
-P = runpy.run_path(str(HERE / "helio_pr_phase.py"))
-ESCALATION = runpy.run_path(str(HERE / "helio_pr_escalation.py"))
-TRAIN = runpy.run_path(str(HERE / "helio_merge_train.py"))
+S = LOADER["Lazy"](HERE / "helio_pr_recovery_store.py")
+CI = LOADER["Lazy"](HERE / "helio_pr_recovery_ci.py")
+P = LOADER["Lazy"](HERE / "helio_pr_phase.py")
+ESCALATION = LOADER["Lazy"](HERE / "helio_pr_escalation.py")
+TRAIN = LOADER["Lazy"](HERE / "helio_merge_train.py")
 Runner = Callable[[list[str]], str]
 
 

@@ -16,10 +16,11 @@ import subprocess
 import sys
 import time
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 HERE = Path(__file__).resolve().parent
-A = runpy.run_path(str(HERE / "helio_architect.py"))
-READER = runpy.run_path(str(HERE / "helio_architect_reader.py"))
-BUG = runpy.run_path(str(HERE / "helio-bugfix.py"))
+A = LOADER["Lazy"](HERE / "helio_architect.py")
+READER = LOADER["Lazy"](HERE / "helio_architect_reader.py")
+BUG = LOADER["Lazy"](HERE / "helio-bugfix.py")
 P = BUG["PLAN"]
 LANE, WORK, REPO = P["LANE"], P["WORK"], P["REPO"]
 STATE = A["state_dir"]()

@@ -10,7 +10,6 @@ on GitHub is detected and never silently approved.
 from __future__ import annotations
 
 import argparse
-import base64
 from contextlib import closing, ExitStack
 from dataclasses import dataclass, replace
 import datetime
@@ -36,34 +35,36 @@ class DiscordReader(Protocol):
     def __call__(self, message_id: str, channel: str | None = None, fingerprint: str | None = None) -> dict: ...
 
 HERE = Path(__file__).resolve().parent
-ISSUE_LINK = runpy.run_path(str(HERE / "helio_issue_link.py"))
-POSTS = runpy.run_path(str(HERE / "helio_github_posts.py"))
-PUBLICATION = runpy.run_path(str(HERE / "helio_pr_publication.py"))
-ISSUES = runpy.run_path(str(HERE / "helio_issues.py"))
-AUTHORITY = runpy.run_path(str(HERE / "helio_pr_authority.py"))
-WORK = runpy.run_path(str(HERE / "helio-work.py"))
-APPROVAL = runpy.run_path(str(HERE / "helio_approval.py"))
-POLICY = runpy.run_path(str(HERE / "helio_runtime_policy.py"))
-REQUEST_CLI = runpy.run_path(str(HERE / "helio_plan_request_cli.py"))
-PLAN_SOURCE = runpy.run_path(str(HERE / "helio_plan_source.py"))
-PLAN_PUBLICATION = runpy.run_path(str(HERE / "helio_plan_publication.py"))
-FOLLOWUP = runpy.run_path(str(HERE / "helio_issue_followup.py"))
-DISCORD_TEXT = runpy.run_path(str(HERE / "helio_discord_text.py"))
-LANE = runpy.run_path(str(HERE / "helio_task_lane.py"))
-ARCH = runpy.run_path(str(HERE / "helio_architect.py"))
-PROOF = runpy.run_path(str(HERE / "helio_regression_proof.py"))
-VERIFICATION = runpy.run_path(str(HERE / "helio_pr_verification.py"))
-VISUALS = runpy.run_path(str(HERE / "helio_visual_review.py"))
-PR_RECOVERY_CLI = runpy.run_path(str(HERE / "helio_pr_recovery_cli.py"))
-MERGE_TRAIN = runpy.run_path(str(HERE / "helio_merge_train.py"))
-CLI = runpy.run_path(str(HERE / "helio_cli.py"))
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
+ISSUE_LINK = LOADER["Lazy"](HERE / "helio_issue_link.py")
+POSTS = LOADER["Lazy"](HERE / "helio_github_posts.py")
+PUBLICATION = LOADER["Lazy"](HERE / "helio_pr_publication.py")
+ISSUES = LOADER["Lazy"](HERE / "helio_issues.py")
+AUTHORITY = LOADER["Lazy"](HERE / "helio_pr_authority.py")
+WORK = LOADER["Lazy"](HERE / "helio-work.py")
+APPROVAL = LOADER["Lazy"](HERE / "helio_approval.py")
+POLICY = LOADER["Lazy"](HERE / "helio_runtime_policy.py")
+REQUEST_CLI = LOADER["Lazy"](HERE / "helio_plan_request_cli.py")
+PLAN_SOURCE = LOADER["Lazy"](HERE / "helio_plan_source.py")
+PLAN_PUBLICATION = LOADER["Lazy"](HERE / "helio_plan_publication.py")
+FOLLOWUP = LOADER["Lazy"](HERE / "helio_issue_followup.py")
+DISCORD_TEXT = LOADER["Lazy"](HERE / "helio_discord_text.py")
+LANE = LOADER["Lazy"](HERE / "helio_task_lane.py")
+ARCH = LOADER["Lazy"](HERE / "helio_architect.py")
+PROOF = LOADER["Lazy"](HERE / "helio_regression_proof.py")
+VERIFICATION = LOADER["Lazy"](HERE / "helio_pr_verification.py")
+VISUALS = LOADER["Lazy"](HERE / "helio_visual_review.py")
+PR_RECOVERY_CLI = LOADER["Lazy"](HERE / "helio_pr_recovery_cli.py")
+MERGE_TRAIN = LOADER["Lazy"](HERE / "helio_merge_train.py")
+CLI = LOADER["Lazy"](HERE / "helio_cli.py")
 ExampleParser, positive = CLI["ExampleParser"], CLI["positive"]
 REPO = os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot")
-MARKER = "<!-- helio-plan v1 -->"
-DATA = re.compile(r"<!-- helio-plan-data:([A-Za-z0-9+/=]+) -->\s*\Z")
+FORMAT = LOADER["Lazy"](HERE / "helio_plan_format.py")
+MARKER, DATA, HASHED, helio_decided = (FORMAT[k] for k in ('MARKER', 'DATA', 'HASHED', 'helio_decided'))
+content_hash, cell, approved, status = (FORMAT[k] for k in ('content_hash', 'cell', 'approved', 'status'))
+visible, render, parse, intact = (FORMAT[k] for k in ('visible', 'render', 'parse', 'intact'))
 LABEL = "helio-plan"
 BLOCKER_KINDS = ("decision", "clarification", "environment", "authority")
-HASHED = ("title", "size", "live_beta", "in_short", "why", "scope", "decisions", "open_questions", "done_when", "risks")
 FIELDS = set(HASHED) | {"technical_notes", "change_note"}
 SIZES = ("Small", "Medium", "Large")
 LEVELS = ("Low", "Medium", "High")
@@ -76,18 +77,6 @@ PLAN_PATTERN = re.compile(r"^\W*Plan for #(\d+) \(r(\d+)\)")
 
 class Refused(RuntimeError):
     pass
-
-
-def helio_decided(decision: dict) -> bool:
-    return decision["decided_by"].strip().lower() in ("helio", "helio's recommendation")
-
-
-def content_hash(data: dict) -> str:
-    fields = {key: data.get(key) for key in HASHED}
-    if "github_edit" in data:
-        fields["github_edit"] = data["github_edit"]
-    canonical = json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode()).hexdigest()[:12]
 
 
 def validate(data: object, revision: int, *, editorial: bool = True) -> list[tuple[str, str]]:
@@ -167,84 +156,6 @@ def validate(data: object, revision: int, *, editorial: bool = True) -> list[tup
     elif "change_note" in data:
         text("change_note", data.get("change_note"), 120)
     return errors
-
-
-def cell(value: str) -> str:
-    return " ".join(value.split()).replace("|", "\\|")
-
-
-def approved(data: dict) -> bool:
-    approval = data.get("approval") or {}
-    return approval.get("revision") == data["revision"] and approval.get("hash") == content_hash(data)
-
-
-def status(data: dict) -> str:
-    if data["open_questions"]:
-        return "Draft: needs answers"
-    if approved(data):
-        return "Approved" + (f" · {data['status_note']}" if data.get("status_note") else "")
-    return "Awaiting approval"
-
-
-def visible(issue: int, data: dict) -> str:
-    beta = data["live_beta"]
-    if data.get("github_edit"):
-        return re.sub(r"^\*\*Status:\*\* .*", f"**Status:** {status(data)} · **Revision** {data['revision']} · "
-                      f"**Size** {data['size']} · **Live beta test:** {beta}", data["github_edit"], count=1, flags=re.M)
-    lines = [MARKER, f"## 📋 Plan for #{issue}: {data['title']}",
-             f"**Status:** {status(data)} · **Revision** {data['revision']} · **Size** {data['size']} · **Live beta test:** {beta}",
-             "", f"> **In short:** {cell(data['in_short'])}", "", "### Why", *(f"- {cell(why)}" for why in data["why"]),
-             "", "### Scope", "| Where | Today | After |", "|---|---|---|",
-             *(f"| {cell(c['where'])} | {cell(c['today'])} | {cell(c['after'])} |" for c in data["scope"]["changes"])]
-    if data["scope"].get("not_included"):
-        lines += ["", "**Not included:** " + "; ".join(cell(item) for item in data["scope"]["not_included"]) + "."]
-    if data["decisions"]:
-        lines += ["", "### Decisions", "| Question | Decision | Decided by |", "|---|---|---|",
-                  *(f"| {cell(d['question'])} | {cell(d['decision'])} | "
-                    f"{'Helio' + chr(39) + 's recommendation ⚑' if helio_decided(d) else cell(d['decided_by'])} |" for d in data["decisions"])]
-    if data["open_questions"]:
-        lines += ["", "### ❓ Needs your answer", *(f"- {cell(q)}" for q in data["open_questions"])]
-    if data["done_when"]:
-        lines += ["", "### Done when (beyond the Scope table)", *(f"- [ ] {cell(check)}" for check in data["done_when"])]
-    if data["risks"]:
-        lines += ["", "### Risks", *(f"- {r['level']}: {cell(r['what'])} {cell(r['mitigation'])}" for r in data["risks"])]
-    return "\n".join(lines)
-
-
-def render(issue: int, data: dict) -> str:
-    data = dict(data)
-    semantic = {key: value for key, value in data.items() if key not in ("posted_at", "publication_id")}
-    if "publication_id" in data:
-        data["publication_id"] = hashlib.sha256(
-            json.dumps([issue, semantic], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    lines = [visible(issue, data)]
-    if data.get("technical_notes") and not data.get("github_edit"):
-        lines += ["", "<details><summary>Technical notes (optional reading)</summary>", "", data["technical_notes"].strip(), "</details>"]
-    history = "; ".join(f"r{h['revision']}: {cell(h['note'])}" for h in data["history"])
-    if data["open_questions"]:
-        approval = "Approval: answer the open questions first."
-    elif approved(data):
-        a = data["approval"]
-        approval = f"Approved: revision {a['revision']} by {cell(a['by'])} (Discord message {a['message']}), content hash {a['hash']}."
-    else:
-        approval = "Approval: waiting. Reply **approve** to Helio in Discord, or say what to change."
-    encoded = base64.b64encode(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).decode()
-    lines += ["", "---", f"Revision history: {history}.", approval, f"<!-- helio-plan-data:{encoded} -->"]
-    return "\n".join(lines)
-
-
-def parse(body: str) -> dict | None:
-    match = DATA.search(body.replace("\r\n", "\n"))
-    if not body.startswith(MARKER) or not match:
-        return None
-    try:
-        return json.loads(base64.b64decode(match.group(1), validate=True))
-    except ValueError:
-        return None
-
-
-def intact(issue: int, body: str, data: dict | None) -> bool:
-    return data is not None and render(issue, data) == body.replace("\r\n", "\n").rstrip()
 
 
 def announcement(issue: int, data: dict, url: str) -> str:
@@ -1394,7 +1305,7 @@ def preview_visuals(args: argparse.Namespace, review: Callable) -> list[str]:
 
 
 def submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], Suite], discord: DiscordReader,
-           review: Callable = visual_review, post_visuals: Callable = VISUALS["post"]) -> list[str]:
+           review: Callable = visual_review, post_visuals: Callable | None = None) -> list[str]:
     with ExitStack() as held:
         held.enter_context(ARCH["publication_window"](ARCH["state_dir"](), args.issue))
         return _submit(args, gh, suite, discord, review, post_visuals, held)
@@ -1607,7 +1518,7 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
 
 def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: DiscordReader = discord_message,
          suite: Callable[[Path, str], Suite] = full_suite, now: datetime.datetime | None = None,
-         review: Callable = visual_review, post_visuals: Callable = VISUALS["post"]) -> int:
+         review: Callable = visual_review, post_visuals: Callable | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     REQUEST_CLI["register"](commands)
@@ -1762,7 +1673,7 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
         elif args.command == "pr" and args.pr_command == "visuals":
             lines = preview_visuals(args, review)
         elif args.command == "pr":
-            lines = submit(args, gh, suite, discord, review, post_visuals)
+            lines = submit(args, gh, suite, discord, review, post_visuals or VISUALS["post"])
         elif args.command == "work" and args.work_command == "start":
             lines = start_work(args, gh, discord)
         elif args.command == "work" and args.work_command == "block":

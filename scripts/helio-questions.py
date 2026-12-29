@@ -3,7 +3,7 @@
 from __future__ import annotations
 import argparse, hashlib, json, os, re, runpy, sqlite3, subprocess, sys, time, urllib.error, urllib.request, uuid
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
 BASE='https://discord.com/api/v10'
 QUESTION_TTL_MS=72*3600*1000
@@ -13,6 +13,7 @@ TOKEN=os.environ.get('DORI_DISCORD_TOKEN','')
 OWNER=os.environ.get('DORI_DISCORD_OWNER_ID','')
 ALLOWED=set(x.strip() for x in os.environ.get('DORI_DISCORD_ALLOWED','').split(',') if x.strip())
 STAFF=os.environ.get('HELIO_STAFF_CHAT','').strip()
+LOADER=runpy.run_path(str(Path(__file__).with_name('helio_loader.py')))
 POLICY=runpy.run_path(str(Path(__file__).with_name('helio_runtime_policy.py')))
 
 def trusted_now():
@@ -32,10 +33,13 @@ def clear_blockers(id,lane):
  job=re.fullmatch(r'issue-(\d+)',json.loads(path.read_text()).get('job') or '') if path else None
  if not job:return []
  here=Path(__file__).resolve().parent
- p=subprocess.run([sys.executable,str(here/'helio-plan.py'),'work','unblock','--issue',job[1],'--question',id,'--named'],capture_output=True,text=True,timeout=300)
- if p.returncode:
-  print(f'QUESTION_WARN blocker on issue {job[1]} not cleared: '+(p.stdout+p.stderr).strip().replace(chr(10),' ')[-300:],file=sys.stderr);return []
- return [int(job[1])] if 'changed=true' in p.stdout else []
+ plan=runpy.run_path(str(here/'helio-plan.py'))
+ args=argparse.Namespace(issue=int(job[1]), question=id, named=True, message=None, now=datetime.now(timezone.utc))
+ try:
+  lines=plan['unblock_work'](args,plan['discord_message'])
+ except (RuntimeError,ValueError,OSError,sqlite3.Error,subprocess.SubprocessError) as error:
+  print(f'QUESTION_WARN blocker on issue {job[1]} not cleared: '+str(error).replace(chr(10),' ')[-300:],file=sys.stderr);return []
+ return [args.issue] if 'changed=true' in lines[0] else []
 
 def db_connect():
  if not STATE.is_absolute():raise ValueError('DORI_STATE_DIR must be an absolute path')
@@ -164,7 +168,7 @@ def channel_for(row: sqlite3.Row) -> tuple[str, tuple[str, ...], int | None]:
   if lane_path.is_symlink() or not lane_path.is_file():raise ValueError('no registered lane for this question')
   lane=json.loads(lane_path.read_text());channel=str(lane.get('thread','')).removeprefix('discord:')
  elif row['audience']=='conversation':
-  link=runpy.run_path(str(Path(__file__).with_name('helio_obligations.py')))['question_link'](STATE,row['id']) or {}
+  link=LOADER['load'](Path(__file__).with_name('helio_obligations.py'))['question_link'](STATE,row['id']) or {}
   channel=str(link.get('channel') or '')
  elif row['audience']=='staff':
   channel=STAFF
@@ -347,7 +351,7 @@ def create_question(db,lane,audience,recipient,text,options=None,allow_other=Tru
  if audience=='owner':recipient=OWNER
  if audience=='staff':recipient=STAFF
  if audience=='conversation':
-  found=runpy.run_path(str(Path(__file__).with_name('helio_obligations.py')))['conversation'](STATE,route[0]) if route and route[0] else None
+  found=LOADER['load'](Path(__file__).with_name('helio_obligations.py'))['conversation'](STATE,route[0]) if route and route[0] else None
   if not found:raise ValueError('a conversation question needs --for, the anchor of the requester\'s conversation')
   recipient=str(found['user_id'])
  if audience not in ('owner','thread','staff','conversation') or not ID.fullmatch(recipient):raise ValueError('expected a valid recipient ID')
@@ -363,7 +367,7 @@ def create_question(db,lane,audience,recipient,text,options=None,allow_other=Tru
  if existing:db.commit();return event(existing)
  id=uuid.uuid4().hex[:20]
  if route is not None:
-  runpy.run_path(str(Path(__file__).with_name('helio_obligations.py')))['link_question'](STATE,id,*route)
+  LOADER['load'](Path(__file__).with_name('helio_obligations.py'))['link_question'](STATE,id,*route)
  db.execute('INSERT INTO questions (id,fingerprint,lane,audience,recipient,question,status,updated,options,components) VALUES (?,?,?,?,?,?,?,?,?,?)',
   (id,fingerprint,lane,audience,recipient,text,'queued',int(time.time()*1000),json.dumps(options),json.dumps(components_for(id,options,allow_other))));db.commit()
  return send_question(db,id)
@@ -451,7 +455,7 @@ def main():
   argv=confirm_argv(a);os.execvp(argv[0],argv)
  if a.cmd=='ask' and (not a.lane or not a.audience or a.text is None or a.target or a.revision or a.channel or a.reply_to):
   ask.error('ask needs --lane, --audience and --text; --target/--revision/--channel/--reply-to need --action')
- obligations=runpy.run_path(str(Path(__file__).with_name('helio_obligations.py'))) if a.cmd in ('ask','ack') else None
+ obligations=LOADER['load'](Path(__file__).with_name('helio_obligations.py')) if a.cmd in ('ask','ack') else None
  if a.cmd=='ask':
   # Before anything is sent: an answer nobody is told about is how Rascal's correction request went unanswered.
   if (a.for_topic is None)==(a.internal is None):

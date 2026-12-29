@@ -20,16 +20,17 @@ import re
 import subprocess
 from typing import Final
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 DEFAULT_DENY: Final = ("requirements*.txt,pyproject.toml,.github/**,elo_bot/db/**,"
                       "**/*token*,**/migrations/**,main.py,beta.py,watchdog.py,"
                       "scripts/**,models/**,assets/**,*.env*")
-POSTS = runpy.run_path(str(Path(__file__).with_name("helio_github_posts.py")))
-PUBLICATION = runpy.run_path(str(Path(__file__).with_name("helio_pr_publication.py")))
-ISSUES = runpy.run_path(str(Path(__file__).with_name("helio_issues.py")))
-PROOF = runpy.run_path(str(Path(__file__).with_name("helio_regression_proof.py")))
-AUTHORITY = runpy.run_path(str(Path(__file__).with_name("helio_pr_authority.py")))
-VERIFICATION = runpy.run_path(str(Path(__file__).with_name("helio_pr_verification.py")))
-VISUALS = runpy.run_path(str(Path(__file__).with_name("helio_visual_review.py")))
+POSTS = LOADER["Lazy"](Path(__file__).with_name("helio_github_posts.py"))
+PUBLICATION = LOADER["Lazy"](Path(__file__).with_name("helio_pr_publication.py"))
+ISSUES = LOADER["Lazy"](Path(__file__).with_name("helio_issues.py"))
+PROOF = LOADER["Lazy"](Path(__file__).with_name("helio_regression_proof.py"))
+AUTHORITY = LOADER["Lazy"](Path(__file__).with_name("helio_pr_authority.py"))
+VERIFICATION = LOADER["Lazy"](Path(__file__).with_name("helio_pr_verification.py"))
+VISUALS = LOADER["Lazy"](Path(__file__).with_name("helio_visual_review.py"))
 RUNNER: Final = PROOF["RUNNER"]
 Counts = PROOF["Counts"]
 

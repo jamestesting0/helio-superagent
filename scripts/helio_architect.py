@@ -14,9 +14,10 @@ import subprocess
 import sys
 import time
 
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
 HERE = Path(__file__).resolve().parent
-FORMAT = runpy.run_path(str(HERE / "helio_issue_format.py"))
-POLICY = runpy.run_path(str(HERE / "helio_runtime_policy.py"))
+FORMAT = LOADER["Lazy"](HERE / "helio_issue_format.py")
+POLICY = LOADER["Lazy"](HERE / "helio_runtime_policy.py")
 TABLE = """CREATE TABLE IF NOT EXISTS architect_reviews (
  repo TEXT, issue INTEGER, request TEXT, mode TEXT, status TEXT, created REAL, updated REAL,
  priority TEXT, task TEXT, scope TEXT, revision TEXT DEFAULT '', base TEXT DEFAULT '',
@@ -40,7 +41,7 @@ def database(state: Path):
         path.chmod(0o600)
         db.row_factory = sqlite3.Row
         db.execute(TABLE)
-        runpy.run_path(str(HERE / "helio_pr_recovery_store.py"))["migrate"](db)
+        LOADER["load"](Path(__file__).with_name("helio_pr_recovery_store.py"))["migrate"](db)
         yield db
 
 

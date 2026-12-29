@@ -31,7 +31,8 @@ REPO = os.environ.get("HELIO_GITHUB_REPO", "jamestesting0/elo-bot")
 PROJECT = os.environ.get("HELIO_PROJECT", str(Path.home() / "PythonProjects/elo-bot"))
 STATE = Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state")))
 KINDS = ("bug", "qol", "feature")
-DELIVERY = runpy.run_path(str(Path(__file__).with_name("helio_followup_delivery.py")))
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
+DELIVERY = LOADER["Lazy"](Path(__file__).with_name("helio_followup_delivery.py"))
 _PRINT_LOCK = threading.Lock()
 
 
@@ -221,7 +222,7 @@ def check(db: sqlite3.Connection, include_announced: bool, observation: dict | N
 
 def check_prs(custody_seen: set[str] | None = None, *, observation: dict | None = None,
               cycle_cache: dict | None = None) -> None:
-    readiness = runpy.run_path(str(Path(__file__).with_name("helio_pr_readiness.py")))
+    readiness = LOADER["load"](Path(__file__).with_name("helio_pr_readiness.py"))
     recovery = runpy.run_path(str(Path(__file__).with_name("helio_pr_recovery.py")))
     issues = runpy.run_path(str(Path(__file__).with_name("helio_issues.py")))
     cache = cycle_cache if cycle_cache is not None else {}
@@ -244,7 +245,7 @@ def check_prs(custody_seen: set[str] | None = None, *, observation: dict | None 
     for line in runpy.run_path(str(Path(__file__).with_name("helio_merge_train.py")))["followups"](
             STATE, REPO, lambda number: readiness["check"](REPO, number, run), observation=observation):
         emit_line(line)
-    for line in runpy.run_path(str(Path(__file__).with_name("helio_obligations.py")))["surface"](STATE, REPO):
+    for line in LOADER["load"](Path(__file__).with_name("helio_obligations.py"))["surface"](STATE, REPO):
         emit_line(line[:1000])
 
 
@@ -308,7 +309,7 @@ def check_work(now: datetime.datetime | None = None, *, cycle_cache: dict | None
     """Report authorized or started issue work that has no PR and no active lane, and unstarted confirmed bugs."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     work = runpy.run_path(str(Path(__file__).with_name("helio-work.py")))
-    readiness = runpy.run_path(str(Path(__file__).with_name("helio_pr_readiness.py")))
+    readiness = LOADER["load"](Path(__file__).with_name("helio_pr_readiness.py"))
     lanes = runpy.run_path(str(Path(__file__).with_name("helio_task_lane.py")))
     try:
         grants, fixes = work["pending_work"](REPO)

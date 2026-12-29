@@ -22,8 +22,9 @@ import tempfile
 import time
 from typing import Final, Iterable, Iterator, Protocol, TypedDict
 
-GATE = runpy.run_path(str(Path(__file__).with_name("helio_gate.py")))
-PROOF: Final = runpy.run_path(str(Path(__file__).with_name("helio_regression_proof.py")))
+LOADER = runpy.run_path(str(Path(__file__).with_name("helio_loader.py")))
+GATE = LOADER["Lazy"](Path(__file__).with_name("helio_gate.py"))
+PROOF: Final = LOADER["Lazy"](Path(__file__).with_name("helio_regression_proof.py"))
 PROBE: Final = """
 import importlib.metadata, json, pathlib, sys
 print(json.dumps({"python": str(pathlib.Path(sys.executable).resolve()), "version": sys.version,
