@@ -171,7 +171,7 @@ function messageDirectory(messageId: string, imageRoot: string): string {
   return join(resolve(imageRoot), "pending", messageId);
 }
 
-async function download(expected: "text" | "image", url: URL): Promise<{ bytes: Buffer; kind: FileKind }> {
+async function download(expected: "text" | "image", url: URL): Promise<{ bytes: Buffer<ArrayBuffer>; kind: FileKind }> {
   const limit = expected === "text" ? MAX_TEXT_BYTES : MAX_IMAGE_BYTES;
   const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
   // CDN requests are deliberately separate from the authenticated Discord REST client.
@@ -217,7 +217,7 @@ async function download(expected: "text" | "image", url: URL): Promise<{ bytes: 
 type Safe = { readonly bytes: Buffer; readonly kind: "text" } |
   { readonly bytes: Buffer; readonly kind: "image"; readonly width: number; readonly height: number; readonly format: ImageKind; readonly animated: boolean };
 
-async function safeBytes(bytes: Buffer, kind: FileKind): Promise<Safe> {
+async function safeBytes(bytes: Buffer<ArrayBuffer>, kind: FileKind): Promise<Safe> {
   if (kind === "text") {
     let text: string;
     try {
@@ -241,6 +241,34 @@ async function safeBytes(bytes: Buffer, kind: FileKind): Promise<Safe> {
   return { bytes: image.png, kind: "image", width: image.width, height: image.height, format: image.format, animated: image.animated };
 }
 
+// Shared across channels. Reserve the actual enforced input and output limits,
+// never the sender's claimed size. At most two image decoders or four small jobs.
+const capacity = 2 * (MAX_IMAGE_BYTES + MAX_OUTPUT_BYTES);
+let available = capacity;
+let slots = 4;
+const waiting: { cost: number; start: () => void }[] = [];
+
+function admit() {
+  while (slots && waiting.length && waiting[0]!.cost <= available) {
+    const next = waiting.shift()!;
+    slots--;
+    available -= next.cost;
+    next.start();
+  }
+}
+
+async function reserve(cost: number) {
+  await new Promise<void>(start => {
+    waiting.push({ cost, start });
+    admit();
+  });
+  return () => {
+    available += cost;
+    slots++;
+    admit();
+  };
+}
+
 /**
  * attachmentRoot is trusted configuration, normally `${DORI_STATE_DIR}/attachments/${stream}`.
  * Returns local files only; attachment failures are isolated and contain no source URLs.
@@ -255,11 +283,13 @@ export async function prepareAttachments(
   const directory = messageDirectory(messageId, attachmentRoot);
   const files: PreparedFile[] = [];
   const blocked: PreparedAttachments["blocked"][number][] = [];
-  for (const item of attachments) {
+  await Promise.all(attachments.map(async (item, index) => {
+    let release: (() => void) | undefined;
     const source = item.source ? { source: item.source } : {};
     try {
       const expected = item.preview ? "image" : attachmentKind(item);
       const url = item.preview ? previewUrl(item) : attachmentUrl(item);
+      release = await reserve(expected === "image" ? MAX_IMAGE_BYTES + MAX_OUTPUT_BYTES : 2 * MAX_TEXT_BYTES);
       const downloaded = await download(expected, url);
       const safe = await safeBytes(downloaded.bytes, downloaded.kind);
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -276,22 +306,22 @@ export async function prepareAttachments(
       } finally {
         await file.close();
       }
-      files.push(safe.kind === "text" ? { path, kind: "text", name: item.filename, ...source } : {
+      files[index] = safe.kind === "text" ? { path, kind: "text", name: item.filename, ...source } : {
         path, kind: "image", name: item.filename, ...source,
         width: safe.width, height: safe.height, format: safe.format, animated: safe.animated,
-      });
+      };
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      blocked.push({
+      blocked[index] = {
         name: omitAllLinks(item.filename).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "").slice(0, 200),
         reason: error instanceof ImageRejected || error instanceof ImageDecodeError ? error.message :
           "Attachment download, decoding or storage failed",
         category: error instanceof ImageRejected ? error.category : error instanceof ImageDecodeError ? "invalid" : "unavailable",
         ...source,
-      });
-    }
-  }
-  return { files, blocked };
+      };
+    } finally { release?.(); }
+  }));
+  return { files: files.filter(Boolean), blocked: blocked.filter(Boolean) };
 }
 
 /** Derives the only deletable directory from a Discord ID, never from payload paths. */

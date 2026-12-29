@@ -35,6 +35,11 @@ interface SandboxOptions {
 }
 
 
+// Resolve only from system directories, independently of the caller's PATH.
+const systemTool = (name: string) => Bun.which(name, { PATH: "/usr/bin:/bin" }) ?? "/usr/bin/" + name;
+const PRLIMIT = systemTool("prlimit");
+const BWRAP = systemTool("bwrap");
+
 // Merged-/usr systems keep /lib, /lib64 and /bin as symlinks into /usr; mirror whatever exists.
 async function systemBinds(): Promise<string[]> {
   const binds = ["--ro-bind", "/usr", "/usr"];
@@ -53,8 +58,8 @@ async function sandboxCommand(worker: string, options: SandboxOptions): Promise<
   const packageRoot = dirname(import.meta.dir);
   const code = folder === packageRoot ? ["--ro-bind", folder, folder] : ["--ro-bind", packageRoot, packageRoot, "--ro-bind", folder, folder];
   return [
-    options.prlimit ?? Bun.which("prlimit") ?? "/usr/bin/prlimit", "--as=4294967296", "--cpu=20", "--",
-    options.bwrap ?? Bun.which("bwrap") ?? "/usr/bin/bwrap",
+    options.prlimit ?? PRLIMIT, "--as=4294967296", "--cpu=20", "--",
+    options.bwrap ?? BWRAP,
     "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
     ...await systemBinds(),
     "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
@@ -63,7 +68,7 @@ async function sandboxCommand(worker: string, options: SandboxOptions): Promise<
   ];
 }
 
-export async function decodeImage(bytes: Uint8Array, options: SandboxOptions = {}): Promise<DecodedImage> {
+export async function decodeImage(bytes: Uint8Array<ArrayBuffer>, options: SandboxOptions = {}): Promise<DecodedImage> {
   let child: Bun.Subprocess<Blob, "pipe", "ignore">;
   try {
     child = Bun.spawn(await sandboxCommand(options.worker ?? import.meta.path, options), {

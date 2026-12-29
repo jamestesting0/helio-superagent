@@ -39,6 +39,34 @@ describe("Discord attachments", () => {
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
   afterAll(() => http.mockRestore());
 
+  test("different channels share the image budget and preserve order when the second finishes first", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const both = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const named = (filename: string) => attachment({ filename, size: 1, url: attachment().url.replace("photo.png", filename) });
+    http.mockImplementation(async url => {
+      const file = String(url).split("/").at(-1)!;
+      started.push(file);
+      if (started.length === 2) both.resolve();
+      if (file === "one.png") await first.promise;
+      if (file === "two.png") await second.promise;
+      return new Response(new Uint8Array(png), { headers: { "content-type": "image/png" } });
+    });
+    const batch = prepareAttachments([named("one.png"), named("two.png")], "12", root);
+    const other = prepareAttachments([named("three.png")], "13", root);
+    try {
+      await both.promise;
+      expect(started).toEqual(["one.png", "two.png"]);
+      second.resolve();
+      expect((await other).files.map(f => f.name)).toEqual(["three.png"]);
+    } finally {
+      first.resolve();
+      second.resolve();
+    }
+    expect((await batch).files.map(f => f.name)).toEqual(["one.png", "two.png"]);
+  });
+
   test.each([
     ["png", "image/png", undefined], ["jpg", "image/jpeg", undefined], ["jpeg", "image/jpeg", undefined],
     ["gif", "image/gif", undefined], ["webp", "image/webp", undefined],
