@@ -55,6 +55,16 @@ class ObligationTests(unittest.TestCase):
         self.sent(second["message"], second["channel"], new["event"])
         self.assertFalse(owed(self.state, REPO, 28, second, PR))
 
+    def test_legacy_multi_target_receipts_survive_upgrade_but_cannot_settle_new_corrections(self):
+        second = dict(REQUEST, message="1570912484972302358")
+        for target in (REQUEST, second):
+            self.sent(target["message"], target["channel"], EVENT)
+        owed = LEDGER["pr_completion_owed"]
+        self.assertFalse(owed(self.state, REPO, 28, REQUEST, PR))
+        self.assertFalse(owed(self.state, REPO, 28, second, PR))
+        self.assertTrue(owed(self.state, REPO, 28, dict(second, request="new"), PR))
+        self.assertEqual(len(LEDGER["owed"](self.state, REPO)), 1)
+
     def test_only_current_destinations_resume_after_rework(self):
         data = {"authority": REQUEST, "pr": PR, "notices": [{"status":"ready"}], "status":"ready"}
         LEDGER["record_pr"](self.state, REPO, 28, data)

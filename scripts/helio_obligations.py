@@ -123,11 +123,18 @@ def destination(state: Path, repo: str, issue: int, pr: str, target: dict, since
             import hashlib
             suffix = hashlib.sha256(json.dumps([channel, message, target.get("request")]).encode()).hexdigest()[:20]
             key += ":" + suffix
+            # Earlier sends reused one event across targets. Only an exact legacy destination
+            # can inherit its receipt. A correction always has a distinct request.
+            inherited = not target.get("request") and delivered(state, channel, event, message)
             event += "-" + suffix
+        else:
+            inherited = False
         item = {"key": key, "kind": "pr-ready", "repo": repo, "issue": issue, "pr": pr,
                 "channel": channel, "target": message, "event": event, "since": since}
         db.execute("INSERT INTO obligations(key,data,active) VALUES (?,?,1) ON CONFLICT(key) DO NOTHING",
                    (key, json.dumps(item)))
+        if inherited:
+            db.execute("UPDATE obligations SET relay_settled=1,settled=1 WHERE key=? AND settled=0", (key,))
         return item
 
 
