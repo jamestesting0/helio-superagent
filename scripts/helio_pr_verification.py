@@ -525,9 +525,11 @@ def full_suite(project: Path, head: str, *, python: Path | None = None, inputs: 
         output = Path(temporary) / "result.json"
         if head_tree is not None:
             selected = None if force_full else PROOF["scoped_tests"](head_tree, changed)
-            if selected == []:
+            if selected == [] and is_docs_assets:
                 counts = {"run": 0, "failures": 0, "errors": 0, "skips": 0, "unexpected": 0, "successes": 0, "skipped": []}
             else:
+                if selected == []:
+                    selected = None
                 command([str(resolved_python), "-I", "-c", runner, str(head_tree), str(output), *(selected or ())], head_tree)
                 counts = json.loads(output.read_text())
         else:
@@ -535,9 +537,11 @@ def full_suite(project: Path, head: str, *, python: Path | None = None, inputs: 
             command(["git", "worktree", "add", "--detach", str(tree), head], project)
             try:
                 selected = None if force_full else PROOF["scoped_tests"](tree, changed)
-                if selected == []:
+                if selected == [] and is_docs_assets:
                     counts = {"run": 0, "failures": 0, "errors": 0, "skips": 0, "unexpected": 0, "successes": 0, "skipped": []}
                 else:
+                    if selected == []:
+                        selected = None
                     command([str(resolved_python), "-I", "-c", runner, str(tree), str(output), *(selected or ())], tree)
                     counts = json.loads(output.read_text())
             finally:

@@ -737,11 +737,19 @@ class TieredVerificationTests(unittest.TestCase):
         self.assertFalse(self.proof["non_code_only"](["requirements.txt"]))
         self.assertFalse(self.proof["non_code_only"](["assets/embeds/information.md", "elo_bot/features/embeds/static.py"]))
         self.assertFalse(self.proof["non_code_only"](["tests/test_embed_commands.py"]))
+        self.assertFalse(self.proof["non_code_only"](["docs/change.md", "tests/_shared.py"]))
+        self.assertFalse(self.proof["non_code_only"](["docs/change.md", "tests/conftest.py"]))
+        self.assertFalse(self.proof["non_code_only"](["docs/change.md", "tests/fixtures/helper.py"]))
+        self.assertFalse(self.proof["non_code_only"](["docs/example.py"]))
 
     def test_scoped_tests_selects_minimal_tests_and_falls_back_on_shared_code(self) -> None:
         self.assertEqual(self.proof["scoped_tests"](self.root, ["docs/testing.md"]), [])
         self.assertEqual(
             self.proof["scoped_tests"](self.root, ["assets/embeds/information.md"]),
+            ["tests/test_embed_commands.py"],
+        )
+        self.assertEqual(
+            self.proof["scoped_tests"](self.root, ["docs/change.md", "tests/test_embed_commands.py"]),
             ["tests/test_embed_commands.py"],
         )
         self.assertEqual(
@@ -751,6 +759,11 @@ class TieredVerificationTests(unittest.TestCase):
         self.assertIsNone(self.proof["scoped_tests"](self.root, ["elo_bot/db/player_models.py"]))
         self.assertIsNone(self.proof["scoped_tests"](self.root, ["requirements.txt"]))
         self.assertIsNone(self.proof["scoped_tests"](self.root, ["tests/_contexts.py"]))
+        self.assertIsNone(self.proof["scoped_tests"](self.root, ["docs/change.md", "tests/_shared.py"]))
+        self.assertIsNone(self.proof["scoped_tests"](self.root, ["docs/change.md", "tests/conftest.py"]))
+        self.assertIsNone(self.proof["scoped_tests"](self.root, ["docs/change.md", "tests/fixtures/helper.py"]))
+        self.assertIsNone(self.proof["scoped_tests"](self.root, ["docs/change.md", "tests/test_deleted.py"]))
+        self.assertIsNone(self.proof["scoped_tests"](self.root, ["docs/example.py"]))
 
     def test_scoped_tests_tracks_from_imports_and_transitive_dependents(self) -> None:
         (self.root / "elo_bot/features/seasons").mkdir(parents=True)

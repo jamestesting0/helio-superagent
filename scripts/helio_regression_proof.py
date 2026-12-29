@@ -16,6 +16,14 @@ from typing import Final, Iterable
 
 NON_CODE_PREFIXES: Final = ("docs/", "assets/embeds/", "assets/tips/")
 NON_CODE_SUFFIXES: Final = (".md", ".rst")
+CODE_SUFFIXES: Final = (
+    ".py", ".pyi", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx",
+    ".sh", ".bash", ".zsh", ".ps1", ".sql", ".c", ".cc", ".cpp", ".h", ".rs", ".go",
+)
+MANIFEST_NAMES: Final = (
+    "pyproject.toml", "setup.py", "setup.cfg", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock",
+    "package.json", "bun.lock", "package-lock.json", "Dockerfile", "Makefile",
+)
 FULL_SUITE_PREFIXES: Final = (
     "elo_bot/db/", "elo_bot/app/", "elo_bot/core/", "elo_bot/config/",
     "elo_bot/discord/", "elo_bot/integrations/", ".github/", "tests/_",
@@ -207,15 +215,24 @@ def changed_paths(tree: Path, base: str, head: str) -> list[str]:
 
 def is_non_code_path(path: str) -> bool:
     name = Path(path).name
-    if name.startswith("requirements"):
+    lower = name.lower()
+    if name.startswith("requirements") or name in MANIFEST_NAMES or lower.endswith(CODE_SUFFIXES):
         return False
-    return path.startswith(NON_CODE_PREFIXES) or path.endswith(NON_CODE_SUFFIXES)
+    return path.startswith(NON_CODE_PREFIXES) or lower.endswith(NON_CODE_SUFFIXES)
+
+
+def _is_leaf_unit_test(path: str) -> bool:
+    return path.startswith("tests/test_") and path.endswith(".py") and Path(path).parent == Path("tests")
+
+
+def _is_shared_test_infra(path: str) -> bool:
+    return path.startswith("tests/") and not _is_leaf_unit_test(path) and not is_non_code_path(path)
 
 
 def non_code_only(paths: Iterable[str]) -> bool:
-    """True when every changed file outside tests/ is static docs, copy, or text assets (never Python or manifests)."""
+    """True when every changed file outside leaf unit tests is static docs, copy, or text assets."""
     items = [path for path in paths if path]
-    if not items:
+    if not items or any(_is_shared_test_infra(path) for path in items):
         return False
     non_test = [path for path in items if not path.startswith("tests/")]
     return bool(non_test) and all(is_non_code_path(path) for path in non_test)
@@ -310,9 +327,14 @@ def scoped_tests(tree: Path, paths: Iterable[str]) -> list[str] | None:
     items = [path for path in paths if path]
     if not items:
         return None
+    if any(
+        _is_shared_test_infra(path) or (_is_leaf_unit_test(path) and not (tree / path).is_file())
+        for path in items
+    ):
+        return None
     touched_unit = sorted(
         path for path in items
-        if path.startswith("tests/test_") and path.endswith(".py") and (tree / path).is_file()
+        if _is_leaf_unit_test(path) and (tree / path).is_file()
     )
     if non_code_only(items):
         selected = set(touched_unit)
@@ -325,7 +347,7 @@ def scoped_tests(tree: Path, paths: Iterable[str]) -> list[str] | None:
     seeds: set[str] = set()
     for path in items:
         if path.startswith("tests/"):
-            if path.startswith("tests/_") or path == "tests/conftest.py":
+            if _is_shared_test_infra(path):
                 return None
             continue
         if is_non_code_path(path):

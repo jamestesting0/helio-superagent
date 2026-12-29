@@ -10,16 +10,28 @@ replies blind. Calls the model through the local omo subscription; never touches
 """
 from __future__ import annotations
 
-import argparse, json, math, random, re, runpy, statistics, subprocess, sys
+import argparse, hashlib, json, math, random, re, runpy, statistics, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LEAD_MODEL = "chatgpt-subscription/gpt-6.1-terra"
-JUDGE_MODEL = "chatgpt-subscription/gpt-6.1-sol"
+_DEFAULTS = runpy.run_path(str(ROOT / "scripts/helio_config.py"))["defaults"]()
+LEAD_MODEL = _DEFAULTS.get("HELIO_LEAD_MODEL", "chatgpt-subscription/gpt-6.3-astra")
+LEAD_THINKING = _DEFAULTS.get("HELIO_LEAD_THINKING", "low")
+JUDGE_MODEL = LEAD_MODEL
 OPENERS = re.compile(r"^\W*(you'?re right|you’re right|sorry|thanks|thank you|great question|got it|understood|good catch)", re.I)
 BOLD_LABEL = re.compile(r"\*\*[^*\n]{2,60}:\*\*")
 JARGON = re.compile(r"\b(lane|custody|gate|brief|disposition|ack|inbound|SHA|head|worker|oracle|timestamp|payload|monitor|handoff)\b", re.I)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sample_fingerprint(case: dict, prompt_sha256: str, model: str, thinking: str) -> str:
+    payload = json.dumps({"case": case, "prompt_sha256": prompt_sha256, "model": model, "thinking": thinking},
+                         sort_keys=True, separators=(",", ":")).encode()
+    return sha256_bytes(payload)
 
 
 def omo(model: str, thinking: str, prompt: str, system_file: Path | None = None) -> str:
@@ -68,29 +80,48 @@ def extract_reply(output: str) -> str:
 def run(args):
     cases = json.loads(Path(args.cases).read_text())
     prompts = dict(item.split("=", 1) for item in args.prompt)
+    prompt_hashes = {name: sha256_bytes(Path(path).read_bytes()) for name, path in prompts.items()}
+    model = args.model
     out = Path(args.out)
-    done = {(r["case"], r["variant"], r["sample"]) for r in map(json.loads, out.read_text().splitlines())} if out.exists() else set()
-    jobs = [(case, name, sample) for case in cases for name in prompts for sample in range(args.samples)
-            if (case["id"], name, sample) not in done]
+    existing = [json.loads(line) for line in out.read_text().splitlines() if line.strip()] if out.exists() else []
+    done = {(r["case"], r["variant"], r["sample"], r.get("fingerprint")) for r in existing}
+    sent_done = {(r["case"], r.get("fingerprint")) for r in existing if r["variant"] == "sent"}
+    jobs = []
+    for case in cases:
+        for name in prompts:
+            fp = sample_fingerprint(case, prompt_hashes[name], model, args.thinking)
+            for sample in range(args.samples):
+                if (case["id"], name, sample, fp) not in done:
+                    jobs.append((case, name, sample, fp))
+
+    failures = []
 
     def generate(job):
-        case, name, sample = job
+        case, name, sample, fp = job
         try:
             return {"case": case["id"], "variant": name, "sample": sample,
-                    "reply": extract_reply(omo(LEAD_MODEL, args.thinking, turn_prompt(case), Path(prompts[name])))}
+                    "model": model, "thinking": args.thinking,
+                    "prompt_sha256": prompt_hashes[name], "fingerprint": fp,
+                    "reply": extract_reply(omo(model, args.thinking, turn_prompt(case), Path(prompts[name])))}
         except (RuntimeError, subprocess.TimeoutExpired) as error:
+            failures.append((case["id"], name, sample, str(error)))
             print(f"FAILED {case['id']} {name} {sample}: {error}", file=sys.stderr)
+            return None
 
     with out.open("a") as handle:
         for case in cases:
-            if (case["id"], "sent", 0) not in done and case.get("sent"):
-                handle.write(json.dumps({"case": case["id"], "variant": "sent", "sample": 0, "reply": case["sent"]}) + "\n")
+            sent_fp = sample_fingerprint(case, "sent", "sent", "sent")
+            if (case["id"], sent_fp) not in sent_done and case.get("sent"):
+                handle.write(json.dumps({"case": case["id"], "variant": "sent", "sample": 0,
+                                         "fingerprint": sent_fp, "reply": case["sent"]}) + "\n")
         with ThreadPoolExecutor(args.parallel) as pool:
             for record in pool.map(generate, jobs):
                 if record:
                     handle.write(json.dumps(record, ensure_ascii=False) + "\n")
                     handle.flush()
-    print(f"{len(jobs)} generations attempted; results in {out}")
+    print(f"{len(jobs)} generations attempted ({len(failures)} failed); results in {out}")
+    if failures:
+        raise SystemExit(f"{len(failures)} generation(s) failed; rerun before judging")
 
 
 def checks(reply: str) -> dict:
@@ -130,16 +161,35 @@ def sign_test(wins: int, losses: int) -> float:
 
 def judge(args):
     cases = {c["id"]: c for c in json.loads(Path(args.cases).read_text())}
-    records = [json.loads(line) for line in Path(args.results).read_text().splitlines()]
-    replies = {(r["case"], r["variant"], r["sample"]): r["reply"] for r in records}
+    records = [json.loads(line) for line in Path(args.results).read_text().splitlines() if line.strip()]
+    # Detect mixed prompt/model/thinking configurations within a single variant name so stale rows never contaminate A/B.
+    variant_meta: dict[str, set[tuple]] = {}
+    replies: dict[tuple[str, str, int], str] = {}
+    for r in records:
+        if r["case"] not in cases or r["variant"] not in (args.a, args.b):
+            continue
+        meta = (r.get("prompt_sha256"), r.get("model"), r.get("thinking"))
+        variant_meta.setdefault(r["variant"], set()).add(meta)
+        replies[(r["case"], r["variant"], r["sample"])] = r["reply"]
+    for name in (args.a, args.b):
+        if len(variant_meta.get(name, set())) > 1:
+            raise SystemExit(f"Variant {name!r} has mixed prompt/model/thinking records in {args.results}; use a clean output file")
     rng = random.Random(args.seed)
     pairs = []
+    imbalanced = []
     for case_id in cases:
         a = sorted(s for (c, v, s) in replies if c == case_id and v == args.a)
         b = sorted(s for (c, v, s) in replies if c == case_id and v == args.b)
-        for index in range(max(len(a), len(b)) if a and b else 0):
-            sa, sb = a[index % len(a)], b[index % len(b)]
-            pairs.append((case_id, replies[(case_id, args.a, sa)], replies[(case_id, args.b, sb)], rng.random() < 0.5))
+        if not a or not b or a != b:
+            imbalanced.append(f"{case_id} ({args.a}={a}, {args.b}={b})")
+            continue
+        for sample in a:
+            pairs.append((case_id, replies[(case_id, args.a, sample)], replies[(case_id, args.b, sample)], rng.random() < 0.5))
+    if imbalanced:
+        raise SystemExit("Incomplete or imbalanced sample matrix: " + "; ".join(imbalanced))
+
+    judge_model = args.judge_model
+    judge_failures = []
 
     def verdict(pair):
         case_id, reply_a, reply_b, swap = pair
@@ -148,9 +198,10 @@ def judge(args):
         prompt = JUDGE.format(turn=turn_prompt(case).rsplit("\n\n", 1)[0], must="; ".join(case["must"]),
                               must_not="; ".join(case.get("must_not", [])) or "none", one=one, two=two)
         try:
-            raw = omo(JUDGE_MODEL, "medium", prompt)
+            raw = omo(judge_model, "medium", prompt)
             result = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            judge_failures.append((case_id, str(error)))
             print(f"JUDGE FAILED {case_id}: {error}", file=sys.stderr)
             return None
         winner = {"1": "b" if swap else "a", "2": "a" if swap else "b"}.get(str(result["better"]), "tie")
@@ -160,6 +211,8 @@ def judge(args):
     with ThreadPoolExecutor(args.parallel) as pool:
         verdicts = [v for v in pool.map(verdict, pairs) if v]
     Path(args.results).with_suffix(f".{args.a}-vs-{args.b}.verdicts.json").write_text(json.dumps(verdicts, indent=1))
+    if judge_failures:
+        raise SystemExit(f"{len(judge_failures)}/{len(pairs)} judge call(s) failed; refusing to report partial verdicts")
 
     print(f"\nAutomatic checks (median words, mean first-sentence words, share of replies)")
     for name in (args.a, args.b):
@@ -207,9 +260,11 @@ def main():
     p = sub.add_parser("render"); p.add_argument("out"); p.add_argument("--profile", default="isolated"); p.set_defaults(func=render)
     p = sub.add_parser("run"); p.add_argument("--cases", required=True); p.add_argument("--prompt", action="append", required=True)
     p.add_argument("--out", required=True); p.add_argument("--samples", type=int, default=3)
-    p.add_argument("--thinking", default="medium"); p.add_argument("--parallel", type=int, default=6); p.set_defaults(func=run)
+    p.add_argument("--model", default=LEAD_MODEL); p.add_argument("--thinking", default=LEAD_THINKING)
+    p.add_argument("--parallel", type=int, default=6); p.set_defaults(func=run)
     p = sub.add_parser("judge"); p.add_argument("--cases", required=True); p.add_argument("--results", required=True)
     p.add_argument("--a", required=True); p.add_argument("--b", required=True); p.add_argument("--review", type=int, default=10)
+    p.add_argument("--judge-model", default=JUDGE_MODEL)
     p.add_argument("--seed", type=int, default=7); p.add_argument("--parallel", type=int, default=6); p.set_defaults(func=judge)
     args = parser.parse_args()
     args.func(args)
