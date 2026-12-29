@@ -165,12 +165,17 @@ def judge(args):
     # Detect mixed prompt/model/thinking configurations within a single variant name so stale rows never contaminate A/B.
     variant_meta: dict[str, set[tuple]] = {}
     replies: dict[tuple[str, str, int], str] = {}
+    stale = set()
     for r in records:
         if r["case"] not in cases or r["variant"] not in (args.a, args.b):
             continue
         meta = (r.get("prompt_sha256"), r.get("model"), r.get("thinking"))
         variant_meta.setdefault(r["variant"], set()).add(meta)
-        replies[(r["case"], r["variant"], r["sample"])] = r["reply"]
+        key = (r["case"], r["variant"], r["sample"])
+        inputs = ("sent",) * 3 if r["variant"] == "sent" else meta
+        if key in replies or r.get("fingerprint") != sample_fingerprint(cases[r["case"]], *inputs):
+            stale.add(r["case"])
+        replies[key] = r["reply"]
     for name in (args.a, args.b):
         if len(variant_meta.get(name, set())) > 1:
             raise SystemExit(f"Variant {name!r} has mixed prompt/model/thinking records in {args.results}; use a clean output file")
@@ -188,6 +193,10 @@ def judge(args):
     if imbalanced:
         raise SystemExit("Incomplete or imbalanced sample matrix: " + "; ".join(imbalanced))
 
+    if stale:
+        raise SystemExit("Stale, unverified or duplicate samples, regenerate in a clean file: " + ", ".join(sorted(stale)))
+    if not pairs or args.a == args.b:
+        raise SystemExit("Need two distinct variants with paired samples")
     judge_model = args.judge_model
     judge_failures = []
 
@@ -200,6 +209,9 @@ def judge(args):
         try:
             raw = omo(judge_model, "medium", prompt)
             result = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
+            if (not isinstance(result, dict) or result.get("better") not in ("1", "2", "tie")
+                    or not all(isinstance(result.get(field), bool) for field in ("pass_1", "pass_2"))):
+                raise ValueError("invalid judge verdict")
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
             judge_failures.append((case_id, str(error)))
             print(f"JUDGE FAILED {case_id}: {error}", file=sys.stderr)

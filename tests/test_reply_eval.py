@@ -72,15 +72,22 @@ class ReplyEvalTests(unittest.TestCase):
             E["judge"](jargs)
 
     def test_judge_fails_loudly_when_any_verdict_fails(self):
-        self.out.write_text("\n".join([
-            json.dumps({"case": "c1", "variant": "a", "sample": 0, "prompt_sha256": "h1", "model": "m", "thinking": "low", "reply": "Queue waits 2m."}),
-            json.dumps({"case": "c1", "variant": "b", "sample": 0, "prompt_sha256": "hb", "model": "m", "thinking": "low", "reply": "Queue waits 2m."}),
-        ]) + "\n")
+        case = json.loads(self.cases.read_text())[0]
+        self.out.write_text("".join(json.dumps({
+            "case": "c1", "variant": name, "sample": 0, "prompt_sha256": name, "model": "m", "thinking": "low",
+            "fingerprint": E["sample_fingerprint"](case, name, "m", "low"), "reply": "Queue waits 2m.",
+        }) + "\n" for name in ("a", "b")))
         jargs = argparse.Namespace(cases=str(self.cases), results=str(self.out), a="a", b="b",
                                    review=0, judge_model="m", seed=7, parallel=1)
         with patch.dict(E["judge"].__globals__, {"omo": lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))}):
             with self.assertRaisesRegex(SystemExit, "judge call\\(s\\) failed"):
                 E["judge"](jargs)
+        with patch.dict(E["judge"].__globals__, omo=lambda *_: '{"pass_1":"false","pass_2":true,"better":"tie"}'):
+            with self.assertRaisesRegex(SystemExit, "judge call"):
+                E["judge"](jargs)
+        self.cases.write_text(json.dumps([{**case, "must": ["Updated facts"]}]))
+        with self.assertRaisesRegex(SystemExit, "Stale"):
+            E["judge"](jargs)
 
 
 if __name__ == "__main__":

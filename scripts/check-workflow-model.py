@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""No-tools semantic contract checks using rendered Helio instructions and Terra.
+"""No-tools semantic contract checks using rendered Helio instructions and the configured model.
 
 These check model decisions, not end-to-end execution. Installed CLI integration
 tests independently exercise real Git/Discord delivery and authority boundaries.
