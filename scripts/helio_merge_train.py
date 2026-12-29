@@ -6,6 +6,7 @@ Being behind main is never a reason to refresh a PR or ask again; the combinatio
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import datetime
 import hashlib
@@ -467,8 +468,10 @@ def plan(world: World, prs: list[int] | None, all_open: int | None, restart: boo
     train.update(status="planning", base=main_sha(world), members=[], excluded=list(train.pop("carried", None) or []),
                  candidate=None, tree=None, run=None, ci=None)
     train["branch"] = f"helio/merge-train-{train['id']}"
-    for number in sorted(set(prs)):
-        current, reason = screen(world, number)
+    numbers = sorted(set(prs))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda number: screen(world, number), numbers))
+    for number, (current, reason) in zip(numbers, results):
         if reason:
             train["excluded"].append({"pr": number, "reason": reason})
         else:
@@ -699,21 +702,23 @@ def merged_state(world: World, number: int) -> dict:
     return gh_json(world, "pr", "view", str(number), "--repo", world.repo, "--json", "state,mergeCommit,headRefOid")
 
 
-def merge_one(world: World, member: dict, expected: str, *, checked_open: bool = False) -> tuple[str, bool]:
-    """Merge one member and return its merge commit and whether it landed directly on the expected main.
+def merge_one(world: World, member: dict, expected: str, *, checked_open: bool = False) -> tuple[str, bool, str]:
+    """Return the merge commit, whether its first parent matches main, and its tree.
 
     A member GitHub already merged at the approved head (a run interrupted after the merge) is adopted, never merged
     twice; an uncertain merge is read back, never retried blindly.
     """
-    def landed() -> tuple[str, bool] | None:
+    def landed() -> tuple[str, bool, str] | None:
         state = merged_state(world, member["pr"])
         if state.get("state") != "MERGED":
             return None
         commit = (state.get("mergeCommit") or {}).get("oid", "")
-        parents = gh_json(world, "api", f"repos/{world.repo}/commits/{commit}", "--jq", "[.parents[].sha]")
+        evidence = gh_json(world, "api", f"repos/{world.repo}/commits/{commit}",
+                           "--jq", "{parents: [.parents[].sha], tree: .commit.tree.sha}")
+        parents = evidence["parents"]
         if state.get("headRefOid") != member["head"]:
             raise TrainError(f"#{member['pr']} was merged at a different head; inspect main")
-        return commit, bool(parents) and parents[0] == expected
+        return commit, bool(parents) and parents[0] == expected, evidence["tree"] or ""
 
     if not checked_open:
         already = landed()
@@ -815,10 +820,12 @@ def merge_all(world: World, train: dict) -> list[str] | None:
         problem = eligible_from(world, member, snap) if snap is not None else eligible(world, member)
         if problem:
             return stopped(world, train, problem)
+    tree = None
     merged_in_loop = 0
     for member in train["members"]:
         if member.get("merged"):
             expected = member["merged"]
+            tree = None
             continue
         snap = fresh_pulls.get(member["pr"]) if merged_in_loop == 0 else None
         problem = authorized(world, train) or (None if snap is not None else eligible(world, member))
@@ -826,7 +833,7 @@ def merge_all(world: World, train: dict) -> list[str] | None:
             return stopped(world, train, problem)
         try:
             checked_open = snap is not None and snap.get("state") == "OPEN"
-            member["merged"], direct = merge_one(world, member, expected, checked_open=checked_open)
+            member["merged"], direct, tree = merge_one(world, member, expected, checked_open=checked_open)
         except TrainError as error:
             return stopped(world, train, str(error))
         merged_in_loop += 1
@@ -835,7 +842,8 @@ def merge_all(world: World, train: dict) -> list[str] | None:
         if not direct:
             return stopped(world, train, f"someone pushed to main while #{member['pr']} was merging, so main is no longer what "
                                          "was tested; nothing was restarted")
-    tree = world.run(["gh", "api", f"repos/{world.repo}/commits/{expected}", "--jq", ".commit.tree.sha"]).strip()
+    if tree is None:  # resumed after recording the final merge
+        tree = world.run(["gh", "api", f"repos/{world.repo}/commits/{expected}", "--jq", ".commit.tree.sha"]).strip()
     if tree != train["tree"]:
         return stopped(world, train, f"main's tree {tree[:7]} differs from the tested {train['tree'][:7]}; nothing was restarted")
     train["tip"] = expected

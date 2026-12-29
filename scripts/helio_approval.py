@@ -10,7 +10,8 @@ activity shows it was pushed before the message.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 import datetime
 import json
 import re
@@ -220,8 +221,13 @@ def require_only(numbers: set[int], revision: str, repo: str, running_revision: 
     detail = f"ask the sender to approve what would ship: PR {listed}, main {revision}, running {running_revision or 'unknown'}"
     if not running_revision or not re.fullmatch(r"[0-9a-f]{40}", running_revision):
         raise Refused("running revision is unverified; " + detail)
-    pulls = {number: (prefetched[number] if prefetched and number in prefetched else github_json(repo, f"/pulls/{number}"))
-             for number in sorted(numbers)}
+    def read_each(read):
+        # The broker scopes its GitHub credential to the current request.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = {n: pool.submit(copy_context().run, read, n) for n in sorted(numbers)}
+            return {n: job.result() for n, job in jobs.items()}
+
+    pulls = read_each(lambda n: prefetched[n] if prefetched and n in prefetched else github_json(repo, f"/pulls/{n}"))
     heads = [pull.get("head", {}).get("sha", "") for pull in pulls.values()]
     if named and not all(any(sha.startswith(token.lower()) for sha in (revision, *heads)) for token in named):
         raise Refused("the PR revision differs from the combined approval; " + detail)
@@ -232,17 +238,19 @@ def require_only(numbers: set[int], revision: str, repo: str, running_revision: 
     merges = {pull.get("merge_commit_sha") for pull in pulls.values()}
     if not all(pull.get("merged") for pull in pulls.values()) or revision not in merges or tip != revision:
         raise Refused(f"main {tip} is not the merge of PR {listed}; " + detail)
-    allowed = set(merges)
-    for number in pulls:
+
+    def history(number):
+        evidence = set()
         page = 1
         while True:
             commits = github_json(repo, f"/pulls/{number}/commits?per_page=100&page={page}")
-            allowed.update(commit["sha"] for commit in commits)
+            evidence.update(commit["sha"] for commit in commits)
             if len(commits) < 100:
-                break
+                return evidence
             page += 1
             if page > 3:
                 raise Refused("PR commit evidence exceeds GitHub's 250-commit limit; " + detail)
+    allowed = merges.union(*read_each(history).values())
     page, seen = 1, 0
     while True:
         comparison = github_json(repo, f"/compare/{running_revision}...{revision}?per_page=100&page={page}")

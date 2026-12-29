@@ -78,6 +78,7 @@ def verify_confirmation(channel_id,message_id,revision,config,fetch=get_json,now
     return author_id,prompt_id
 
 REMOTE_INSPECT=r'''import datetime,ipaddress,json,os,re,subprocess
+from concurrent.futures import ThreadPoolExecutor
 def r(*a):
  try:
   p=subprocess.run(a,capture_output=True,text=True,timeout=25)
@@ -109,13 +110,15 @@ if pip_only:
   seen+=len(dirs)+len(files)
   if seen>20000 or any(os.path.islink(os.path.join(root,name)) for name in dirs+files):pip_only=False;break
 hc,head=r(*git,'rev-parse','HEAD')
-tc,tip=r(*git,'ls-remote','--heads','origin','refs/heads/main')
-pc,properties=r('systemctl','show','elobot','-p','ExecStartPre','-p','ExecStart','-p','ActiveState','-p','SubState','-p','NRestarts','-p','ExecMainStartTimestamp','-p','MainPID')
+with ThreadPoolExecutor(max_workers=1) as pool:
+ dns=pool.submit(r,'getent','ahostsv4','gateway.discord.gg')
+ tc,tip=r(*git,'ls-remote','--heads','origin','refs/heads/main')
+ gc,addresses=dns.result()
+pc,properties=r('systemctl','show','elobot','-p','ExecStartPre','-p','ExecStart','-p','ActiveState','-p','SubState','-p','NRestarts','-p','ExecMainStartTimestamp','-p','MainPID','-p','InvocationID','-p','User')
 uc,_=r('sudo','-n','-l','/usr/bin/systemctl','restart','elobot')
-ic,invocation=r('systemctl','show','elobot','-p','InvocationID','--value')
-invocation=invocation.strip()
-jc,logs=r('journalctl','-u','elobot','_SYSTEMD_INVOCATION_ID='+invocation,'--grep',r'^(Logged in as|1212767017917218876|\[git\] (Already up to date at|Updated))','--reverse','-n','20','--no-pager','-q','-o','json') if ic==0 and re.fullmatch(r'[0-9a-f]{32}',invocation) else (1,'')
 lines=dict(x.split('=',1) for x in properties.splitlines() if '=' in x)
+ic,invocation=pc,lines.get('InvocationID','').strip()
+jc,logs=r('journalctl','-u','elobot','_SYSTEMD_INVOCATION_ID='+invocation,'--grep',r'^(Logged in as|1212767017917218876|\[git\] (Already up to date at|Updated))','--reverse','-n','20','--no-pager','-q','-o','json') if ic==0 and re.fullmatch(r'[0-9a-f]{32}',invocation) else (1,'')
 entries=[]
 if jc==0:
  try:entries=list(reversed([json.loads(line) for line in logs.splitlines() if line.strip()]))
@@ -145,8 +148,7 @@ if not running_revision and phase=='running' and dc==0 and stamp and int(stamp.g
 pre=lines.get('ExecStartPre','');start=lines.get('ExecStart','')
 safe_pre=pre.count('{')==1 and 'path=/usr/local/sbin/elobot-update ; argv[]=/usr/local/sbin/elobot-update ;' in pre
 safe_start=start.count('{')==1 and 'path=/usr/local/bin/elobot-start ; argv[]=/usr/local/bin/elobot-start ;' in start
-gc,addresses=r('getent','ahostsv4','gateway.discord.gg')
-sc_user,user=r('systemctl','show','elobot','-p','User','--value')
+sc_user,user=pc,lines.get('User','')
 uid_code,uid=r('id','-u',user.strip()) if sc_user==0 and user.strip() else (1,'')
 socket_code,sockets=r('ss','-tneH','state','established','( dport = :443 )')
 gateway=gateway_health(uid,addresses,sockets) if gc==sc_user==uid_code==socket_code==0 else 'unavailable'

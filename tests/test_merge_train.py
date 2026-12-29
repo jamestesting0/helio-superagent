@@ -217,8 +217,11 @@ class Case(unittest.TestCase):
             if "-X" in args:
                 return ""
             commit = path.rsplit("/", 1)[1]
-            if "[.parents[].sha]" in args:
-                return json.dumps(git("rev-list", "--parents", "-n1", commit, cwd=self.gh.origin).split()[1:])
+            if "[.parents[].sha]" in args[-1]:
+                parents = git("rev-list", "--parents", "-n1", commit, cwd=self.gh.origin).split()[1:]
+                if ".commit.tree.sha" in args[-1]:
+                    return json.dumps({"parents": parents, "tree": self.gh.sha(f"{commit}^{{tree}}")})
+                return json.dumps(parents)
             return self.gh.sha(f"{commit}^{{tree}}")
         raise AssertionError(argv)
 

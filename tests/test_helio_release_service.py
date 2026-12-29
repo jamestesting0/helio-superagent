@@ -226,7 +226,7 @@ class RemoteEvidenceTests(unittest.TestCase):
    with self.subTest(sockets=sockets,uid=uid):
     self.assertEqual(probe(uid,addresses,sockets),expected)
 
- def probe(self,reflog_time,updater=False,probes=None):
+ def probe(self,reflog_time,updater=False,probes=None,show_failure=False):
   def run(argv,**kw):
    if probes and tuple(argv) in probes:
     code,out=probes[tuple(argv)]
@@ -237,10 +237,10 @@ class RemoteEvidenceTests(unittest.TestCase):
    elif 'ls-remote' in argv:out=REV+' refs/heads/main'
    elif 'reflog' in argv:out=REV+' HEAD@{'+str(reflog_time)+'}'
    elif argv[0]=='date':out='200'
-   elif 'InvocationID' in argv:out='a'*32
    elif argv[0]=='systemctl':
-    if 'InvocationID' in ' '.join(argv):out='a'*32
-    else:out='ActiveState=active\nNRestarts=0\nExecMainStartTimestamp=Wed 2026-11-04 16:28:58 UTC\n'
+    if show_failure:return SimpleNamespace(returncode=1,stdout='')
+    self.assertTrue({'User','InvocationID','MainPID'} <= set(argv))
+    out='InvocationID='+'a'*32+'\nUser=elobot\nActiveState=active\nNRestarts=0\nExecMainStartTimestamp=Wed 2026-11-04 16:28:58 UTC\n'
    elif argv[0]=='journalctl':
     entries=[('Logged in as',201000000),(OWNER,202000000),('1212767017917218876',203000000)]
     if updater:entries.insert(0,('[git] Already up to date at '+REV[:7]+'.',200000000))
@@ -254,13 +254,13 @@ class RemoteEvidenceTests(unittest.TestCase):
  def test_remote_gateway_observation_uses_bounded_readonly_probe_results(self):
   commands={
    ('getent','ahostsv4','gateway.discord.gg'):(0,'162.159.133.234 STREAM gateway.discord.gg\n'),
-   ('systemctl','show','elobot','-p','User','--value'):(0,'elobot\n'),
    ('id','-u','elobot'):(0,'1001\n'),
    ('ss','-tneH','state','established','( dport = :443 )'):(0,'0 0 10.0.0.2:42300 162.159.133.234:443 uid:1001 ino:3\n'),
   }
   self.assertEqual(self.probe(100,probes=commands)['gateway_health'],'connected')
   sockets=('ss','-tneH','state','established','( dport = :443 )')
   self.assertEqual(self.probe(100,probes={**commands,sockets:(0,'')})['gateway_health'],'no_connection')
+  self.assertEqual(self.probe(100,probes=commands,show_failure=True)['gateway_health'],'unavailable')
   for command in commands:
    with self.subTest(command=command):
     self.assertEqual(self.probe(100,probes={**commands,command:(1,'')})['gateway_health'],'unavailable')

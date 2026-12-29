@@ -343,6 +343,23 @@ class PlanApprovalTests(unittest.TestCase):
 
 
 class RevisionTests(unittest.TestCase):
+    def test_request_credential_reaches_each_pr_and_its_paginated_history(self):
+        from unittest.mock import patch
+        base = "b" * 40
+        def read(repo, path):
+            self.assertEqual(A["GITHUB_TOKEN"].get(), "request")
+            if path == "/branches/main":
+                return {"commit": {"sha": HEAD}}
+            if path.startswith("/compare/"):
+                return dict(status="ahead", merge_base_commit={"sha": base}, total_commits=2,
+                            commits=[{"sha": "1"}, {"sha": "2"}])
+            if "/commits?" in path:
+                return [{"sha": "x"}] * 100 if path.endswith("page=1") else [{"sha": path.split("/")[2]}]
+            return dict(merged=True, merge_commit_sha=HEAD if path.endswith("1") else "a" * 40)
+        with A["with_github_token"]("request"), patch.dict(A["require_only"].__globals__, github_json=read):
+            A["require_only"]({1, 2}, HEAD, REPO, base)
+        self.assertIsNone(A["GITHUB_TOKEN"].get())
+
     def test_quoted_commit_cannot_pin_a_revision_pushed_after_the_approval(self):
         with self.assertRaises(A["Refused"]):
             A["check_revision"](HEAD, message("restart the bot\n> " + HEAD), REPO, "main",
