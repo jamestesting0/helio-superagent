@@ -308,7 +308,9 @@ class StrictBrowser:
             self.page['tag'] = json.loads(script.split(',tag=', 1)[1].split(';', 1)[0])
             return {'ok': True, 'result': json.dumps({**self.answer, 'tag': self.page['tag']})}
         if 'ids:lis()' in script:
-            return {'ok': True, 'result': json.dumps({'ids': [], 'before': 'old'})}
+            ready = self.filled and not self.sent and 'editor:editorText()' in script
+            return {'ok': True, 'result': json.dumps({'ids': [], 'before': 'old',
+                                                      'editor': '/leaderboard lb_type: Hitrate' if ready else ''})}
         if 'elementFromPoint' in script:
             return {'ok': True, 'result': json.dumps({'covered_by': self.cover, 'inside': ''})}
         if 'map(fieldName)' in script:

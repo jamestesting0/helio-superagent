@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 import json
@@ -86,14 +87,18 @@ def observe(state: Path, repo: str) -> dict[str, str]:
     result = {
         "Observed": datetime.now(timezone.utc).isoformat(),
         "Scope": "Read-only isolated-runtime probe. Access now does not prove a queued sync completed.",
-        "DNS": probe([sys.executable, "-c",
-                      "import socket; socket.getaddrinfo('api.github.com',443); print('api.github.com resolved')"]),
-        "Identity": probe(["gh", "api", "user", "--jq", ".login"]),
-        "REST issue #4": probe(["gh", "api", f"repos/{repo}/issues/4", "--jq", ".state"]),
-        "GraphQL issue #4": probe(["gh", "issue", "view", "4", "--repo", repo, "--json", "state", "--jq", ".state"]),
-        "Rate budget": probe(["gh", "api", "rate_limit", "--jq",
-                              '{rest: .resources.core.remaining, graphql: .resources.graphql.remaining}']),
     }
+    commands = {
+        "DNS": [sys.executable, "-c",
+                      "import socket; socket.getaddrinfo('api.github.com',443); print('api.github.com resolved')"],
+        "Identity": ["gh", "api", "user", "--jq", ".login"],
+        "REST issue #4": ["gh", "api", f"repos/{repo}/issues/4", "--jq", ".state"],
+        "GraphQL issue #4": ["gh", "issue", "view", "4", "--repo", repo, "--json", "state", "--jq", ".state"],
+        "Rate budget": ["gh", "api", "rate_limit", "--jq",
+                              '{rest: .resources.core.remaining, graphql: .resources.graphql.remaining}'],
+    }
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        result.update(zip(commands, pool.map(probe, commands.values())))
     result.update(queue_status(state, repo))
     return result
 

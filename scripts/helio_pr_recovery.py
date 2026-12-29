@@ -511,15 +511,28 @@ def watch(store: Store, run: Runner, seen: set[str], now: float | None = None,
     lines = []
     clock = time.time() if now is None else now
     cache = cycle_cache if cycle_cache is not None else {}
-    for issue in S["issues"](store) if only is None else sorted(only):
+    with store.operations() as db:
+        rows = db.execute("SELECT repo,issue,job,generation,revision,data FROM pr_waits WHERE repo=? ORDER BY issue",
+                          (store.repo,)).fetchall()
+        damage = set()
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='custody_damage'").fetchone():
+            damage = {r[0] for r in db.execute("SELECT issue FROM custody_damage WHERE repo=?", (store.repo,))}
+    for row in rows:
+        issue = row[1]
+        if only is not None and issue not in only:
+            continue
         wait = None
         try:
-            wait = S["load"](store, issue)
-            if wait is None:
-                continue
-            with store.operations() as db:
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='custody_damage'").fetchone():
-                    db.execute("DELETE FROM custody_damage WHERE repo=? AND issue=?", (store.repo, issue))
+            wait = S["decode"](row)
+            # Other issues may have taken minutes. Never act on a superseded revision.
+            if issue in damage or not wait.data.get("terminal"):
+                with store.operations() as db:
+                    current = db.execute("SELECT revision FROM pr_waits WHERE repo=? AND issue=?",
+                                         (store.repo, issue)).fetchone()
+                    if not current or current[0] != wait.revision:
+                        continue
+                    if issue in damage:
+                        db.execute("DELETE FROM custody_damage WHERE repo=? AND issue=?", (store.repo, issue))
             wait = tick(store, wait, run, clock, cycle_cache=cache)
         except (S["Changed"], A["S"]["Changed"], P["S"]["Changed"]):
             continue  # A different controller owns the committed effect; reconcile next pass.

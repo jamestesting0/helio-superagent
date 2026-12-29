@@ -153,9 +153,10 @@ return JSON.stringify({{state:'pending',...(last||{{}}),expected:bot,
  seen:lis().filter(l=>!base.has(l.id)).slice(-3).map(l=>({{id:mid(l),author:author(l),author_id:authorId(l)}}))}});""")
 
 
-def baseline_script(target=None):
+def baseline_script(target=None, *, with_editor=False):
     """Message IDs and the target's text, taken before an action so even an instant edit is seen as an answer."""
-    return page(f"const target={json.dumps(target)};return JSON.stringify({{ids:lis().map(l=>l.id),before:target&&li(target)?li(target).innerText:null,dialog:!!document.querySelector('[role=dialog]')}});")
+    editor = "editor:editorText()," if with_editor else ""
+    return page(f"const target={json.dumps(target)};return JSON.stringify({{{editor}ids:lis().map(l=>l.id),before:target&&li(target)?li(target).innerText:null,dialog:!!document.querySelector('[role=dialog]')}});")
 
 
 def state_dir(home):
@@ -531,13 +532,13 @@ if(o)return o.innerText.trim();await new Promise(r=>setTimeout(r,150));}return '
             if top.split('\n')[0].strip() != step['value']:
                 raise Refused(f"QA_OPTION_MISMATCH {step['name']}: top suggestion is {top!r}, not {step['value']!r}; nothing was sent")
         bsk('press', 'Tab', '--session', session, '--context', ctx, '--selector', EDITOR)
-    readback = evaluate(session, ctx, page("return editorText();")) or ''
+    baseline = evaluate(session, ctx, baseline_script(with_editor=True))
+    readback = baseline.pop('editor', None) or ''
     if f'/{path}' not in readback:
         raise Refused(f'the message box no longer shows /{path}; nothing was sent')
     for step in plan:
         if step['name'] not in readback or (not step['value'].isdigit() and step['value'] not in readback):
             raise Refused(f"message box does not show {step['name']}={step['value']} ({readback!r}); nothing was sent")
-    baseline = evaluate(session, ctx, baseline_script())
     bot = bot_identity(home)  # looked up before sending: a failure after it would invite a resend
     save_sessions(home, {**load_sessions(home), profile: entry})
     try:

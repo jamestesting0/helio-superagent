@@ -120,6 +120,18 @@ class ClassifyTests(unittest.TestCase):
         placed = m['placement'](table, Path(self.dir.name))
         self.assertEqual([placed[p]['where'] for p in ('match resubmit', 'help', 'gone')], ['bound', 'anywhere', 'unknown'])
 
+    def test_placement_cache_tracks_content_even_for_already_dirty_files(self):
+        source = Path(self.dir.name)
+        placement = m['placement_reasons']
+        with patch.object(Path, 'home', return_value=source):
+            self.assertEqual(placement(source), self.result)
+            with patch.dict(placement.__globals__, classify=lambda *a, **kw: self.fail('unexpected parse')):
+                self.assertEqual(placement(source), self.result)
+            (source / 'elo_bot/extensions/matches.py').write_text('')
+            self.assertNotEqual(placement(source), self.result)
+            (source / '.cache/helio/command-placement.json').write_text('{')
+            self.assertEqual(placement(source), m['classify'](source))
+
     def test_a_bound_command_is_posted_with_a_warning_and_unknown_names_are_suggested(self):
         """The code reading only guesses: /match submit looked bound because it refuses inside Final threads alone."""
         table = {'match base submit': {'mention': '</match base submit:1>', 'where': 'bound', 'why': ['compares x']}}

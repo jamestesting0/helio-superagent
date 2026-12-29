@@ -5,6 +5,7 @@ The boundary is what beta is given, not what its code says: the beta bot token w
 database login that MongoDB reports can reach elo_beta only. Elo Bot's source and layout are never inspected."""
 import fcntl,json,os,pwd,runpy,shutil,stat,subprocess,time,urllib.request
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 class RunError(Exception):pass
 
@@ -182,9 +183,11 @@ def start(home: Path,check=False):
     entry=os.environ.get('HELIO_BETA_ENTRY')
     if not entry:raise RunError('HELIO_BETA_ENTRY is not set; run helio update to render it from helio.env')
     client=runpy.run_path(str(Path(__file__).with_name('helio_beta_client.py')))
-    beta=runpy.run_path(str(Path(__file__).with_name('helio-beta.py')))
-    checkout=with_main(home,in_scope(home,Path.cwd()))
-    python,script,env=prepare(home,checkout,client['healthy'](),os.getuid(),entry)
+    source=in_scope(home,Path.cwd())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        healthy=pool.submit(client['healthy'])
+        checkout=with_main(home,source)
+        python,script,env=prepare(home,checkout,healthy.result(),os.getuid(),entry)
     if check:
         where='' if checkout==Path.cwd().resolve() else f' in {checkout} (this branch merged with current main, local only)'
         print(f'Beta launch configuration: isolated account, beta identity and a database login limited to elo_beta '

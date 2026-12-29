@@ -11,6 +11,7 @@ message box, so tests never type `/` or pick between Elo Beta and the production
 Where a command can run is read from Elo Bot's source: a command that compares the current channel (a match
 looked up by its thread, a channel name, ID or parent check) is bound and is refused in the Test thread.
 """
+import hashlib, sys, tempfile
 import ast, difflib, json, os, re, subprocess, urllib.error, urllib.request
 from pathlib import Path
 
@@ -176,16 +177,20 @@ def _callees(node):
                 yield func.attr
 
 
-def classify(source_root: Path, depth: int = 4):
+def sources(root):
+    return {path: path.read_bytes() for path in sorted((root / 'elo_bot').rglob('*.py'))}
+
+
+def classify(source_root: Path, depth: int = 4, *, files=None):
     """For every slash command in the elo_bot package, the reasons it is bound to a channel (empty: usable anywhere)."""
     functions, commands = {}, {}
     trees = {}
-    for path in sorted((source_root / 'elo_bot').rglob('*.py')):
+    for path, data in (sources(source_root) if files is None else files).items():
         # A guess, so it never blocks: Elo Bot may use syntax newer than the python3 running this, and the
         # commands in a file it cannot read simply have an unknown placement.
         # Bytes, so a file's own encoding declaration applies; one it cannot decode is skipped like bad syntax.
         try:
-            trees[_module_name(path, source_root)] = ast.parse(path.read_bytes(), str(path))
+            trees[_module_name(path, source_root)] = ast.parse(data, str(path))
         except (SyntaxError, ValueError):
             continue
     # Groups are declared once (e.g. extensions/match/groups.py) and imported by the mixins that decorate with them.
@@ -254,9 +259,39 @@ def source_root():
     return Path(os.environ.get('HELIO_PROJECT', Path.home() / 'PythonProjects/elo-bot'))
 
 
+def placement_reasons(source):
+    # Hash the actual parser inputs. Git status alone misses edits to already dirty files.
+    files = sources(source)
+    key = hashlib.sha256(Path(__file__).read_bytes())
+    key.update(sys.version.encode())
+    for path, data in files.items():
+        key.update(os.fsencode(path.relative_to(source)) + b'\0' + hashlib.sha256(data).digest())
+    cache = Path.home() / '.cache/helio/command-placement.json'
+    try:
+        record = json.loads(cache.read_text())
+        if isinstance(record, dict) and record.get('key') == key.hexdigest():
+            reasons = record.get('reasons')
+            if isinstance(reasons, dict) and all(isinstance(v, list) and all(isinstance(r, str) for r in v)
+                                                 for v in reasons.values()):
+                return reasons
+    except (OSError, ValueError):
+        pass
+    reasons = classify(source, files=files)
+    try:
+        cache.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache.parent) as tmp:
+            candidate = Path(tmp) / cache.name
+            candidate.write_text(json.dumps({'key': key.hexdigest(), 'reasons': reasons}))
+            candidate.chmod(0o600)
+            candidate.replace(cache)
+    except OSError:
+        pass  # A read-only home can still run QA.
+    return reasons
+
+
 def placement(table, source):
     """Where each registered command can be run: anywhere, bound (with the reasons), or unknown in this source."""
-    reasons = classify(source)
+    reasons = placement_reasons(source)
     out = {}
     for path, mention in table.items():
         why = reasons.get(path)

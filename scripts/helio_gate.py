@@ -283,14 +283,17 @@ def coverage(store, issue, content, scope, result, plan=None):
     return True
 
 
-def audit_packet(project, context, job, facts):
+def candidate(project, context):
     snapshot = READER["Snapshot"](project, context["head"])
-    patch, paths = snapshot.patch(context["base"])
-    neighbors = {}
-    for location in facts["result"].get("consumers", []):
-        if not isinstance(location, dict) or set(location) != {"path", "line"} or len(neighbors) >= 16:
-            raise ValueError("invalid or oversized consumer list")
-        neighbors[str(location)] = snapshot.read(location)
+    return snapshot, *snapshot.patch(context["base"])
+
+
+def audit_packet(candidate_data, context, job, facts):
+    snapshot, patch, paths = candidate_data
+    locations = facts["result"].get("consumers", [])
+    if len(locations) > 16 or any(not isinstance(loc, dict) or set(loc) != {"path", "line"} for loc in locations):
+        raise ValueError("invalid or oversized consumer list")
+    neighbors = dict(zip(map(str, locations), snapshot.batch(locations)))
     packet = dict(
         facts,
         patch=patch,
@@ -375,7 +378,7 @@ def additive_test(before, after):
     return bool(start and end and start[1] and start[0].items() <= end[0].items() and start[1].items() < end[1].items())
 
 
-def can_skip(job, context, facts, project):
+def can_skip(job, context, facts, project, candidate_data=None):
     result = facts["result"]
     if (
         job["route"] != "skip"
@@ -387,8 +390,7 @@ def can_skip(job, context, facts, project):
     ):
         return False
     # Compare the declared impact with the actual candidate, including new files and consumers.
-    snapshot = READER["Snapshot"](project, context["head"])
-    patch, paths = snapshot.patch(context["base"])
+    snapshot, patch, paths = candidate_data or candidate(project, context)
     if sorted(result.get("local_paths", [])) != sorted(paths) or not result.get("outputs"):
         return False
     if job["risk"] == "static":
@@ -523,15 +525,16 @@ def prepare(store, project, context, suite, content, result, summary, visuals, e
             regressions=suite.get("regressions", []),
         )
         key = digest([{k: v for k, v in context.items() if k not in ("generation", "authority_proof")}, facts])
+        candidate_data = candidate(project, context)
         try:
-            skip = can_skip(job, context, facts, project)
+            skip = can_skip(job, context, facts, project, candidate_data)
         except (SyntaxError, subprocess.CalledProcessError, ValueError):
             # Added or removed files and unverifiable shapes cannot prove a local change.
             skip = False
         packet = None
         if not skip:
             route_config = NATIVE["routing"](project)
-            packet = audit_packet(project, context, job, facts)
+            packet = audit_packet(candidate_data, context, job, facts)
         with ledger(store.state) as db:
             job = get(db, repo, issue)
             bound_pr = db.execute("SELECT pr FROM gate_jobs WHERE repo=? AND issue=?", (repo, issue)).fetchone()[0]

@@ -1,6 +1,7 @@
 """Bounded Git object reads for a tool-free Architect. No checkout or repository code execution."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -89,7 +90,13 @@ class Snapshot:
         return subprocess.run(["git", "--no-pager", "--no-replace-objects", *args], cwd=self.project, check=True,
                               capture_output=True, timeout=20).stdout.decode(errors="replace")
 
-    def read(self, request: dict) -> str:
+    def batch(self, requests):
+        if not requests:
+            return []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return list(pool.map(self.read, requests))
+
+    def read(self, request: dict, *, lines=None) -> str:
         if "search" in request:
             term = request["search"]
             if not isinstance(term, str) or not 2 <= len(term) <= 120 or not term.isprintable():
@@ -118,7 +125,8 @@ class Snapshot:
             return "Outside the available snapshot"
         if "history" in request:
             return clean(self.git("log", "-8", "--format=%h %s", self.revision, "--", path))[:1600]
-        lines = self.git("cat-file", "blob", self.files[path]).splitlines()
+        if lines is None:
+            lines = self.git("cat-file", "blob", self.files[path]).splitlines()
         start = max(0, int(request.get("line", 1)) - 30)
         chunk = []
         for number, line in enumerate(lines[start:start + 100], start + 1):
@@ -143,7 +151,7 @@ class Snapshot:
             lines = self.git("cat-file", "blob", self.files[guide]).splitlines()
             best = max(range(len(lines)), key=lambda i: len(terms.intersection(re.findall("[a-z]+", lines[i].lower()))), default=0)
             request = {"path": guide, "line": best + 1}
-            evidence.append([request, self.read(request)])
+            evidence.append([request, self.read(request, lines=lines)])
             for line in lines:
                 score = len(terms.intersection(re.findall("[a-z]+", line.lower())))
                 for target in re.findall(r"\]\(([^)#]+\.md)(?:#[^)]*)?\)", line):
@@ -213,10 +221,10 @@ class Snapshot:
                 break
             if turn == 3 or not isinstance(answer["reads"], list) or not 1 <= len(answer["reads"]) <= 10:
                 raise ValueError("Architect read budget exceeded")
-            for request in answer["reads"]:
-                if not isinstance(request, dict):
-                    raise ValueError("invalid read request")
-                packet["evidence"].append([request, self.read(request)[:8000]])
+            if not all(isinstance(request, dict) for request in answer["reads"]):
+                raise ValueError("invalid read request")
+            for request, result in zip(answer["reads"], self.batch(answer["reads"])):
+                packet["evidence"].append([request, result[:8000]])
         refs = answer.get("references")
         if (answer.get("status") not in ("ready", "needs_decision", "needs_evidence")
                 or not isinstance(refs, list) or len(refs) > 12 or not all(self.verified(ref) for ref in refs)

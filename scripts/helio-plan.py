@@ -239,7 +239,7 @@ class GitHub:
         self.repo, self.run = repo, run
 
     def issue(self, number: int) -> dict:
-        result = json.loads(self.run(["gh", "issue", "view", str(number), "--repo", self.repo, "--json", "state,title,body,comments,labels"]))
+        result = json.loads(self.run(["gh", "issue", "view", str(number), "--repo", self.repo, "--json", "state,title,body,labels"]))
         if result.get("state") == "CLOSED":
             REQUEST_CLI["REQUESTS"]["closed"](self.repo, number, datetime.datetime.now(datetime.timezone.utc))
         return result
@@ -251,7 +251,9 @@ class GitHub:
         issue["comments"] = [{"body": comment["body"], "url": comment["html_url"],
                               "author": {"login": (comment.get("user") or {}).get("login")}}
                              for page in pages for comment in page]
-        login = self.run(["gh", "api", "user", "--jq", ".login"])
+        return self.owned_comment(number, issue, self.run(["gh", "api", "user", "--jq", ".login"]))
+
+    def owned_comment(self, number, issue, login):
         matches = []
         for comment in issue.get("comments") or []:
             match = re.fullmatch(rf"https://github\.com/{re.escape(self.repo)}/issues/{number}#issuecomment-(\d+)",
@@ -324,8 +326,22 @@ class GitHub:
 
     def labelled(self) -> list[int]:
         found = json.loads(self.run(["gh", "issue", "list", "--repo", self.repo, "--label", LABEL, "--state", "open",
-                                     "--limit", "200", "--json", "number"]))
+                                     "--limit", "10000", "--json", "number"]))
+        if len(found) == 10000:
+            raise Refused("plan list reached the GitHub limit")
         return sorted(item["number"] for item in found)
+
+    def waiting(self):
+        numbers = self.labelled()
+        batch = runpy.run_path(str(HERE / "helio_github_batch.py"))
+        plans = batch["issues"](self.run, self.repo, numbers, plans=True)
+        login = self.run(["gh", "api", "user", "--jq", ".login"]) if plans else None
+        waiting = []
+        for n in numbers:
+            comment = self.owned_comment(n, plans[n], login) if n in plans else self.plan_comment(n)
+            if state(n, comment[3])[0] != "PLAN_APPROVED":
+                waiting.append(n)
+        return waiting
 
 
 def discord_message(message_id: str, channel: str | None = None, fingerprint: str | None = None) -> dict:
@@ -1697,7 +1713,7 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
         elif args.command == "work":
             lines = authorize_work(args, gh, discord(args.message, args.channel))
         elif args.command == "list":
-            waiting = [n for n in gh.labelled() if state(n, gh.plan_comment(n)[3])[0] != "PLAN_APPROVED"]
+            waiting = gh.waiting()
             lines = [f"PLANS_AWAITING count={len(waiting)}" + (" issues=" + ",".join(f"#{n}" for n in waiting) if waiting else "")]
         else:
             if args.command == "drop":

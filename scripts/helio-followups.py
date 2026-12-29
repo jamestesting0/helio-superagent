@@ -186,7 +186,8 @@ def check(db: sqlite3.Connection, include_announced: bool, observation: dict | N
     statuses = ("open", "announced") if include_announced else ("open",)
     rows = db.execute(f"SELECT issue, anchor_message_id, kind, created_at FROM followups WHERE repo = ? AND status IN ({','.join('?' * len(statuses))}) AND (status = 'open' OR announcement IS NULL) ORDER BY created_at",
                       (REPO, *statuses)).fetchall()
-    head_cache: dict = {}
+    batch = runpy.run_path(str(Path(__file__).with_name("helio_github_batch.py")))
+    head_cache: dict = {"issues": batch["issues"](run, REPO, (row[0] for row in rows))}
     if observation is not None:
         head_cache["head"] = observation.get("running_revision") if observation.get("active") and observation.get("login_evidence") == "observed" else None
     failed = 0
@@ -230,7 +231,7 @@ def check_prs(custody_seen: set[str] | None = None, *, observation: dict | None 
         try:
             cache["open_pulls"] = json.loads(run(
                 ["gh", "pr", "list", "--repo", REPO, "--state", "open", "--base", "main", "--limit", "10000",
-                 "--json", readiness["FIELDS"] + ",labels"]))
+                 "--json", readiness["FIELDS"] + ",labels,body"]))
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
             pass  # Individual consumers handle and report GitHub unavailability cleanly.
     store = issues["Issues"](REPO, STATE, command=lambda argv, _stdin=None: run(argv))
@@ -583,6 +584,19 @@ def main() -> int:
         architect = runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))
         canary_state = {"warning": ""}
         background = BackgroundTasks()
+        next_probe = 0.0
+
+        def probe_due():
+            nonlocal next_probe
+            clock = time.monotonic()
+            if clock < next_probe:
+                return
+            next_probe = clock + min(60, check_seconds)
+            try:
+                recent_checks(STATE, REPO, custody_seen, check_schedule, time.time(), clock)
+            except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                emit_line(f"FOLLOWUP_WARN recent PR inspection unavailable: {type(error).__name__}")
+
         while True:
             cycle_started = time.monotonic()
             cycle_cache: dict = {}
@@ -594,10 +608,15 @@ def main() -> int:
                     emit_line(f'FOLLOWUP_DECISION_DIGEST id={digest["id"]} read="helio decide digest --id {digest["id"]}" audience=owner')
             except (OSError, ValueError, sqlite3.Error) as error:
                 emit_line(f"FOLLOWUP_WARN decision upkeep unavailable: {type(error).__name__}")
+            probe_due()
             observation = observer["poll"](db, lambda: json.loads(run(["helio", "release", "inspect"])))
+            probe_due()
             check(db, include_announced=first, observation=observation)
+            probe_due()
             check_prs(custody_seen, observation=observation, cycle_cache=cycle_cache)
+            probe_due()
             check_work(cycle_cache=cycle_cache)
+            probe_due()
             plans = runpy.run_path(str(Path(__file__).with_name("helio-plan.py")))
             recovered = plans["PLAN_PUBLICATION"]["watch"](REPO, plans["GitHub"](REPO))
             if recovered:
@@ -605,6 +624,7 @@ def main() -> int:
             events = observer["pending"](db)
             if events:
                 emit_line(f'FOLLOWUP_ORACLE_PENDING count={len(events)} oldest={events[0]} read="helio followups oracle --event {events[0]}" audience=owner')
+            probe_due()
             for warning in issue_sync["reconcile"](STATE, REPO, limit=2, timeout=60):
                 emit_line(f"FOLLOWUP_WARN issue sync pending: {warning}"[:1000])
             for line in issue_sync["reminders"](STATE, REPO, int(time.time())):
@@ -615,6 +635,7 @@ def main() -> int:
                     emit_line(incident[:1000])
             except OSError as error:
                 emit_line(f"FOLLOWUP_WARN GitHub credential check unavailable: {type(error).__name__}")
+            probe_due()
             def _run_canary() -> None:
                 lines, canary_state["warning"] = canary_cycle(canary_state["warning"])
                 for line in lines:
@@ -644,11 +665,7 @@ def main() -> int:
                 if remaining <= 0:
                     break
                 time.sleep(min(check_seconds, remaining))
-                if deadline - time.monotonic() > check_seconds:
-                    try:
-                        recent_checks(STATE, REPO, custody_seen, check_schedule, time.time(), time.monotonic())
-                    except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                        emit_line(f"FOLLOWUP_WARN recent PR inspection unavailable: {type(error).__name__}")
+                probe_due()
     return 0
 
 

@@ -193,3 +193,38 @@ class PaginationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BatchTests(unittest.TestCase):
+    def test_graphql_combines_search_and_paths_across_pages(self):
+        module = runpy.run_path(str(SCRIPT))
+        calls = []
+
+        def fake(argv):
+            if argv[2].startswith("/search"):
+                return json.dumps({"items": [{"number": 1}], "total_count": 1, "incomplete_results": False})
+            self.assertEqual(argv[2], "graphql")
+            calls.append(argv)
+            n = len(calls)
+            return json.dumps({"data": {"repository": {"pullRequests": {
+                "pageInfo": {"hasNextPage": n == 1, "endCursor": "cursor"}, "totalCount": 2,
+                "nodes": [{"number": n, "title": "fix", "url": "url", "headRefName": "branch",
+                           "changedFiles": 1, "files": {"nodes": [{"path": f"{n}.py"}],
+                                                       "pageInfo": {"hasNextPage": False}}}]}}}})
+
+        with patch.dict(module["pulls"].__globals__, run=fake):
+            rows, complete = module["pulls"]("o/r", "search", ["2.py"])
+        self.assertTrue(complete)
+        self.assertEqual(len(calls), 2)
+        self.assertIn('after:"cursor"', calls[1][4])
+        self.assertIn("matches search", rows[0])
+        self.assertIn("touches 2.py", rows[1])
+
+    def test_partial_or_truncated_issue_reads_need_an_individual_read(self):
+        read = runpy.run_path(str(SCRIPT.with_name("helio_github_batch.py")))["issues"]
+        records = {f"i{i}": {"state": "OPEN", "comments": {"nodes": [], "pageInfo": {"hasNextPage": i == 2}}}
+                   for i in [1, 2]}
+        response = {"data": {"repository": records}}
+        self.assertEqual(set(read(lambda _: json.dumps(response), "o/r", [1, 2], plans=True)), {1})
+        response["errors"] = [{"message": "partial"}]
+        self.assertEqual(read(lambda _: json.dumps(response), "o/r", [1, 2]), {})

@@ -19,7 +19,7 @@ import tarfile
 import tempfile
 import time
 import urllib.parse
-from contextlib import closing
+from contextlib import closing, ExitStack
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -43,29 +43,39 @@ def retention(state: Path, now: float, apply: bool) -> dict:
     values = RETENTION["params"](now)
     changed: dict[str, int] = {}
     skipped: dict[str, str] = {}
-    for rule in RETENTION["RULES"]:
-        path = state / rule.db
-        if not rule.sql or not path.exists() or rule.table not in RETENTION["tables"](path):
-            continue
-        key = f"{rule.db}:{rule.table}"
-        try:
-            if apply:
-                with closing(sqlite3.connect(path, timeout=5)) as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    count = sum(db.execute(statement, values).rowcount for statement in rule.sql)
-                    db.commit()
-            else:
-                # A preview counts on a private copy read through a read-only connection: no write lock, no write.
-                with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)) as live, \
-                        closing(sqlite3.connect(":memory:")) as copy:
-                    live.backup(copy)
-                    count = sum(copy.execute(statement, values).rowcount for statement in rule.sql)
-        except sqlite3.OperationalError as error:
-            # A store its owning code has not migrated yet: nothing of it is changed (the transaction rolls back), and it is reported.
-            skipped[key] = str(error)
-            continue
-        if count:
-            changed[key] = count
+    copies = {}
+    with ExitStack() as stack:
+        for rule in RETENTION["RULES"]:
+            path = state / rule.db
+            if not rule.sql or not path.exists() or rule.table not in RETENTION["tables"](path):
+                continue
+            key = f"{rule.db}:{rule.table}"
+            try:
+                if apply:
+                    with closing(sqlite3.connect(path, timeout=5)) as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        count = sum(db.execute(statement, values).rowcount for statement in rule.sql)
+                        db.commit()
+                else:
+                    # A preview counts on a private copy read through a read-only connection: no write lock, no write.
+                    if path not in copies:
+                        copy = stack.enter_context(closing(sqlite3.connect(":memory:")))
+                        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as live:
+                            live.backup(copy)
+                        copies[path] = copy
+                    copy = copies[path]
+                    copy.execute("SAVEPOINT preview")
+                    try:
+                        count = sum(copy.execute(statement, values).rowcount for statement in rule.sql)
+                    finally:
+                        copy.execute("ROLLBACK TO preview")
+                        copy.execute("RELEASE preview")
+            except sqlite3.OperationalError as error:
+                # A store its owning code has not migrated yet: nothing of it is changed (the transaction rolls back), and it is reported.
+                skipped[key] = str(error)
+                continue
+            if count:
+                changed[key] = count
     return {"rows": changed, "skipped": skipped, "uncovered": RETENTION["uncovered"](state)}
 
 

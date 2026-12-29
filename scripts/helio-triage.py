@@ -13,6 +13,8 @@ refreshing the origin/main remote-tracking ref.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import runpy
 import datetime
 import json
 import os
@@ -112,9 +114,48 @@ def issues(repo: str, terms: str, now: datetime.datetime) -> tuple[list[str], bo
     return [f"#{i['number']} [{i['state'].lower()}] {i['title']} {i['html_url']}" for i in keep], complete
 
 
+def pull_files(repo):
+    """Fetch a page of PRs with their first 100 paths. Fall back for larger PRs or partial results."""
+    query = runpy.run_path(str(Path(__file__).with_name("helio_github_batch.py")))["query"]
+    cursor = None
+    found = {}
+    while True:
+        selection = """pullRequests(states:OPEN,first:25,after:%s){
+            nodes{number title headRefName url changedFiles files(first:100){nodes{path} pageInfo{hasNextPage}}}
+            pageInfo{hasNextPage endCursor} totalCount}""" % json.dumps(cursor)
+        page = query(run, repo, selection)["pullRequests"]
+        for item in page["nodes"]:
+            files = item["files"]
+            if files["pageInfo"]["hasNextPage"] or len(files["nodes"]) != item["changedFiles"]:
+                raise ValueError("path pagination required")
+            found[item["number"]] = item, {f["path"] for f in files["nodes"]}
+        if not page["pageInfo"]["hasNextPage"]:
+            if len(found) != page["totalCount"]:
+                raise ValueError("incomplete pull list")
+            return found
+        next_cursor = page["pageInfo"]["endCursor"]
+        if not next_cursor or next_cursor == cursor:
+            raise ValueError("missing next page")
+        cursor = next_cursor
+
+
 def pulls(repo: str, terms: str, paths: list[str]) -> tuple[list[str], bool]:
     matched, complete = search(repo, f"is:open {terms}", "pr")
     lines: dict[int, str] = {}
+    if paths:
+        try:
+            found = pull_files(repo)
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.SubprocessError):
+            pass  # The paginated REST path below also checks the actual file count.
+        else:
+            matched_ids = {issue["number"] for issue in matched}
+            for number, (item, filenames) in found.items():
+                touched = sorted(filenames.intersection(paths))
+                if touched or number in matched_ids:
+                    reason = "touches " + ", ".join(touched) if touched else "matches search"
+                    lines[number] = f"#{number} {item['title']} ({item['headRefName']}) {item['url']} [{reason}]"
+            matched = [issue for issue in matched if issue["number"] not in found]
+            paths = []
     for issue in matched:
         pull: Pull = json.loads(run(["gh", "api", f"/repos/{repo}/pulls/{issue['number']}"]))
         lines[pull["number"]] = f"#{pull['number']} {pull['title']} ({pull['head']['ref']}) {pull['html_url']} [matches search]"
@@ -183,15 +224,20 @@ def main() -> int:
     ]
     failed = 0
     complete = True
-    for title, check in checks:
-        try:
-            lines, checked_all = check()
-            complete = complete and checked_all
-            section(title, lines)
-        except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-            failed += 1
-            complete = False
-            section(title, [f"UNAVAILABLE: {error}"])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        # Logs of origin/main must observe the completed fetch, even if it failed.
+        futures = {i: pool.submit(checks[i][1]) for i in (0, 2, 3, 4)}
+        for i, (title, check) in enumerate(checks):
+            if i == 1:
+                futures.update({j: pool.submit(checks[j][1]) for j in (1, 5)})
+            try:
+                lines, checked_all = futures[i].result()
+                complete = complete and checked_all
+                section(title, lines)
+            except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                failed += 1
+                complete = False
+                section(title, [f"UNAVAILABLE: {error}"])
     print(f"complete: {str(complete).lower()}")
     if not complete:
         print("Incomplete checks: do not assume no overlap.")
