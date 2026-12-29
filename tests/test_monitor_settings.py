@@ -44,6 +44,10 @@ class MonitorSettingsTests(unittest.TestCase):
         inode = self.settings.stat().st_ino
         self.assertIn("unchanged (16384)", self.run_sync("apply"))
         self.assertEqual(self.settings.stat().st_ino, inode)
+        original["terminal"]["monitorMaxCharsPerInjection"] = 32768
+        self.settings.write_text(json.dumps(original))
+        self.assertIn("unchanged (32768)", self.run_sync("apply"))
+        self.assertEqual(json.loads(self.settings.read_text()), original)
 
     def test_missing_settings_are_created_but_unsafe_paths_and_shapes_are_refused(self):
         self.settings.unlink()

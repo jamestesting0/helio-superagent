@@ -63,11 +63,11 @@ class VaultTests(unittest.TestCase):
     if proc.poll() is not None:self.fail('vault exited before readiness')
     time.sleep(.02)
    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as c:
-    c.settimeout(3);c.connect(str(sock));raw=json.dumps(self.req).encode();c.sendall(struct.pack('!I',len(raw))+raw)
-    header=c.recv(4);self.assertEqual(len(header),4);length=struct.unpack('!I',header)[0]
-    data=b''
-    while len(data)<length:data+=c.recv(length-len(data))
-    self.assertFalse(json.loads(data)['ok'])
+    # Peer credentials must suffice to refuse before the client sends any BSON.
+    c.settimeout(3);c.connect(str(sock))
+    header=M['receive_exact'](c,4)
+    data=M['receive_exact'](c,struct.unpack('!I',header)[0])
+    self.assertEqual(json.loads(data),{'ok':False,'error':'backup refused or failed'})
    self.assertEqual(list(self.root.iterdir()),[])
   finally:
    proc.terminate();proc.wait(timeout=5)

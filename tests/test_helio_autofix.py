@@ -1,5 +1,6 @@
 """Automatic PR gates exercise real git and unittest against an offline GitHub boundary."""
 import hermetic  # noqa: F401  # must precede anything that reads HOME or PATH
+from git_fixture import repositories
 import json
 import os
 from pathlib import Path
@@ -79,20 +80,7 @@ class AutofixTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.project = self.root / "project"
-        self.git("init", "--bare", "-b", "main", str(self.root / "origin.git"), cwd=self.root)
-        self.git("clone", str(self.root / "origin.git"), str(self.project), cwd=self.root)
-        self.git("config", "user.email", "test@example.invalid")
-        self.git("config", "user.name", "Test")
-        self.write(".gitignore", ".venv/\n")
-        self.write("value.py", "def value():\n    return 1\n")
-        self.write("tests/__init__.py", "")
-        self.write("tests/test_existing.py", "import unittest\nclass Existing(unittest.TestCase):\n    def test_existing(self): self.assertTrue(True)\n")
-        self.commit()
-        self.git("push", "origin", "main")
-        self.git("checkout", "-b", "helio/autofix-7")
-        self.write("value.py", "def value():\n    return 2\n")
-        self.write("tests/test_regression.py", REGRESSION)
-        self.commit()
+        repositories(self.project, self.setup_repository)
         python = self.project / ".venv/bin/python"
         python.parent.mkdir(parents=True)
         python.symlink_to(sys.executable)
@@ -108,6 +96,22 @@ class AutofixTests(unittest.TestCase):
                     "HELIO_PROJECT": str(self.project), "HELIO_GITHUB_REPO": "o/r", "HELIO_AUTOFIX": "on",
                     "HELIO_AUTOFIX_MAX_LINES": "40", "HELIO_AUTOFIX_MAX_FILES": "3",
                     "HELIO_AUTOFIX_MAX_OPEN": "3", "HELIO_AUTOFIX_DENY": "private/**,*.env*,**/migrations/**"}
+
+    def setup_repository(self):
+        self.git("init", "--bare", "-b", "main", str(self.root / "origin.git"), cwd=self.root)
+        self.git("clone", str(self.root / "origin.git"), str(self.project), cwd=self.root)
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "user.name", "Test")
+        self.write(".gitignore", ".venv/\n")
+        self.write("value.py", "def value():\n    return 1\n")
+        self.write("tests/__init__.py", "")
+        self.write("tests/test_existing.py", "import unittest\nclass Existing(unittest.TestCase):\n    def test_existing(self): self.assertTrue(True)\n")
+        self.commit()
+        self.git("push", "origin", "main")
+        self.git("checkout", "-b", "helio/autofix-7")
+        self.write("value.py", "def value():\n    return 2\n")
+        self.write("tests/test_regression.py", REGRESSION)
+        self.commit()
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
         return subprocess.run(["git", *args], cwd=cwd or self.project, check=True,

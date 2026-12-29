@@ -180,6 +180,9 @@ Check readiness with `helio doctor` in another terminal.
 The offline suites use disposable state and leave live Discord and production untouched.
 
 ```sh
+# Isolated parallel run, with a matching test inventory from unittest discovery
+~/PythonProjects/elo-bot/.venv/bin/python tests/run_parallel.py -j 8
+# Serial reference
 PYTHONDONTWRITEBYTECODE=1 ~/PythonProjects/elo-bot/.venv/bin/python -m unittest discover -s tests
 (cd discord-inbound && bun test --timeout 60000)
 (cd vendor/dori-mode/scripts && bun test)

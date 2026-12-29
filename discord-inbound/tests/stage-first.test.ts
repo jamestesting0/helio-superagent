@@ -11,10 +11,19 @@ test("a slow attachment in one channel does not delay another conversation's mes
 import ${JSON.stringify(join(import.meta.dir, "../fixtures/discord.ts"))};
 import { Listener } from ${JSON.stringify(join(import.meta.dir, "../fixtures/discord-client.ts"))};
 import { Database } from "bun:sqlite";
+import { Delivery } from ${JSON.stringify(join(import.meta.dir, "../delivery/delivery.ts"))};
+const ready = Promise.withResolvers();
+const refresh = Delivery.prototype.refresh;
+Delivery.prototype.refresh = function(id, previous, payload) {
+  const changed = refresh.call(this, id, previous, payload);
+  if (changed && id === "952" && JSON.parse(payload).preparation_complete) ready.resolve();
+  return changed;
+};
 const fixtureFetch = globalThis.fetch;
 globalThis.fetch = Object.assign(async (input, init) => {
   if (String(input).includes("slow-notes.txt")) {
-    await Bun.sleep(1500);
+    const timeout = setTimeout(() => ready.reject(new Error("other channel stalled")), 1500);
+    try { await ready.promise; } finally { clearTimeout(timeout); }
     const db = new Database(${JSON.stringify(join(dir, "discord-delivery.sqlite"))}, { readonly: true });
     const row = db.query("SELECT payload FROM delivery WHERE stream='inbound' AND id='952'").get();
     db.close();

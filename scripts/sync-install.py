@@ -185,7 +185,7 @@ def run(home, action, update_launcher=False, profile=None):
  reported=changes+(['omo/omo.jsonc'] if models_data else [])
  print('Managed updates: '+(', '.join(reported) if reported else 'none'))
  if bootstrap_limits: print('Worker settings: initialize the legacy installation projection')
- print(f'Project terminal.monitorMaxCharsPerInjection: {"set to 16384" if settings_changed else "unchanged"}')
+ print(f'Project terminal.monitorMaxCharsPerInjection: {"set to 16384" if settings_changed else f"unchanged ({limit})"}')
  if retired: print('Retired (no longer used, will be removed): '+', '.join(retired))
  print('Credentials, authorization lists, runtime state, other project settings and memory are excluded.')
  if action=='apply':

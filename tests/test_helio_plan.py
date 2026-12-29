@@ -1,5 +1,6 @@
 """Opt-in issue plans: structured template, GitHub-held state, approval and the PR path."""
 import hermetic  # noqa: F401  # must precede anything that reads HOME or PATH
+from git_fixture import repositories
 import argparse
 import contextlib
 import copy
@@ -1050,9 +1051,19 @@ class SubmitTests(PlanCase):
         git = lambda cwd, *argv: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *argv], cwd=cwd,
                                                 check=True, capture_output=True, text=True).stdout.strip()
         self.git = git
+        self.work = self.dir / "work"
+        repositories(self.work, self.setup_repository)
+        os.environ["HELIO_PROJECT"] = str(self.work)
+        self.addCleanup(os.environ.pop, "HELIO_PROJECT", None)
+        result = {"scope": [{"status": "met", "evidence": "test_window"}, {"status": "deviation", "evidence": "reminder at 50 minutes"}],
+                  "done_when": [{"status": "met", "evidence": "test_old_matches"}]}
+        (self.dir / "result.json").write_text(json.dumps(result))
+        (self.dir / "summary.md").write_text("Shortened the window and added the reminder.")
+
+    def setup_repository(self):
+        git = self.git
         subprocess.run(["git", "init", "--bare", "-b", "main", str(self.dir / "origin.git")], check=True, capture_output=True)
         subprocess.run(["git", "clone", str(self.dir / "origin.git"), str(self.dir / "work")], check=True, capture_output=True)
-        self.work = self.dir / "work"
         git(self.work, "config", "user.name", "t")
         git(self.work, "config", "user.email", "t@t")
         # The sample change lives in docs/, which Elo Bot never loads, so these publication tests need no visual review.
@@ -1062,12 +1073,6 @@ class SubmitTests(PlanCase):
         git(self.work, "checkout", "-b", "helio/issue-12")
         (self.work / "docs/a.txt").write_text("two\n")
         git(self.work, "commit", "-am", "change")
-        os.environ["HELIO_PROJECT"] = str(self.work)
-        self.addCleanup(os.environ.pop, "HELIO_PROJECT", None)
-        result = {"scope": [{"status": "met", "evidence": "test_window"}, {"status": "deviation", "evidence": "reminder at 50 minutes"}],
-                  "done_when": [{"status": "met", "evidence": "test_old_matches"}]}
-        (self.dir / "result.json").write_text(json.dumps(result))
-        (self.dir / "summary.md").write_text("Shortened the window and added the reminder.")
 
     def submit(self, suite=None, adopt=None):
         return self.run_cli("pr", "submit", "--issue", "12", "--result-file", str(self.dir / "result.json"),

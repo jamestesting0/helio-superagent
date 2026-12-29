@@ -1,5 +1,7 @@
 """Builds every Helio state database with the code that owns it, for tests that must see real schemas."""
 import hermetic  # noqa: F401  # must precede anything that reads HOME or PATH
+import shutil
+from functools import cache
 import json
 import os
 import runpy
@@ -26,7 +28,13 @@ await sendOnce({ path: `${state}/reply-sends.sqlite`, target: "1", text: "x", no
 
 
 def build_state(state: Path) -> None:
-    state.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(template(), state)
+
+
+@cache
+def template() -> Path:
+    state = hermetic.ROOT / 'state-template' / 'state'
+    state.mkdir(parents=True)
     env = {**os.environ, "DORI_STATE_DIR": str(state)}
     subprocess.run(["bun", "-e", TS_STORES], cwd=ROOT / "discord-inbound", env=env, check=True, capture_output=True)
     with mock.patch.dict(os.environ, {"DORI_STATE_DIR": str(state), "HOME": str(state.parent)}):
@@ -66,6 +74,12 @@ def build_state(state: Path) -> None:
                            followup["Request"](1, "1", "2", "Follow-up", "New scope", ("bug",)))
         work = runpy.run_path(str(SCRIPTS / "helio-work.py"), run_name="helio_work_fixture")
         work["connect"]().close()
+
+    for path in state.glob("*.sqlite"):
+        with closing(sqlite3.connect(path)) as db:
+            if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                raise RuntimeError(f"open fixture: {path.name}")
+    return state
 
 
 def tables(state: Path) -> dict[str, list[str]]:

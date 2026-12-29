@@ -1,5 +1,4 @@
 import { mock, spyOn } from "bun:test";
-import sharp from "sharp";
 import { FakeClock } from "./clock.ts";
 import { now, turnMessages, messages, conversationHistory, conversationMessages, dmMessages, forwarded, bugReport, replyFollowup, replyParents, replyEvent } from "./discord-data.ts";
 import { Client, Listener } from "./discord-client.ts";
@@ -63,7 +62,7 @@ if (process.env.DORI_TEST_REFRESH === "1") {
     if (refreshes === 2) process.exit(0);
   });
 }
-const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: "#ff0000" } }).png().toBuffer();
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4z8AAAAMBAQCc479ZAAAAAElFTkSuQmCC", "base64");
 
 globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
   const url = new URL(String(input));

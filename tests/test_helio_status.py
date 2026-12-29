@@ -41,7 +41,7 @@ class IntakeStatusTests(unittest.TestCase):
             output = io.StringIO()
             command = subprocess.CompletedProcess([], 1, stdout="", stderr="")
             with patch.object(Path, "home", return_value=home), patch.dict(os.environ, {"DORI_STATE_DIR": str(state)}), \
-                    patch("subprocess.run", return_value=command), redirect_stdout(output):
+                    patch("sys.argv", ["helio-status.py"]), patch("subprocess.run", return_value=command), redirect_stdout(output):
                 runpy.run_path(str(ROOT / "scripts/helio-status.py"), run_name="__main__")
             fields = dict(line.split(": ", 1) for line in output.getvalue().splitlines())
             self.assertEqual(fields["Pending inbound"], "4")
