@@ -39,4 +39,8 @@ export class ReplyOptions {
   }
 }
 
+export async function readReply(path: string): Promise<string> {
+  return (await (path === "-" ? Bun.stdin : Bun.file(path)).text()).trimEnd();
+}
+
 export const replyFlag = (flag: string) => ["--event", "--disposition", "--waiting-on", "--job", "--issue"].includes(flag);

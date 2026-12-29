@@ -92,7 +92,7 @@ test("a message to the owner and a ping to Helio from the same person never shar
   expect(turns.map((turn) => turn.turn.message_ids)).toEqual([["1"]]);
 });
 
-async function guard(laterAuthors: string[], forOwner: boolean) {
+async function guard(laterAuthors: string[], forOwner: boolean, done = false) {
   const dir = await mkdtemp(join(tmpdir(), "helio-owner-guard-"));
   const delivery = new Delivery(join(dir, "discord-delivery.sqlite"));
   const store = new Conversations(join(dir, "discord-conversations.sqlite"));
@@ -100,7 +100,7 @@ async function guard(laterAuthors: string[], forOwner: boolean) {
   try {
     delivery.stage("inbound", target, JSON.stringify({
       channel_id: NORMAL, author_id: STAFF, role: "STAFF_QUESTION", content: "help", attachments: [],
-      ...(forOwner ? { for_owner: true } : {}),
+      sent_at: new Date().toISOString(), ...(forOwner ? { for_owner: true } : {}),
     }));
     // Helio has read the later messages (--seen), so only the owner rule decides.
     const later = laterAuthors.map((id, n) => String(BigInt(target) + BigInt(n + 1)));
@@ -109,10 +109,10 @@ async function guard(laterAuthors: string[], forOwner: boolean) {
         author: { id, username: `user${id}` }, content: "later", timestamp: new Date(AT).toISOString() })) : { content: "help" }) as Rest;
     const sent: string[] = [];
     const result = await guardedReply({
-      delivery, store, rest, channel: NORMAL, target, covers: [], seen: later, owner: OWNER,
-      send: async () => { sent.push("sent"); return "900"; }, cleanup: async () => {}, now: () => AT, warn: () => {},
+      delivery, store, rest, done, channel: NORMAL, target, covers: [], seen: later, owner: OWNER,
+      send: async () => { sent.push("sent"); return "900"; }, cleanup: async () => {}, now: () => Date.now(), warn: () => {},
     });
-    return { code: result.code, lines: result.lines, sent };
+    return { code: result.code, lines: result.lines, sent, disposition: delivery.status("inbound", target).disposition };
   } finally {
     delivery.close();
     store.dispose();
@@ -123,6 +123,9 @@ async function guard(laterAuthors: string[], forOwner: boolean) {
 test("Helio does not answer for the owner once the owner has answered", async () => {
   const skipped = await guard([STAFF, OWNER], true);
   expect([skipped.code, skipped.sent]).toEqual([4, []]);
+  expect(skipped.disposition).toBe("pending");
+  const completed = await guard([STAFF, OWNER], true, true);
+  expect([completed.code, completed.sent, completed.disposition]).toEqual([4, [], "done"]);
   expect(skipped.lines[0]).toContain("the owner already answered");
   expect((await guard([STAFF], true)).sent).toEqual(["sent"]);
   expect((await guard([OWNER], false)).sent).toEqual(["sent"]);

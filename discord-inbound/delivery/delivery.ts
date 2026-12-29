@@ -229,8 +229,8 @@ export class Delivery {
     if (!accepted) this.check(id, now);
   }
 
-  acknowledge(stream: Stream, id: string): void {
-    this.finish(stream, id, "done", null);
+  acknowledge(stream: Stream, id: string, expectedPayload?: string): void {
+    this.finish(stream, id, "done", null, expectedPayload);
   }
 
   irrelevant(id: string, reason: string): BlockResult {
@@ -259,7 +259,7 @@ export class Delivery {
     };
   }
 
-  private finish(stream: Stream, id: string, disposition: Disposition, reason: string | null): BlockResult {
+  private finish(stream: Stream, id: string, disposition: Disposition, reason: string | null, expectedPayload?: string): BlockResult {
     if (stream === "inbound") {
       for (const warning of this.expire(undefined, id).warnings) console.warn(`DELIVERY_WARN ${warning}`);
     }
@@ -274,6 +274,9 @@ export class Delivery {
           throw new RangeError(`Delivery ${id} already has disposition ${previous}`);
         }
         return { dismissed: [] };
+      }
+      if (expectedPayload !== undefined && expectedPayload !== row.payload) {
+        throw new RangeError(`Delivery ${id} changed during reply; review before acknowledging`);
       }
       if (stream === "inbound") this.requireKnownTimestamp(id);
       if (disposition === "irrelevant") {

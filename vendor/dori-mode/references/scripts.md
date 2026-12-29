@@ -166,3 +166,5 @@ Runs `hooks.transcribe` and prints the transcript. A failed or empty transcripti
 
 ### `dori heavy <label> -- <command ...>`
 Waits until load is under `heavyMaxLoad` and one of `heavySlots` is free, then runs the command and frees the slot when it exits. A slot held by a process that no longer exists (or a zombie) is taken over. Use it for full builds and test suites. Installs, focused tests and git do not need it.
+
+For `dori send`, `--text-file -` reads literal text from stdin. Pass data directly through the process API. Never interpolate it into a shell command.

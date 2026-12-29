@@ -73,8 +73,10 @@ test("bot evidence survives live/backlog overlap and pending replay without dupl
         ...row, backlog: true, recovered: true,
       })) },
     })));
-    await run(dir, "ack.ts", ["done", "inbound", "50"]);
-    await run(dir, "ack.ts", ["done", "inbound", "51"]);
+    const batch = await invoke(dir, "ack.ts", ["done", "inbound", "50,51"]);
+    expect(batch.exitCode).toBe(0);
+    expect(batch.stdout).toContain("ACK_DONE stream=inbound message_id=50");
+    expect(batch.stdout).toContain("ACK_DONE stream=inbound message_id=51");
     const acknowledged = await invoke(dir, "inbound.ts", [], options);
     expect({ exitCode: acknowledged.exitCode, stderr: acknowledged.stderr }).toEqual({ exitCode: 0, stderr: "" });
     expect(reports(acknowledged.stdout)).toEqual([]);

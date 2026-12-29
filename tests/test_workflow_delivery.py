@@ -129,6 +129,51 @@ class WorkflowDeliveryTests(unittest.TestCase):
             db.row_factory = sqlite3.Row
             return dict(db.execute("SELECT * FROM conversations WHERE anchor_message_id='500'").fetchone())
 
+    def stage_original(self):
+        module = self.installed / ".dori/discord-inbound/delivery/delivery.ts"
+        script = f"""
+            import {{ Delivery }} from {json.dumps(str(module))};
+            const d = new Delivery(process.env.DORI_STATE_DIR + "/discord-delivery.sqlite");
+            d.stage("inbound", "500", JSON.stringify({{channel_id:"100", author_id:"77",
+                sent_at:new Date().toISOString(), content:"Please change the fact.", preparation_complete:true}}));
+            d.close();
+        """
+        subprocess.run(["bun", "-e", script], env=self.env, check=True, timeout=10)
+
+    def test_plain_stdin_reply_only_finishes_a_matching_original_after_delivery(self):
+        self.stage_original()
+        for options, code in (({"event": None, "channel": "200"}, 3),
+                              ({"event": "progress:1", "extra": ("--disposition", "progress")}, 2)):
+            args = self.command("reply.ts", "Holding", **options)
+            result = subprocess.run([*args, "--done"], env=self.env, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, code, result.stderr)
+        self.assertEqual(self.messages(), [])
+        args = self.command("reply.ts", "", event=None)
+        result = subprocess.run([*args[:-1], "-", "--done"], env=self.env, text=True, input="Fixed `/queue` $(literal)\n",
+                                capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)  # stdin still passes through guardText
+        self.assertEqual(self.messages(), [])
+        result = subprocess.run([*args[:-1], "-", "--done"], env=self.env, text=True, input="Fixed `/queue` $literal\n",
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ACK_DONE stream=inbound message_id=500", result.stdout)
+        self.assertEqual(self.messages()[0]["content"], "Fixed `/queue` $literal")
+        with sqlite3.connect(self.state / "discord-delivery.sqlite") as db:
+            self.assertEqual(db.execute("SELECT id,disposition FROM handling").fetchall(), [("500", "done")])
+
+    def test_uncertain_plain_reply_stays_pending_and_recovery_does_not_repeat_post(self):
+        self.stage_original()
+        with urllib.request.urlopen(self.url + "fixture/fail-next?channel=100", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+        args = self.command("reply.ts", "Fixed.", event=None, extra=("--done",))
+        result = subprocess.run(args, env=self.env, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        with sqlite3.connect(self.state / "discord-delivery.sqlite") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM handling").fetchone()[0], 0)
+        retry = self.invoke("reply.ts", "Fixed.", event=None, extra=("--done",))
+        self.assertIn("ACK_DONE stream=inbound message_id=500", retry.stdout)
+        self.assertEqual(len(self.messages()), 1)
+
     def test_final_evidence_settles_the_requested_topic_and_retry_does_not_post_again(self):
         self.open_topic()
         flags = ("--disposition", "final", "--job", "issue-8",

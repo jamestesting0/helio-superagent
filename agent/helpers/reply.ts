@@ -1,4 +1,4 @@
-import { ReplyOptions, replyFlag } from "./reply-shared.ts";
+import { readReply, ReplyOptions, replyFlag } from "./reply-shared.ts";
 import { Discord } from "./vendor/dori-mode/scripts/src/messenger/discord.ts";
 import { outgoingText } from "./discord-text.ts";
 import { fetchHttp } from "./vendor/dori-mode/scripts/src/messenger/http.ts";
@@ -29,15 +29,16 @@ async function postReply(discord: Discord, target: Target, content: string, ment
   })).id;
 }
 
-const USAGE = "Usage: bun reply.ts CHANNEL_ID MESSAGE_ID (--text-file PATH | TEXT) [--event KEY --disposition final|progress|question [--waiting-on TEXT] [--job KEY] [--issue URL] [--topic TOPIC]] [--covers ID,...] [--seen ID,...] [--ping ID,...]; events require DORI_STATE_DIR";
+const USAGE = "Usage: bun reply.ts CHANNEL_ID MESSAGE_ID (--text-file PATH|- | TEXT) [--done | --event KEY --disposition final|progress|question [--waiting-on TEXT] [--job KEY] [--issue URL] [--topic TOPIC]] [--covers ID,...] [--seen ID,...] [--ping ID,...]; events require DORI_STATE_DIR";
 
 // --text-file keeps reply text away from any shell: inside a shell command string, `code` and $(...) are executed and vanish.
 export function parseArgs(argv: readonly string[]):
-  { channel_id: string; message_id: string; text: string; text_file?: string; event?: string; covers: string[]; seen: string[]; ping?: string[]; topic?: string;
+  { channel_id: string; message_id: string; text: string; text_file?: string; done?: boolean; event?: string; covers: string[]; seen: string[]; ping?: string[]; topic?: string;
     meaning?: { disposition: "final" | "progress" | "question"; waiting_on?: string; job?: string; issue?: string } } | undefined {
   const positional: string[] = [];
   let textFile: string | undefined;
   const options = new ReplyOptions();
+  let done = false;
   let topic: string | undefined;
   const lists: Record<"--covers" | "--seen" | "--ping", string[]> = { "--covers": [], "--seen": [], "--ping": [] };
   for (let i = 0; i < argv.length; i++) {
@@ -45,6 +46,8 @@ export function parseArgs(argv: readonly string[]):
     if (positional.length === 2 && textFile === undefined && arg === "--text-file") {
       textFile = argv[++i];
       if (!textFile) return undefined;
+    } else if ((positional.length === 3 || textFile !== undefined) && arg === "--done" && !done) {
+      done = true;
     } else if ((positional.length === 3 || textFile !== undefined) && replyFlag(arg)) {
       if (!options.take(arg, argv[++i])) return undefined;
     } else if ((positional.length === 3 || textFile !== undefined) && arg === "--topic") {
@@ -60,9 +63,9 @@ export function parseArgs(argv: readonly string[]):
   const [channel_id, message_id, text] = positional;
   if (channel_id === undefined || message_id === undefined || (text === undefined && textFile === undefined)) return undefined;
   const metadata = options.finish();
-  if (!metadata || (topic && !metadata.meaning)) return undefined;
+  if (!metadata || (topic && !metadata.meaning) || (done && metadata.event)) return undefined;
   return { channel_id, message_id, text: text ?? "", ...(textFile !== undefined ? { text_file: textFile } : {}),
-    ...metadata, covers: lists["--covers"], seen: lists["--seen"],
+    ...metadata, ...(done ? { done } : {}), covers: lists["--covers"], seen: lists["--seen"],
     ...(lists["--ping"].length ? { ping: [...new Set(lists["--ping"])] } : {}), ...(topic ? { topic } : {}) };
 }
 
@@ -70,8 +73,8 @@ if (import.meta.main) {
   const args = parseArgs(process.argv.slice(2));
   const token = process.env.DORI_DISCORD_TOKEN;
   const state = process.env.DORI_STATE_DIR;
-  if (args?.text_file !== undefined) args.text = (await Bun.file(args.text_file).text()).replace(/\s+$/, "");
-  if (!args || !token || !args.text.trim() || (args.event && !state)) {
+  if (args?.text_file !== undefined) args.text = await readReply(args.text_file);
+  if (!args || !token || !args.text.trim() || ((args.event || args.done) && !state)) {
     console.error(USAGE);
     process.exitCode = 2;
   } else {
@@ -114,7 +117,7 @@ if (import.meta.main) {
           return sent.id;
         };
         const result = await guardedReply({
-          delivery, store, rest, channel: args.channel_id, target: args.message_id,
+          delivery, store, rest, done: args.done, channel: args.channel_id, target: args.message_id,
           covers: args.covers, seen: args.seen, send: once, text: content, ...(args.topic ? { topic: args.topic } : {}),
           notifyOthers: (row, groups) => closureNotes({ state, rest, row, groups, config: () => filterConfig(process.env), now: () => Date.now() }),
           cleanup: (id) => cleanupAttachments(id, `${state}/attachments/inbound`),

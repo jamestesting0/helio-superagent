@@ -178,8 +178,25 @@ export async function guardedReply(o: {
   readonly replyEntry?: Omit<ConversationEntry, "message_id" | "sent_at">;
   readonly now: () => number; readonly warn: (message: string) => void; readonly owner?: string;
   readonly issues?: { readonly text: string; readonly path: string };
+  readonly done?: boolean;
   readonly settlement?: { readonly path: string; readonly event: string; readonly meaning: ReplyMeaning };
 }): Promise<{ readonly code: 0 | 3 | 4; readonly lines: readonly string[] }> {
+  // Automatic acknowledgement is only for a plain native reply. Event receipts
+  // can represent progress, questions or several routes with separate recovery.
+  const source = o.done ? o.delivery.get("inbound", o.target) : undefined;
+  if (o.done) {
+    const payload = source && JSON.parse(source.payload);
+    if (!source || o.settlement || payload?.channel_id !== o.channel || payload.preparation_complete === false) {
+      return { code: 3, lines: [`REPLY_WITHHELD message_id=${o.target}: --done needs a prepared original in this channel`] };
+    }
+    o.delivery.check(o.target, o.now());
+  }
+  async function completeOriginal(lines: string[]) {
+    if (!source) return;
+    o.delivery.acknowledge("inbound", o.target, source.payload);
+    await o.cleanup(o.target);
+    lines.push(`ACK_DONE stream=inbound message_id=${o.target}`);
+  }
   const settlements = o.settlement ? new ReplySettlements(o.settlement.path) : undefined;
   const settlementKey = o.settlement ? `${o.channel}:${o.target}:${o.settlement.event}` : undefined;
   try {
@@ -208,7 +225,10 @@ export async function guardedReply(o: {
         o.store.resolveIfCurrent(row, "other", o.now());
       }
     }
-    return { code: 4, lines: [`REPLY_SKIPPED message_id=${o.target}: ${check.reason}; nothing was sent. Run: ack done inbound ${o.target}`] };
+    const lines = [`REPLY_SKIPPED message_id=${o.target}: ${check.reason}; nothing was sent.` +
+      (source ? "" : ` Run: ack done inbound ${o.target}`)];
+    await completeOriginal(lines);
+    return { code: 4, lines };
   }
   if (check.action === "hold") {
     const held = { message_id: o.target, ...(check.edited !== undefined ? { edited_content: check.edited } : {}), newer: check.newer,
@@ -249,6 +269,7 @@ export async function guardedReply(o: {
     o.settlement.meaning, [{ target: o.target, event: `${o.channel}:${o.settlement.event}` }]);
   }
   const replyId = await o.send(mentions, lead);
+  if (source && !/^\d{1,30}$/.test(replyId)) throw new Error("Missing Discord reply receipt");
   const lines = [`SENT ${replyId}`];
   // Only a delivered topic reply adds the people it answered or covered.
   for (const item of joining) o.store.recordAnswered(item.row, item.entry, item.placement, item.via, o.now());
@@ -296,6 +317,7 @@ export async function guardedReply(o: {
   if (check.unchecked !== undefined) lines.push(`REPLY_NOTE the channel could not be rechecked since the claim: ${check.unchecked}`);
   if (check.leftover.length) lines.push(`REPLY_NOTE newer messages left as their own turns: ${check.leftover.join(",")}`);
   if (!claimed) lines.push("REPLY_NOTE no claim was recorded for this turn; run ack working first when you pick a turn up");
+  await completeOriginal(lines);
   return { code: 0, lines };
   } finally { settlements?.close(); }
 }

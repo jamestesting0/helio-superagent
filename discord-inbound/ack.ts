@@ -65,10 +65,10 @@ if (!state || (stream !== "inbound" && stream !== "context") ||
       (name === "--section" && action === "show" && stream === "inbound" && sectionName))) ||
     (action === "pending" ? positional.length !== 2 :
       ids.length === 0 || ids.length > 10 || ids.some((value) => !/^\d{1,30}$/.test(value)) ||
-      ((!show || stream === "context") && action !== "irrelevant" && ids.length !== 1) ||
+      ((stream === "context" || (!show && action !== "irrelevant" && action !== "done")) && ids.length !== 1) ||
       positional.length !== (action === "irrelevant" ? 4 : 3)) ||
     (action === "irrelevant" && (!reason?.trim() || reason.length > 500))) {
-  console.error("Usage: ack pending inbound|context [--after ID] OR ack show inbound <ids> [--section NAME --offset N] OR ack show context <id> [--offset N] OR ack done|status inbound|context <id> OR ack accept|check|working inbound <id> OR ack irrelevant inbound <id>[,<id>...] <reason>; requires DORI_STATE_DIR");
+  console.error("Usage: ack pending inbound|context [--after ID] OR ack show inbound <ids> [--section NAME --offset N] OR ack show context <id> [--offset N] OR ack done inbound <ids> OR ack done context <id> OR ack status inbound|context <id> OR ack accept|check|working inbound <id> OR ack irrelevant inbound <id>[,<id>...] <reason>; requires DORI_STATE_DIR");
   process.exit(2);
 }
 
@@ -328,10 +328,12 @@ try {
       }
     }
   } else if (action === "done" && id) {
-    queue.acknowledge(stream, id);
-    await cleanupAttachments(id, `${state}/attachments/${stream}`);
-    if (stream === "inbound") await finishWorking({ store, rest, now: Date.now(), warn }, [id]);
-    console.log(`ACK_DONE stream=${stream} message_id=${id}`);
+    for (const message of new Set(ids)) {
+      queue.acknowledge(stream, message);
+      await cleanupAttachments(message, `${state}/attachments/${stream}`);
+      if (stream === "inbound") await finishWorking({ store, rest, now: Date.now(), warn }, [message]);
+      console.log(`ACK_DONE stream=${stream} message_id=${message}`);
+    }
   } else if ((action === "accept" || action === "check") && id) {
     queue.check(id);
     const item = queue.get("inbound", id);

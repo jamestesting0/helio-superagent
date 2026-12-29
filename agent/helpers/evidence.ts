@@ -1,4 +1,4 @@
-import { ReplyOptions, replyFlag } from "./reply-shared.ts";
+import { readReply, ReplyOptions, replyFlag } from "./reply-shared.ts";
 import type { Rest } from "../discord-inbound/discord/rest.ts";
 // Deliver test results (text plus screenshots) to wherever the request came from.
 // Usage: bun evidence.ts CHANNEL_ID MESSAGE_ID --text-file PATH [--owner-only] FILE...
@@ -111,7 +111,7 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const problem = await checkFiles(args.files);
-  const written = (await Bun.file(args.textFile).text()).trimEnd();
+  const written = await readReply(args.textFile);
   if (problem || !written) { console.error(`EVIDENCE_REFUSED ${problem ?? "the text file is empty"}`); process.exit(2); }
   const [{ filterConfig, requireReplyChannel }, { discordRest }, { Delivery }, { personReferences }] = await Promise.all([
     import("../discord-inbound/intake/authorization.ts"), import("../discord-inbound/discord/rest.ts"),

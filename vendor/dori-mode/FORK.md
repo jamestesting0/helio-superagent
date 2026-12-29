@@ -197,3 +197,5 @@ The watcher publishes its process receipt on startup, revision change or loss. A
 run concurrently and still process errors and legacy archive moves in directory order.
 
 The operating contract consolidates naming, setup and authorized recovery. Deployment-specific authority stays in the deployment.
+
+The send command accepts stdin with `--text-file -` and keeps the existing messenger text checks.

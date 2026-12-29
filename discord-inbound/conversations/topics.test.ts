@@ -298,3 +298,18 @@ test("issue citations use each visible transcript entry's original channel", asy
     ]);
   });
 });
+
+test("an edited original holds --done and preserves attachments", async () => {
+  await withStores(async (delivery, store) => {
+    const target = idAt(Date.now());
+    stage(delivery, target, { content: "old", sent_at: new Date().toISOString() });
+    const result = await guardedReply({
+      delivery, store, rest: fakeRest({ [target]: "edited" }).rest, channel: normal, target,
+      covers: [], seen: [], done: true, now: Date.now, warn: () => {},
+      send: async () => { throw new Error("unexpected send"); },
+      cleanup: async () => { throw new Error("unexpected cleanup"); },
+    });
+    expect(result.lines[0]).toContain("REPLY_HELD");
+    expect(delivery.status("inbound", target).disposition).toBe("pending");
+  });
+});
