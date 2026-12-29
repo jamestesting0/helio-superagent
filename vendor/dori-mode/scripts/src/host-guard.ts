@@ -16,14 +16,19 @@ const num = (s: string | undefined, fallback: number): number => {
   return Number.isFinite(n) ? n : fallback;
 };
 
-export const sampleHost = async (run: Runner, dataPath = homedir()): Promise<HostSample> => {
-  const load = await run(["sysctl", "-n", "vm.loadavg"]);
-  const loadLinux = load.code === 0 ? null : await run(["cat", "/proc/loadavg"]);
-  const load1 = num((load.code === 0 ? load.out.replace(/[{}]/g, "").trim() : loadLinux?.out ?? "").split(/\s+/)[0], 0);
+export const sampleHost = async (run: Runner, dataPath = homedir(), paneCount?: number): Promise<HostSample> => {
+  const linux = process.platform === "linux";
+  const [load, info, swapInfo, df, pl] = await Promise.all([
+    run(linux ? ["cat", "/proc/loadavg"] : ["sysctl", "-n", "vm.loadavg"]),
+    run(linux ? ["cat", "/proc/meminfo"] : ["memory_pressure", "-Q"]),
+    linux ? undefined : run(["sysctl", "-n", "vm.swapusage"]),
+    run(["df", "-k", dataPath]),
+    paneCount === undefined ? run(["herdr", "pane", "list"]) : undefined,
+  ]);
+  const load1 = num(load.out.replace(/[{}]/g, "").trim().split(/\s+/)[0], 0);
   let memFreePct: number | null = null;
   let swapFreeGb: number | null = null;
-  if (process.platform === "linux") {
-    const info = await run(["cat", "/proc/meminfo"]);
+  if (linux) {
     if (info.code === 0) {
       const total = /^MemTotal:\s+(\d+) kB$/m.exec(info.out)?.[1];
       const available = /^MemAvailable:\s+(\d+) kB$/m.exec(info.out)?.[1];
@@ -31,18 +36,14 @@ export const sampleHost = async (run: Runner, dataPath = homedir()): Promise<Hos
       if (total && available && Number(total) > 0) memFreePct = Number(available) / Number(total) * 100;
       if (swap) swapFreeGb = Number(swap) / 1_048_576;
     }
-  } else {
-    const mp = await run(["memory_pressure", "-Q"]);
-    const free = /free percentage: (\d+)%/.exec(mp.out)?.[1];
-    if (mp.code === 0 && free) memFreePct = Number(free);
-    const swap = await run(["sysctl", "-n", "vm.swapusage"]);
-    const freeSwap = /free = ([\d.]+)M/.exec(swap.out)?.[1];
-    if (swap.code === 0 && freeSwap) swapFreeGb = Number(freeSwap) / 1024;
+  } else if (swapInfo) {
+    const free = /free percentage: (\d+)%/.exec(info.out)?.[1];
+    if (info.code === 0 && free) memFreePct = Number(free);
+    const freeSwap = /free = ([\d.]+)M/.exec(swapInfo.out)?.[1];
+    if (swapInfo.code === 0 && freeSwap) swapFreeGb = Number(freeSwap) / 1024;
   }
-  const df = await run(["df", "-k", dataPath]);
   const diskFreeGb = num(df.out.split("\n").at(-1)?.trim().split(/\s+/)[3], 0) / 1_048_576;
-  const pl = await run(["herdr", "pane", "list"]);
-  const panes = pl.code === 0 ? (JSON.parse(pl.out) as { result: { panes: unknown[] } }).result.panes.length : -1;
+  const panes = pl?.code === 0 ? (JSON.parse(pl.out) as { result: { panes: unknown[] } }).result.panes.length : paneCount ?? -1;
   return { load1, memFreePct, diskFreeGb, swapFreeGb, panes };
 };
 

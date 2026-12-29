@@ -27,10 +27,10 @@ export interface Lane {
   readonly history?: readonly { readonly at: string; readonly status: string; readonly note: string }[];
 }
 
-export function readLanes(stateDirectory: string, guild: string, repository?: string): { readonly lane: Lane; readonly record: AdminRecord }[] {
+export function readLanes(stateDirectory: string, guild: string, repository?: string, includeArchived = true): { readonly lane: Lane; readonly record: AdminRecord }[] {
   const directory = join(stateDirectory, "lanes");
   const records: { readonly lane: Lane; readonly record: AdminRecord }[] = [];
-  for (const folder of [directory, join(directory, "archive")]) {
+  for (const folder of includeArchived ? [directory, join(directory, "archive")] : [directory]) {
     if (!existsSync(folder)) continue;
     for (const name of readdirSync(folder).filter(name => /^[a-z0-9][a-z0-9._-]{1,60}\.json$/.test(name) && !name.includes(".."))) {
       const raw = readFileSync(join(folder, name), "utf8");

@@ -55,10 +55,11 @@ export async function resolveImages(urls: Iterable<string>, capture: string, key
 
 export async function renderCapture(capture: string, key: string): Promise<string> {
   const screen = JSON.parse(readFileSync(join(capture, "screen.json"), "utf8")) as Screen;
-  const wanted = new Set<string>();
-  render(screen, (url) => { wanted.add(url); return "data:,"; });
-  const images = await resolveImages(wanted, capture, key);
-  return page(render(screen, (url) => images.get(url)!), requireFonts());
+  const prefix = `asset-${crypto.randomUUID()}-`;
+  const urls: string[] = [];
+  const body = render(screen, url => prefix + (urls.push(url) - 1));
+  const images = await resolveImages(new Set(urls), capture, key);
+  return page(body.replace(new RegExp(prefix + "(\\d+)", "g"), (_, i) => images.get(urls[Number(i)]!)!), requireFonts());
 }
 
 function requireFonts(): string {

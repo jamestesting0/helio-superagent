@@ -14,7 +14,7 @@ export function blocker(state: string): string | undefined {
     const jobs: unknown = JSON.parse(readFileSync(queue, "utf8"));
     if (!Array.isArray(jobs) || jobs.length) return "jobs";
   }
-  if (readLanes(state, "").some(({ record }) => !["closed", "hibernated"].includes(record.state ?? ""))) return "workers";
+  if (readLanes(state, "", undefined, false).some(({ record }) => !["closed", "hibernated"].includes(record.state ?? ""))) return "workers";
   const checks = [
     ["discord-delivery", "delivery WHERE stream='inbound' AND payload IS NOT NULL", "inbound"],
     ["discord-delivery", "inbound_gaps WHERE acknowledged_at IS NULL", "gaps"],

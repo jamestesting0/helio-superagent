@@ -90,9 +90,9 @@ export class RuntimeRecords {
     });
   }
 
-  private async lanes(target?: string, suggest = false): Promise<AdminRecord[]> {
+  private async lanes(target?: string, suggest = false, includeArchived = true): Promise<AdminRecord[]> {
     const { state, proof, published, access } = this.runtime;
-    const all = readLanes(state, proof.guild, published.values.HELIO_GITHUB_REPO);
+    const all = readLanes(state, proof.guild, published.values.HELIO_GITHUB_REPO, includeArchived);
     let panesPromise: Promise<readonly Record<string, unknown>[] | null> | undefined;
     const loadPanes = (): Promise<readonly Record<string, unknown>[] | null> => {
       panesPromise ??= listHerdrPanes().catch(error => {
@@ -141,9 +141,18 @@ export class RuntimeRecords {
     });
   }
 
-  private async audit(): Promise<AdminRecord[]> {
-    const rows = this.runtime.admin.query<{ id: string; actor: string; action: string; target: string; channel: string | null; user: string | null; created_at: number; status: string }, []>(
-      "SELECT id,actor,action,target,channel,user,created_at,status FROM operations ORDER BY created_at DESC,id DESC").all();
+  private async audit(target: string | undefined, filters: Readonly<Record<string, string>>): Promise<AdminRecord[]> {
+    const conditions: string[] = [], args: string[] = [];
+    if (target !== undefined) { conditions.push("id=?"); args.push(target); }
+    for (const [filter, column] of [["user", "actor"], ["state", "status"], ["action", "action"]] as const) {
+      const value = filters[filter];
+      if (!value || value === "all" || (filter === "state" && value === "active")) continue;
+      conditions.push(column + "=?");
+      args.push(value);
+    }
+    const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
+    const rows = this.runtime.admin.query<{ id: string; actor: string; action: string; target: string; channel: string | null; user: string | null; created_at: number; status: string }, string[]>(
+      `SELECT id,actor,action,target,channel,user,created_at,status FROM operations ${where} ORDER BY created_at DESC,id DESC`).all(...args);
     return readRecords(rows, async row => {
       if (row.channel && !await this.runtime.access.canRead(row.channel, row.user ?? undefined)) return undefined;
       const actor: DiscordReference = { kind: "user", id: row.actor, label: await this.runtime.access.userLabel(row.actor) };
@@ -171,7 +180,7 @@ export class RuntimeRecords {
     const { access, published } = this.runtime;
     switch (section) {
       case "conversations": return this.topics(target, suggest, filters);
-      case "lanes": return this.lanes(target, suggest);
+      case "lanes": return this.lanes(target, suggest, filters.state !== "active");
       case "blocks": return Promise.all(this.runtime.delivery.moderation.list().map(async row => ({
         id: row.user_id, title: suggest ? "Blocked user" : await access.userLabel(row.user_id), user: row.user_id,
         source: row.source === "auto" ? "auto" : "manual", revision: stamp(JSON.stringify(row)),
@@ -183,10 +192,10 @@ export class RuntimeRecords {
             { name: "Blocked", value: `<t:${Math.floor(row.created_at / 1000)}:F>` }] }),
       })));
       case "channels": return this.policy.channels(target);
-      case "audit": return this.audit();
+      case "audit": return this.audit(target, filters);
       case "trusted": case "timeouts": case "settings": return this.policy.configuration(section);
       case "overview": {
-        const [topics, lanes] = await Promise.all([this.topics(undefined, true, { state: "current" }), this.lanes(undefined, true)]);
+        const [topics, lanes] = await Promise.all([this.topics(undefined, true, { state: "current" }), this.lanes(undefined, true, false)]);
         const active = topics.filter(row => row.state?.startsWith("waiting_")).length;
         const review = topics.filter(row => row.state === "needs_review").length;
         const held = topics.filter(row => row.state === "on_hold").length;

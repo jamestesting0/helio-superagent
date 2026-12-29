@@ -77,7 +77,7 @@ export const capacityReasons = async (deps: FlowDeps): Promise<string[]> => {
   const running = (await deps.registry.list()).filter((lane) => occupiesSlot(lane, live)).length;
   const reasons = running >= deps.config.maxWorkers ? [`workers ${running} >= ${deps.config.maxWorkers}`] : [];
   try {
-    reasons.push(...canLaunch(await (deps.sample ?? (() => sampleHost(deps.run)))(), deps.config.guard).reasons);
+    reasons.push(...canLaunch(await (deps.sample ?? (() => sampleHost(deps.run, undefined, live.size)))(), deps.config.guard).reasons);
   } catch (error) {
     reasons.push(`host sample failed: ${error instanceof Error ? error.message : String(error)}`);
   }

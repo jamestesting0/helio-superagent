@@ -16,7 +16,7 @@ PROFILES=PAYLOAD['PROFILES']
 MANAGED=PAYLOAD['MANAGED']
 RETIRED=PAYLOAD['RETIRED']
 SHIPPED=PAYLOAD['PREVIOUSLY_SHIPPED']
-NEW_PAYLOAD=('helio-sessions.py','monitor-specs.py','evidence.ts','discord-text.ts',*PAYLOAD['SKILLS'],
+NEW_PAYLOAD=('watch-loop','reply-shared.ts','helio-sessions.py','monitor-specs.py','evidence.ts','discord-text.ts',*PAYLOAD['SKILLS'],
              *('@vendor/'+name for name in PAYLOAD['VENDOR_MANAGED']))
 def digest(b): return hashlib.sha256(b).hexdigest()
 def atomic(p, data):

@@ -64,19 +64,24 @@ export function escape(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+const emojiCache = new Map<string, string>();
 const twemojiDir = dirname(createRequire(import.meta.url).resolve("@twemoji/svg/package.json"));
 
 // Twemoji names a sequence by its code points, dropping U+FE0F unless the sequence has a zero-width joiner.
 export function twemoji(glyph: string): string {
   const text = glyph.includes("‍") ? glyph : glyph.replace(/️/g, "");
   const name = [...text].map((char) => char.codePointAt(0)!.toString(16)).join("-");
+  const cached = emojiCache.get(name);
+  if (cached) return cached;
   let svg: Buffer;
   try {
     svg = readFileSync(join(twemojiDir, `${name}.svg`));
   } catch {
     throw new Error(`emoji ${JSON.stringify(glyph)} (${name}) is not in @twemoji/svg`);
   }
-  return `data:image/svg+xml;base64,${svg.toString("base64")}`;
+  const uri = `data:image/svg+xml;base64,${svg.toString("base64")}`;
+  emojiCache.set(name, uri);
+  return uri;
 }
 
 // Unicode emoji, including keycaps, flags, skin tones and ZWJ sequences.

@@ -190,3 +190,8 @@ legacy Bun `senpi/dist/bundle/cli.js` sessions and standalone `omo` binaries whi
 children (`*.js`/`*.ts` scripts such as `ast-grep-mcp/cli.js`, `__*` internal bootstrappers, `-e`/`--eval`) and
 non-session CLI subcommands (`doctor`, `update`, etc.). Covered by `scripts/test/session-state.test.ts` and
 `scripts/test/sweeps.test.ts`.
+
+Host probes run together and reuse the observed pane count. Heavy jobs read Linux load directly.
+One pane listing shares daemon discovery, while each execution check still confirms the live session.
+The watcher publishes its process receipt on startup, revision change or loss. Active registry reads
+run concurrently and still process errors and legacy archive moves in directory order.

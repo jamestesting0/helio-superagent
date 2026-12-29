@@ -85,7 +85,7 @@ export async function sessionHostState(session: string): Promise<"free" | "runni
   const root = join(process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? homedir(), ".omo/agent"), "rpc-host-daemon");
   let names: string[];
   try { names = await readdir(root); } catch (error) { return errorCode(error) === "ENOENT" ? "free" : "unknown"; }
-  for (const name of names.filter(entry => /^[0-9a-f]{16}$/.test(entry))) {
+  const states = await Promise.all(names.filter(entry => /^[0-9a-f]{16}$/.test(entry)).map(async name => {
     const directory = join(root, name);
     let socket: string;
     try {
@@ -93,10 +93,10 @@ export async function sessionHostState(session: string): Promise<"free" | "runni
       const pointer = row(JSON.parse(await readFile(join(directory, "host.pid"), "utf8")));
       const owner = row(JSON.parse(await readFile(join(directory, "generations", String(pointer.instance_id), "host.pid"), "utf8")));
       if (typeof endpoint.socket !== "string" || typeof owner.pid !== "number") return "unknown";
-      try { process.kill(owner.pid, 0); } catch (error) { if (errorCode(error) === "ESRCH") continue; }
+      try { process.kill(owner.pid, 0); } catch (error) { if (errorCode(error) === "ESRCH") return "free"; }
       socket = endpoint.socket;
     } catch (error) {
-      if (errorCode(error) === "ENOENT") continue; // an exited or half-written host record
+      if (errorCode(error) === "ENOENT") return "free"; // an exited or half-written host record
       return "unknown";
     }
     try {
@@ -104,15 +104,27 @@ export async function sessionHostState(session: string): Promise<"free" | "runni
       const id = String(state.sessionId), file = String(state.sessionFile);
       if (session === id || session === file || session.endsWith(`_${id}.jsonl`)) return "running";
     } catch (error) {
-      if (["ENOENT", "ECONNREFUSED"].includes(errorCode(error))) continue; // nothing listens: the host is gone
+      if (["ENOENT", "ECONNREFUSED"].includes(errorCode(error))) return "free"; // nothing listens: the host is gone
       return "unknown";
     }
-  }
+    return "free";
+  }));
+  if (states.includes("running")) return "running";
+  if (states.includes("unknown")) return "unknown";
   return "free";
 }
 
+/** One directory listing per observation. Process identity and live RPC state stay fresh. */
+export function hostDirectories() {
+  let directories: Promise<string[]> | undefined;
+  return () => {
+    const root = join(process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? homedir(), ".omo/agent"), "rpc-host-daemon");
+    return directories ??= readdir(root).then(names => names.filter(name => /^[0-9a-f]{16}$/.test(name)).map(name => join(root, name)));
+  };
+}
+
 /** A TUI label describes its process; authenticated engine state describes its actual work. */
-export async function paneExecution(run: Runner, pane: string): Promise<SessionExecution | undefined> {
+export async function paneExecution(run: Runner, pane: string, hosts = hostDirectories()): Promise<SessionExecution | undefined> {
   const reply = await run(["herdr", "pane", "process-info", "--pane", pane]);
   if (reply.code !== 0) return { status: "unknown", reason: "Cannot inspect the pane process" };
   try {
@@ -127,12 +139,9 @@ export async function paneExecution(run: Runner, pane: string): Promise<SessionE
     const argv = agent.argv;
     const index = argv.findIndex(arg => arg === "--session" || arg === "--session-id");
     const expected: unknown = index < 0 ? undefined : argv[index + 1];
-    const agentDirectory = process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? homedir(), ".omo/agent");
-    const root = join(agentDirectory, "rpc-host-daemon");
-    const states = await Promise.all((await readdir(root)).filter(name => /^[0-9a-f]{16}$/.test(name)).map(async name => {
+    const states = await Promise.all((await hosts()).map(async directory => {
       let owned = false;
       try {
-        const directory = join(root, name);
         const endpoint = row(JSON.parse(await readFile(join(directory, "endpoint.json"), "utf8")));
         if (endpoint.endpoint_kind !== "tui" || typeof endpoint.socket !== "string") return undefined;
         const pointer = row(JSON.parse(await readFile(join(directory, "host.pid"), "utf8")));

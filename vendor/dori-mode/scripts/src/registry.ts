@@ -136,10 +136,13 @@ export class Registry {
   async list(onError?: (key: string, error: unknown) => void): Promise<Lane[]> {
     mkdirSync(this.archiveDir, { recursive: true });
     const lanes: Lane[] = [];
-    for (const f of readdirSync(this.dir)) {
-      if (!f.endsWith(".json")) continue;
+    const names = readdirSync(this.dir).filter(f => f.endsWith(".json"));
+    const results = await Promise.allSettled(names.map(f => Bun.file(join(this.dir, f)).json()));
+    for (const [i, result] of results.entries()) {
+      const f = names[i]!;
       try {
-        const lane = (await Bun.file(join(this.dir, f)).json()) as Lane;
+        if (result.status === "rejected") throw result.reason;
+        const lane = result.value as Lane;
         if (lane.closedAt && !existsSync(join(this.archiveDir, f))) renameSync(join(this.dir, f), join(this.archiveDir, f));
         else lanes.push(lane);
       } catch (error) {

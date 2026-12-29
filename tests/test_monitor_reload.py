@@ -61,6 +61,7 @@ class MonitorReloadTests(unittest.TestCase):
         path.chmod(0o755)
 
     def wrapper(self, name: str, code: str = "old") -> tuple[list[str], Path]:
+        shutil.copyfile(ROOT / "agent/helpers/watch-loop", self.bin / "watch-loop")
         shutil.copyfile(ROOT / "agent/bin" / name, self.bin / name)
         (self.bin / "env").write_text(
             "\n".join(f"export {key}=test" for key in (

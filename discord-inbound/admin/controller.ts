@@ -117,7 +117,7 @@ export class Controller {
       const target = event.options.topic ?? event.options.lane ?? event.options.entry ??
         (event.command === "set" || event.command === "show" ? event.options.channel ?? event.options.setting ?? event.options.section : undefined);
       if (target) { saved.selected = target; panel.screen = "detail"; }
-      let records: readonly AdminRecord[] = event.options.dependency === "github" ? [] : await loadPanel(this.access, panel, event, true);
+      let records: readonly AdminRecord[] = event.options.dependency === "github" ? [] : await loadPanel(this.access, panel, event, true, policy);
       if (!["list", "show", "status"].includes(event.command)) {
         const action = event.section === "timeouts" ? "timeout.set" : `${event.section}.${event.command}`;
         const selected = records.find(row => row.id === target);
@@ -286,7 +286,7 @@ export class Controller {
       const cacheHit = cached !== undefined && cached.key === this.cacheKey(panel) && Date.now() - cached.at <= RECORD_CACHE_TTL_MS;
       if (!cacheHit) this.recordCache.delete(panel.id);
       let records: readonly AdminRecord[] = cacheHit ? cached.records : await loadPanel(this.access, panel, event,
-        ["refresh", "apply-filters", "clear-filters"].includes(verb));
+        ["refresh", "apply-filters", "clear-filters"].includes(verb), policy);
       const selectedId = position(panel).selected;
       const selected = records.find(row => row.id === selectedId);
       if (event.type === 5) {
@@ -313,7 +313,7 @@ export class Controller {
         case "apply-filters": case "clear-filters": break;
         case "back": case "cancel":
           if (panel.screen === "detail" && !selected) {
-            panel.screen = "list"; records = await loadPanel(this.access, panel, event, false);
+            panel.screen = "list"; records = await loadPanel(this.access, panel, event, false, policy);
           }
           break;
         case "refresh":

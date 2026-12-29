@@ -1,5 +1,5 @@
 import type { Clock, Runner } from "./run.ts";
-import { paneExecution, type SessionExecution } from "./session-state.ts";
+import { hostDirectories, paneExecution, type SessionExecution } from "./session-state.ts";
 
 export type Pane = {
   readonly pane_id: string;
@@ -18,9 +18,10 @@ export const listPanes = async (run: Runner, onlyPane?: string): Promise<Pane[]>
   const r = await run(["herdr", "pane", "list"]);
   if (r.code !== 0) throw new Error(`herdr pane list failed: ${r.err || r.out}`);
   const panes = (JSON.parse(r.out) as { result: { panes: Pane[] } }).result.panes;
+  const hosts = hostDirectories();
   return Promise.all(panes.map(async pane => {
     if (!pane.agent || (onlyPane !== undefined && pane.pane_id !== onlyPane)) return pane;
-    const execution = await paneExecution(run, pane.pane_id);
+    const execution = await paneExecution(run, pane.pane_id, hosts);
     return execution ? { ...pane, agent_status: execution.status, execution } : pane;
   }));
 };

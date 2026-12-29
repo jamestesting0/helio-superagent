@@ -1,3 +1,4 @@
+import { ReplyOptions, replyFlag } from "./reply-shared.ts";
 import type { Rest } from "../discord-inbound/discord/rest.ts";
 // Deliver test results (text plus screenshots) to wherever the request came from.
 // Usage: bun evidence.ts CHANNEL_ID MESSAGE_ID --text-file PATH [--owner-only] FILE...
@@ -33,41 +34,20 @@ export async function checkFiles(paths: readonly string[]): Promise<string | und
 
 export function parseArgs(argv: readonly string[]) {
   const [channel, message, ...rest] = argv;
-  let textFile: string | undefined, event: string | undefined = "completion", ownerOnly = false;
-  let disposition: "final" | "progress" | "question" | undefined;
-  let waiting_on: string | undefined, job: string | undefined, issue: string | undefined;
+  let textFile: string | undefined, ownerOnly = false;
+  const options = new ReplyOptions("completion");
   const files: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--text-file") textFile = rest[++i];
-    else if (rest[i] === "--event") {
-      event = rest[++i];
-      if (!event || !/^[a-zA-Z0-9:_.-]{1,160}$/.test(event)) return undefined;
-    }
-    else if (rest[i] === "--disposition") {
-      const value = rest[++i];
-      if (value !== "final" && value !== "progress" && value !== "question") return undefined;
-      disposition = value;
-    }
-    else if (rest[i] === "--waiting-on") {
-      waiting_on = rest[++i];
-      if (!waiting_on?.trim() || waiting_on.length > 300) return undefined;
-    }
-    else if (rest[i] === "--job") {
-      job = rest[++i];
-      if (!job || !/^[a-z0-9][a-z0-9._-]{1,60}$/.test(job) || job.includes("..")) return undefined;
-    }
-    else if (rest[i] === "--issue") {
-      issue = rest[++i];
-      if (!issue || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*$/.test(issue)) return undefined;
+    else if (replyFlag(rest[i]!)) {
+      if (!options.take(rest[i]!, rest[++i])) return undefined;
     }
     else if (rest[i] === "--owner-only") ownerOnly = true;
     else files.push(rest[i]!);
   }
   if (!channel || !message || !/^\d+$/.test(channel) || !/^\d+$/.test(message) || !textFile) return undefined;
-  if ((disposition === "question" && !waiting_on) || (waiting_on && disposition !== "question") ||
-      ((job || issue) && !disposition)) return undefined;
-  return { channel, message, textFile, ownerOnly, files, ...(event ? { event } : {}),
-    ...(disposition ? { meaning: { disposition, ...(waiting_on ? { waiting_on } : {}), ...(job ? { job } : {}), ...(issue ? { issue } : {}) } } : {}) };
+  const metadata = options.finish();
+  return metadata && { channel, message, textFile, ownerOnly, files, ...metadata };
 }
 
 async function api<T>(rest: Rest, method: string, path: string, body?: unknown, form?: FormData): Promise<T> {

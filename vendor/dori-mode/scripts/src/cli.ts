@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expandHome, loadConfig } from "./config.ts";
@@ -265,23 +265,27 @@ try {
       for (const line of r.lines) console.log(line);
       process.exit(r.code);
     }
-    case "watch":
+    case "watch": {
+      let applied: string | undefined;
       console.log("LANE_WATCH_READY");
       for (;;) {
         const current = { ...deps, config: await loadConfig() };
         for (const line of await watchTick(current).catch((e: unknown) => [monitorLine(`LANE_WATCH_ERROR ${String(e)}`)])) console.log(line);
         for (const line of await lifecycleTick(current).catch((e: unknown) => [monitorLine(`LANE_LIFECYCLE_ERROR ${String(e)}`)])) console.log(line);
-        if (current.config.runtimeRevision) {
+        const revision = current.config.runtimeRevision;
+        const path = join(current.config.stateDir, "config-applied.json");
+        if (revision && (applied !== revision || !existsSync(path))) {
           mkdirSync(current.config.stateDir, { recursive: true, mode: 0o700 });
-          const path = join(current.config.stateDir, "config-applied.json");
           const temporary = `${path}.${process.pid}.tmp`;
           const identity = process.platform === "linux" ? readFileSync("/proc/self/stat", "utf8").split(") ").at(-1)?.split(" ")[19] : null;
           writeFileSync(temporary, JSON.stringify({ revision: current.config.runtimeRevision, pid: process.pid,
             start_ticks: identity, at_ms: Date.now() }), { mode: 0o600 });
           renameSync(temporary, path);
         }
+        applied = revision;
         await Bun.sleep(30_000);
       }
+    }
     case "freshness":
       await every(loopMin, async () => {
         for (const a of await freshnessTick(deps, process.env.HOME ?? "")) console.log(monitorLine(`${a.kind.toUpperCase()} ${a.lane} ${a.detail}`));
@@ -309,7 +313,8 @@ try {
       const label = rest[0];
       const cmd = sep >= 0 ? rest.slice(sep + 1) : [];
       if (!label || label === "--" || !cmd.length) die("usage: dori heavy <label> -- <command ...>");
-      const load = async () => (await sampleHost(run)).load1;
+      const load = async () => process.platform === "linux"
+        ? parseFloat(readFileSync("/proc/loadavg", "utf8")) : (await sampleHost(run)).load1;
       const slot = await acquireSlot({ dir: `${config.stateDir}/heavy`, slots: config.heavySlots, maxLoad: config.heavyMaxLoad, clock: realClock, load, alive: pidAlive, pid: process.pid }, label ?? "");
       try {
         const child = Bun.spawn(cmd, { stdout: "inherit", stderr: "inherit", stdin: "inherit" });

@@ -16,7 +16,7 @@ CONFIG = runpy.run_path(str(ROOT / "scripts/helio_config.py"))
 PROFILES = ("isolated", "owner")
 EXECUTABLES = ("start", "inbound", "ack", "context")
 HELPERS = ("knowledge-setup.py", "helio-sessions.py", "monitor-specs.py", "browser-env",
-           "reply.ts", "evidence.ts", "thread-target.ts", "discord-text.ts")
+           "watch-loop", "reply-shared.ts", "reply.ts", "evidence.ts", "thread-target.ts", "discord-text.ts")
 HELPER_TESTS = ("browser-env.test.ts", "reply.test.ts", "evidence.test.ts", "thread-target.test.ts",
                 "discord-text.test.ts")
 RUNBOOKS = ("github-writing-workflow.md", "discord-qa-workflow.md", "beta-maintenance-workflow.md", "oracle-restart-workflow.md", "autofix-workflow.md",

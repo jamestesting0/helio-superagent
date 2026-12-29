@@ -311,13 +311,23 @@ export const FONTS = ["gg-sans-400", "gg-sans-400-italic", "gg-sans-500", "gg-sa
   "gg-sans-600-italic", "gg-sans-700", "gg-sans-700-italic", "gg-sans-800", "gg-sans-800-italic", "gg-mono-400",
   "gg-mono-700"];
 
-export function page(body: string, fontsDir: string): string {
+const styles = new Map<string, string>();
+
+function stylesheet(fontsDir: string): string {
+  const cached = styles.get(fontsDir);
+  if (cached) return cached;
   const faces = FONTS.map((name) => {
     const [, family, weight, italic] = /^(gg-sans|gg-mono)-(\d{3})(-italic)?$/.exec(name)!;
     const data = readFileSync(join(fontsDir, `${name}.woff2`)).toString("base64");
     return `@font-face{font-family:"${family === "gg-sans" ? "gg sans" : "gg mono"}";font-weight:${weight};`
       + `font-style:${italic ? "italic" : "normal"};src:url(data:font/woff2;base64,${data}) format("woff2")}`;
   }).join("\n");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${faces}\n${readFileSync(STYLESHEET, "utf8")}</style></head>`
+  const css = faces + "\n" + readFileSync(STYLESHEET, "utf8");
+  styles.set(fontsDir, css);
+  return css;
+}
+
+export function page(body: string, fontsDir: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${stylesheet(fontsDir)}</style></head>`
     + `<body>${body}</body></html>`;
 }

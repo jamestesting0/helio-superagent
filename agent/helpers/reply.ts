@@ -1,3 +1,4 @@
+import { ReplyOptions, replyFlag } from "./reply-shared.ts";
 import { Discord } from "./vendor/dori-mode/scripts/src/messenger/discord.ts";
 import { outgoingText } from "./discord-text.ts";
 import { fetchHttp } from "./vendor/dori-mode/scripts/src/messenger/http.ts";
@@ -36,31 +37,16 @@ export function parseArgs(argv: readonly string[]):
     meaning?: { disposition: "final" | "progress" | "question"; waiting_on?: string; job?: string; issue?: string } } | undefined {
   const positional: string[] = [];
   let textFile: string | undefined;
-  let event: string | undefined;
-  let disposition: "final" | "progress" | "question" | undefined;
-  let waiting_on: string | undefined, job: string | undefined, issue: string | undefined, topic: string | undefined;
+  const options = new ReplyOptions();
+  let topic: string | undefined;
   const lists: Record<"--covers" | "--seen" | "--ping", string[]> = { "--covers": [], "--seen": [], "--ping": [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (positional.length === 2 && textFile === undefined && arg === "--text-file") {
       textFile = argv[++i];
       if (!textFile) return undefined;
-    } else if ((positional.length === 3 || textFile !== undefined) && arg === "--event") {
-      event = argv[++i];
-      if (!event || !/^[a-zA-Z0-9:_.-]{1,160}$/.test(event)) return undefined;
-    } else if ((positional.length === 3 || textFile !== undefined) && arg === "--disposition") {
-      const value = argv[++i];
-      if (value !== "final" && value !== "progress" && value !== "question") return undefined;
-      disposition = value;
-    } else if ((positional.length === 3 || textFile !== undefined) && arg === "--waiting-on") {
-      waiting_on = argv[++i];
-      if (!waiting_on?.trim() || waiting_on.length > 300) return undefined;
-    } else if ((positional.length === 3 || textFile !== undefined) && arg === "--job") {
-      job = argv[++i];
-      if (!job || !/^[a-z0-9][a-z0-9._-]{1,60}$/.test(job) || job.includes("..")) return undefined;
-    } else if ((positional.length === 3 || textFile !== undefined) && arg === "--issue") {
-      issue = argv[++i];
-      if (!issue || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*$/.test(issue)) return undefined;
+    } else if ((positional.length === 3 || textFile !== undefined) && replyFlag(arg)) {
+      if (!options.take(arg, argv[++i])) return undefined;
     } else if ((positional.length === 3 || textFile !== undefined) && arg === "--topic") {
       topic = argv[++i];
       if (!topic || !/^[0-9]{1,30}$/.test(topic)) return undefined;
@@ -73,12 +59,11 @@ export function parseArgs(argv: readonly string[]):
   }
   const [channel_id, message_id, text] = positional;
   if (channel_id === undefined || message_id === undefined || (text === undefined && textFile === undefined)) return undefined;
-  if ((disposition && !event) || (disposition === "question" && !waiting_on) || (waiting_on && disposition !== "question") ||
-      ((job || issue || topic) && !disposition)) return undefined;
+  const metadata = options.finish();
+  if (!metadata || (topic && !metadata.meaning)) return undefined;
   return { channel_id, message_id, text: text ?? "", ...(textFile !== undefined ? { text_file: textFile } : {}),
-    ...(event ? { event } : {}), covers: lists["--covers"], seen: lists["--seen"],
-    ...(lists["--ping"].length ? { ping: [...new Set(lists["--ping"])] } : {}), ...(topic ? { topic } : {}),
-    ...(disposition ? { meaning: { disposition, ...(waiting_on ? { waiting_on } : {}), ...(job ? { job } : {}), ...(issue ? { issue } : {}) } } : {}) };
+    ...metadata, covers: lists["--covers"], seen: lists["--seen"],
+    ...(lists["--ping"].length ? { ping: [...new Set(lists["--ping"])] } : {}), ...(topic ? { topic } : {}) };
 }
 
 if (import.meta.main) {

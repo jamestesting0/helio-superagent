@@ -1,6 +1,6 @@
 import type { Access, Interaction } from "./interaction.ts";
 import { position, type Panel } from "./panels.ts";
-import { AdminError, object, text, type AdminRecord, type Fields } from "./protocol.ts";
+import { AdminError, object, text, type AdminPolicy, type AdminRecord, type Fields } from "./protocol.ts";
 
 export function listFilters(event: Interaction): Fields {
   const filters: Record<string, string> = {};
@@ -13,7 +13,9 @@ export function listFilters(event: Interaction): Fields {
   return filters;
 }
 
-export async function loadPanel(access: Access, panel: Panel, event: Interaction, refresh: boolean): Promise<AdminRecord[]> {
+export async function loadPanel(access: Access, panel: Panel, event: Interaction, refresh: boolean, policy?: AdminPolicy): Promise<AdminRecord[]> {
+  // A DM needs a guild for the runtime broker. Keep the actual event unchanged for the panel.
+  if (!event.guild && policy) event = { ...event, guild: text(policy.values.HELIO_ADMIN_GUILD, 30) };
   if (panel.section === "overview") {
     let host: Record<string, unknown>;
     try {
