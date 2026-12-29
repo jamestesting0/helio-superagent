@@ -39,14 +39,14 @@ def clean(text: str) -> str:
     return "\n".join("[withheld]" if SECRET.search(line) else line for line in text.splitlines())
 
 
-def invoke(packet: dict, timeout: float) -> dict:
+def invoke(packet: dict, timeout: float, *, prompt: str = PROMPT) -> dict:
     env = {key: os.environ[key] for key in ("HOME", "PATH")}
     env.update(DO_NOT_TRACK="1", OMO_SKIP_VERSION_CHECK="1")
     with tempfile.TemporaryDirectory() as cwd:
         result = subprocess.run(["omo", "-p", "--mode", "json", "--offline", "--no-approve", "--no-session",
                                  "--no-context-files", "--no-skills", "--no-extensions", "--no-tools",
                                  "--no-model-fallback", "--model", MODEL, "--thinking", "high",
-                                 "--system-prompt", PROMPT, "-"], cwd=cwd, env=env, input=json.dumps(packet),
+                                 "--system-prompt", prompt, "-"], cwd=cwd, env=env, input=json.dumps(packet),
                                 capture_output=True, text=True, timeout=timeout, check=True)
     for line in reversed(result.stdout.splitlines()):
         event = json.loads(line)
@@ -68,6 +68,7 @@ class Snapshot:
             raise ValueError("expected an immutable Git revision")
         self.project, self.revision = project, revision
         self.files = {}
+        self.patch_only = set()
         self.seen: set[str] = set()
         for row in self.git("ls-tree", "-rlz", revision).split("\0"):
             if not row:
@@ -78,6 +79,11 @@ class Snapshot:
                     and re.fullmatch(r"[\w/-]+(?:\.[\w-]+)*\.(?:py|ts|tsx|js|rs|go|md|sql|css|html|toml)", name)
                     and not re.search(r"(?i)(?:^|/)(?:secrets?|credentials?|private|vendor|node_modules)(?:[./_]|$)", name)):
                 self.files[name] = oid
+            elif (mode == "100644" and kind == "blob" and int(size) <= 1_000_000
+                  and re.fullmatch(r"tests/snapshots/[\w-]+\.json", name)
+                  and not re.search(r"(?i)secret|credential|private|token", name)):
+                # Admit bounded changes to test snapshots without making the whole file readable.
+                self.patch_only.add(name)
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", "--no-pager", "--no-replace-objects", *args], cwd=self.project, check=True,
@@ -157,6 +163,25 @@ class Snapshot:
         start, end = int(first), int(last or first)
         return 0 <= end - start < 100 and all(f"{path}:{line}" in self.seen for line in range(start, end + 1))
 
+    def patch(self, base: str):
+        if not re.fullmatch("[a-f0-9]{40}", base):
+            raise ValueError("invalid patch base")
+        previous = Snapshot(self.project, base)
+        flags = ("--no-ext-diff", "--no-textconv", "--no-renames")
+        changed = self.git("diff", *flags, "--name-status", "-z", base, self.revision).split("\0")[:-1]
+        if not changed or len(changed) > 160:
+            raise ValueError("missing or oversized patch")
+        for status, name in zip(changed[::2], changed[1::2]):
+            if (status not in ("A", "M", "D") or status != "D" and name not in self.files and name not in self.patch_only
+                    or status != "A" and name not in previous.files and name not in previous.patch_only):
+                raise ValueError("incomplete patch in restricted snapshot")
+        patch = self.git("diff", *flags, base, self.revision, "--", *changed[1::2])
+        if len(patch) > 80000:
+            patch = self.git("diff", *flags, "--unified=1", base, self.revision, "--", *changed[1::2])
+        if len(patch) > 80000:
+            raise ValueError("patch exceeds review budget")
+        return clean(patch), tuple(changed[1::2])
+
     def review(self, issue: str, base: str = "", model=invoke) -> dict:
         issue = clean(issue)
         if len(issue) > 16000:
@@ -168,22 +193,7 @@ class Snapshot:
         packet = {"mode": "assessment" if base else "design", "issue": issue,
                   "files": "\n".join(self.files)[:85000]}
         if base:
-            if not re.fullmatch("[a-f0-9]{40}", base):
-                raise ValueError("invalid patch base")
-            previous = Snapshot(self.project, base)
-            flags = ("--no-ext-diff", "--no-textconv", "--no-renames")
-            changed = self.git("diff", *flags, "--name-status", "-z", base, self.revision).split("\0")[:-1]
-            if not changed or len(changed) > 160:
-                raise ValueError("missing or oversized patch")
-            for status, name in zip(changed[::2], changed[1::2]):
-                if (status not in ("A", "M", "D") or status != "D" and name not in self.files
-                        or status != "A" and name not in previous.files):
-                    raise ValueError("incomplete patch in restricted snapshot")
-            patch = self.git("diff", *flags, base, self.revision, "--", *changed[1::2])
-            if len(patch) > 80000:
-                raise ValueError("patch exceeds review budget")
-            packet["patch"] = clean(patch)
-            paths = tuple(changed[1::2])
+            packet["patch"], paths = self.patch(base)
         packet["evidence"] = self.guidance(issue, paths)
         deadline = time.monotonic() + (300 if base else 360)
         for turn in range(4):
@@ -216,4 +226,4 @@ class Snapshot:
             value = answer.get(key)
             if not isinstance(value, str) or not value.strip() or len(value) > 1800 or SECRET.search(value):
                 raise ValueError("invalid decision")
-        return {key: answer.get(key, "") for key in ("status", "decision", "impact", "verification", "references", "summary")}
+        return {key: answer.get(key, "") for key in ("gate", "status", "decision", "impact", "verification", "references", "summary")}

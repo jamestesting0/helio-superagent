@@ -94,13 +94,21 @@ def kick() -> None:
 
 def admit(task, issue: dict) -> str | None:
     policy = mode()
-    if policy == "off":
+    gate_mode = POLICY["values"](os.environ).get("HELIO_GATE_REVIEW", "off")
+    if policy == "off" and gate_mode == "off":
         return None
     state = state_dir()
     lane = runpy.run_path(str(HERE / "helio_task_lane.py"))
     if lane["job_lanes"](state, f"issue-{task.issue}"):
         return None
     content = FORMAT["split"](issue.get("body") or "")[0]
+    if gate_mode != "off":
+        gate = runpy.run_path(str(HERE / "helio_gate.py"))
+        enrolled = gate["admit"](state, task, content, FORMAT["digest"](content), gate_mode, policy)
+        if enrolled and policy != "enforced":
+            return None
+    if policy == "off":
+        return None
     try:
         status = enqueue(state, task.repo, task.issue, "initial", policy, asdict(task), FORMAT["digest"](content))
         if status in ("queued", "handoff"):

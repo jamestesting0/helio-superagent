@@ -109,6 +109,12 @@ def _execute(args: argparse.Namespace) -> str:
         if expected_scope and expected_scope != scope:
             raise Refused(gate, "Requirements changed since the brief. Reconcile current scope before verification.")
         checks = store.checks(args.issue, scope)
+        generation = VERIFICATION["phase"](store, args.issue)
+        content = ISSUES["split"](issue.get("body") or "")[0]
+        result = json.loads(args.result_file.read_text()) if getattr(args, "result_file", None) else {}
+        summary = (args.report_file or args.summary_file).read_text() if args.command == "submit" else ""
+        if args.command == "submit":
+            covered = VERIFICATION["GATE"]["coverage"](store, args.issue, content, scope, result)
         reference = re.compile(rf"(?:{re.escape(repo)})?#0*{args.issue}\b|"
                                rf"https://github\.com/{re.escape(repo)}/issues/0*{args.issue}\b")
         for pull in pulls:
@@ -172,11 +178,13 @@ def _execute(args: argparse.Namespace) -> str:
             visuals = VISUALS["review"](project, base, head, python, VISUALS["workspace"](args.issue), inputs=vis_inputs)
             VISUALS["verify_messages"](visuals.messages, checks)
         gate = "proof"
+        resumed = VERIFICATION["continuation"](store, args.issue, project, branch, base, head, scope,
+                                               checks, result, summary) if args.command == "submit" else None
         if docs_assets_only and not tests:
-            verified = VERIFICATION["full_suite"](project, head, python=python)
+            verified = resumed or VERIFICATION["full_suite"](project, head, python=python)
             before = after = None
         else:
-            verified = VERIFICATION["autofix_result"](project, head, tests, base=base, python=python)
+            verified = resumed or VERIFICATION["autofix_result"](project, head, tests, base=base, python=python)
             before, after = verified["regressions"][0]["before"], verified["regressions"][0]["after"]
         verified = VERIFICATION["with_checks"](verified, checks)
         visual_rows = VISUALS["verification_row"](visuals, None) if visuals and visuals.screens else ()
@@ -188,16 +196,39 @@ def _execute(args: argparse.Namespace) -> str:
             return "AUTOFIX_OK"
         gate = "remote"
         AUTHORITY["require_unheld"](repo, args.issue)
-        summary = (args.report_file or args.summary_file).read_text()
         author = POSTS["report"](summary, args.report_file is not None)
         if not summary:
             raise Refused(gate, "summary file must describe the root cause and fix")
         authority = {"kind": "autofix", "paths": paths, "lines": lines, "files": files, "deny": DEFAULT_DENY}
-        verification = VERIFICATION["record"](store, {
+        runpy.run_path(str(Path(__file__).with_name("helio_architect.py")))["require_clear"](repo, args.issue)
+        if run(["git", "rev-parse", "HEAD"], tree) != head or run(["git", "status", "--porcelain"], tree):
+            raise Refused(gate, "candidate changed during verification")
+        if store.checks(args.issue, scope) != checks:
+            raise Refused(gate, "screen checks changed during verification")
+        if VERIFICATION["GATE"]["load"](state, repo, args.issue):
+            current = json.loads(run(["gh", "issue", "view", str(args.issue), "--repo", repo,
+                                      "--json", "state,labels,body"], project))
+            if (current.get("state") != "OPEN" or "bug" not in {x["name"] for x in current["labels"]}
+                    or ISSUES["split"](current.get("body") or "")[0] != content
+                    or run(["git", "ls-remote", "--heads", "origin", "refs/heads/main"], tree).split()[0] != base):
+                raise Refused(gate, "main or issue changed during verification. Reconcile before resubmitting")
+        regression_rows = (
+            (("Regression before fix", f"Tests: {before['run']}; failures: {before['failures']}; errors: {before['errors']}"),
+             ("Regression after fix", f"Tests: {after['run']}; all passed"))
+            if before is not None and after is not None else ()
+        )
+        coverage = tuple(POSTS["Coverage"](r["requirement"], r["status"], r["evidence"])
+                         for r in result.get("scope", [])) if covered else ()
+        body = POSTS["pr_body"](args.issue, None, author, coverage, verified["counts"]["run"],
+                               extra_checks=(*regression_rows, *visual_rows),
+                               skipped=verified["counts"]["skips"], tier=verified.get("tier") or "full")
+        verification, pending = VERIFICATION["checkpoint"](store, project, {
             "issue": args.issue, "branch": branch, "route": "autofix", "head": head, "base": base,
             "authority": VERIFICATION["digest"](json.dumps(authority, sort_keys=True)), "authority_proof": authority, "scope": scope,
-            "job": f"issue-{args.issue}", "generation": VERIFICATION["phase"](store, args.issue),
-        }, verified)
+            "job": f"issue-{args.issue}", "generation": generation,
+        }, verified, content, result, summary, visuals, existing, args, body)
+        if pending:
+            return pending
         VISUALS["hold"](branch, head)  # before the push exposes this head: readiness waits for its visual comment
         remote = run(["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}"], tree)
         if remote and remote.split()[0] != head:
@@ -212,14 +243,6 @@ def _execute(args: argparse.Namespace) -> str:
         for name in ("helio-autofix", "needs-owner-review"):
             if name not in {label["name"] for label in labels}:
                 run(["gh", "label", "create", name, "--repo", repo], project)
-        regression_rows = (
-            (("Regression before fix", f"Tests: {before['run']}; failures: {before['failures']}; errors: {before['errors']}"),
-             ("Regression after fix", f"Tests: {after['run']}; all passed"))
-            if before is not None and after is not None else ()
-        )
-        body = POSTS["pr_body"](args.issue, None, author, (), verified["counts"]["run"],
-                               extra_checks=(*regression_rows, *visual_rows),
-                               skipped=verified["counts"]["skips"], tier=verified.get("tier") or "full")
         url = PUBLICATION["publish"](store, args.issue, branch, head, body, f"Fix #{args.issue}", authority,
                                      scope, existing, args.adopt_body, ("helio-autofix",),
                                      verification=verification)
@@ -244,6 +267,7 @@ def main() -> int:
         reports = sub.add_mutually_exclusive_group(required=command == "submit")
         reports.add_argument("--summary-file", type=Path)
         reports.add_argument("--report-file", type=Path)
+        sub.add_argument("--result-file", type=Path)
         sub.add_argument("--adopt-body")
         sub.add_argument("--expect-scope", help="scope from the worker brief")
         sub.add_argument("--worktree", type=Path, help="the lane's task worktree; otherwise discovered by branch")

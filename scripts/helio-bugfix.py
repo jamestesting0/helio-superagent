@@ -116,7 +116,7 @@ def start(args: argparse.Namespace, github, discord, now: datetime.datetime) -> 
         source = f"discord:{channel}:{message}" if message and channel else f"github:{REPO}#{args.issue}"
     owner = os.environ.get("DORI_DISCORD_OWNER_ID", "")
     task = LANE["Task"](REPO, args.issue, issue["title"], route, authority, source,
-                        "owner" if author and author == owner else "normal", holds)
+                        "owner" if author and author == owner else "normal", holds, gate_risk=getattr(args, "gate_risk", "unknown"))
     try:
         pending = PLAN["ARCH"]["admit"](task, issue)
         if pending:
@@ -132,6 +132,7 @@ def main(argv: list[str] | None = None, github=None, discord=None, now: datetime
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     starter = commands.add_parser("start")
+    starter.add_argument("--gate-risk", choices=("static", "performance", "consequential", "unknown"), default="unknown")
     starter.add_argument("--issue", type=int, required=True)
     starter.add_argument("--message", help="the report's Discord message ID (before acknowledging it)")
     starter.add_argument("--channel", help="the report's channel ID")

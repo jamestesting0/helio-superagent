@@ -22,6 +22,7 @@ import tempfile
 import time
 from typing import Final, Iterable, Iterator, Protocol, TypedDict
 
+GATE = runpy.run_path(str(Path(__file__).with_name("helio_gate.py")))
 PROOF: Final = runpy.run_path(str(Path(__file__).with_name("helio_regression_proof.py")))
 PROBE: Final = """
 import importlib.metadata, json, pathlib, sys
@@ -93,7 +94,14 @@ class Suite(OptionalEvidence):
     regressions: list[Regression]
 
 
-class Context(TypedDict):
+class GateContext(TypedDict, total=False):
+    feedback: str
+    gate: str
+    review: str
+    generated: str
+
+
+class Context(GateContext):
     issue: int
     branch: str
     route: str
@@ -590,6 +598,38 @@ def autofix_result(project: Path, head: str, tests: list[str], *, base: str | No
     return result
 
 
+def continuation(store, issue, project, branch, base, head, scope, checks, result, summary):
+    job = GATE["load"](store.state, store.repo, issue)
+    if not job or not job.get("prepared") or job["runs"][-1]["status"] != "APPROVE":
+        return None
+    prepared = job["prepared"]
+    context, suite = prepared["context"], prepared["suite"]
+    if (context["branch"], context["base"], context["head"], context["scope"]) != (branch, base, head, scope):
+        return None
+    if (job["resume"]["inputs"] != GATE["digest"]([result, summary])
+            or not 0 <= time.time() - suite["finished_at"] <= 1800
+            or suite.get("checks_sha256") != (digest(json.dumps(checks, sort_keys=True)) if checks else None)
+            or snapshot(project, head, PROOF["RUNNER"]) != suite["inputs"]):
+        return None
+    check_suite(suite)
+    return suite
+
+
+def checkpoint(store, project, context, suite, content, result, summary, visuals, existing, args, generated):
+    check_suite(suite)
+    context["generated"] = digest(generated)
+    resume = {"inputs": GATE["digest"]([result, summary]),
+              "files": {name: str(path.resolve()) for name in ("result_file", "summary_file", "report_file")
+                        if (path := getattr(args, name, None))}}
+    pending = GATE["prepare"](store, project, context, suite, content, result, generated, visuals, existing, resume)
+    if pending:
+        return None, pending
+    verification = record(store, context, suite)
+    with store.operations() as db:
+        GATE["guard"](db, store.repo, context, existing)
+    return verification, None
+
+
 def record(store: Store, context: Context, suite: Suite) -> str:
     check_suite(suite)
     if context["authority"] != digest(json.dumps(context["authority_proof"], sort_keys=True)):
@@ -630,11 +670,15 @@ def bound(db: sqlite3.Connection, repo: str, change: Publication) -> Evidence:
     expected = (change["issue"], change["head"], change["branch"], change["scope"], digest(json.dumps(change["authority"], sort_keys=True)))
     if (context["issue"], context["head"], context["branch"], context["scope"], context["authority"]) != expected:
         raise Refused("verification receipt does not belong to this publication")
+    if context.get("generated") and context["generated"] != digest(change.get("generated", "")):
+        raise Refused("proposed PR body differs from the verified claims")
+    GATE["guard"](db, repo, context, change.get("url"))
     return evidence
 
 
 def published(db: sqlite3.Connection, repo: str, operation: str, change: Publication, pull: Pull) -> None:
     evidence = bound(db, repo, change)
+    GATE["bind_pr"](db, repo, change["issue"], change["url"])
     context = evidence["context"]
     if pull.get("headRefOid") != context["head"] or pull.get("headRefName") != context["branch"]:
         raise Refused("PR does not represent the tested publication")
@@ -649,6 +693,8 @@ def read(store: Store, identity: str) -> Evidence:
     if row is None or row[1] != "published" or digest(row[0]) != identity:
         raise Refused("missing, unpublished or damaged verification receipt")
     evidence: Evidence = json.loads(row[0])
+    with store.operations() as db:
+        GATE["guard"](db, store.repo, evidence["context"])
     check_suite(evidence["suite"])
     return evidence
 

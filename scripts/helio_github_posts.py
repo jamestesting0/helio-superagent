@@ -158,7 +158,7 @@ def pr_body(issue: int, revision: int | None, author: Report, coverage: tuple[Co
             skipped: int = 0, tier: str = "full") -> str:
     """`tests` is unittest's run count, which includes skips; `skipped` the skips verification let through because
     main has them too. Skipped subtests are counted apart from their method, so the two are not subtracted."""
-    complete = all(item.status == "met" for item in coverage)
+    complete = bool(coverage) and all(item.status == "met" and item.evidence.strip() for item in coverage)
     lines = [f"{'Fixes' if complete else 'Refs'} #{issue}", "", BODY["START"], "## Summary"]
     lines += [author.summary]
     if author.changes:
@@ -185,7 +185,9 @@ def pr_body(issue: int, revision: int | None, author: Report, coverage: tuple[Co
                   "", "</details>"]
     if author.review_notes or not complete:
         lines += ["", "## Review notes", *bullets(author.review_notes)]
-        if not complete:
+        if not coverage:
+            lines += ["- Requirement coverage is unverified. The issue stays open."]
+        elif not complete:
             lines += ["- Remaining scope: " + "; ".join(cell(item.requirement) for item in coverage if item.status != "met") + "."]
     if history:
         lines += ["", history]

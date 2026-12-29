@@ -43,6 +43,30 @@ class ObligationTests(unittest.TestCase):
         with sqlite3.connect(self.state / "reply-sends.sqlite") as db:
             db.execute("INSERT INTO reply_sends VALUES (?,?,'sent')", (target, f"event:{channel}:{event}"))
 
+    def test_rejection_on_same_pr_has_a_separate_receipt(self):
+        second = dict(REQUEST, message="1570912484972302358")
+        owed = LEDGER["pr_completion_owed"]
+        self.assertTrue(owed(self.state, REPO, 28, REQUEST, PR))
+        self.sent(REQUEST["message"], REQUEST["channel"], EVENT)
+        self.assertFalse(owed(self.state, REPO, 28, REQUEST, PR))
+        self.assertTrue(owed(self.state, REPO, 28, second, PR))
+        new, = LEDGER["owed"](self.state, REPO)
+        self.assertNotEqual(new["event"], EVENT)
+        self.sent(second["message"], second["channel"], new["event"])
+        self.assertFalse(owed(self.state, REPO, 28, second, PR))
+
+    def test_only_current_destinations_resume_after_rework(self):
+        data = {"authority": REQUEST, "pr": PR, "notices": [{"status":"ready"}], "status":"ready"}
+        LEDGER["record_pr"](self.state, REPO, 28, data)
+        data["notices"][0]["superseded"] = True
+        data["status"] = "repair"
+        LEDGER["record_pr"](self.state, REPO, 28, data)
+        self.assertEqual(LEDGER["owed"](self.state, REPO), [])
+        data.update(status="ready")
+        data["notices"].append({"status":"ready", "targets":[dict(REQUEST,message="101",request="new")]})
+        LEDGER["record_pr"](self.state, REPO, 28, data)
+        self.assertEqual([o["target"] for o in LEDGER["owed"](self.state,REPO)],["101"])
+
     def test_a_ready_pr_owes_its_requester_one_completion_until_that_exact_send(self):
         """2026-11-13: PR #29 reached ready, the lead read 'the controller owns completion' and nobody told James."""
         self.custody(28, ["waiting"])

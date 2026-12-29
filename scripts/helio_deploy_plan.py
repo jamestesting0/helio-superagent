@@ -17,6 +17,7 @@ KIT_RULES = (
     ("isolation/*", FULL),
     ("scripts/helio-followups.py", MONITORS),
     ("scripts/helio_architect*.py", MONITORS),
+    ("scripts/helio_gate*.py", MONITORS),
     ("scripts/helio_pr_recovery*.py", MONITORS),
     ("scripts/helio_pr_phase.py", MONITORS),
     ("scripts/helio_pr_verification.py", MONITORS),

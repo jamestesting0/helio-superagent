@@ -100,7 +100,10 @@ For authorized beta work, first read ~/.dori/elobot/docs/beta-maintenance-workfl
 
 Save/inspect .omo/evidence; browser/screenshots follow discord-qa-workflow.md. Exclude tokens/credentials, unrelated data and desktop chrome. Plain PR reports need no browser QA.
 
-Workers hand off privately and claim done. The lead verifies head/main/CI and sends once via evidence.ts --event completion --disposition final with the current request ID, --job/--issue when present. reply.ts supports permitted plain-text completion. Follow lead-turns.md, Replies for events/receipts and later head-bound facts. Pending CI is not ready; paths/tests passed are not delivery. Disclose missing/failed checks.
+On every repair trace related paths, fix all confirmed cases in scope and retest the original action and a control.
+Follow custody or hand off privately and claim done. The lead verifies head/main/CI and sends once via evidence.ts
+--event completion --disposition final with current request ID and --job/--issue when present. For custody use its event.
+Follow lead-turns.md for receipts and reply.ts. Pending CI is not ready. Disclose missing/failed checks.
 
 Normal routing: trusted chat/thread/DM in place; normal chat to owner DM, trusted-requester forward and non-sensitive note.
 

@@ -558,7 +558,8 @@ class SubmitTests(PlanCase):
         self.assertNotIn("## Problem", body)
         self.assertIn("## Summary", body)
         self.assertIn("## Verification", body)
-        self.assertEqual(body.count("Fixes #12"), 1)
+        self.assertEqual(body.count("Refs #12"), 1)
+        self.assertIn("original requirements are unmapped", body)
 
     def test_followup_pr_preserves_its_predecessor_hold_until_explicitly_lifted(self):
         ledger = runpy.run_path(str(ROOT / "scripts/helio_decisions.py"))
@@ -578,7 +579,7 @@ class SubmitTests(PlanCase):
                 code, out = self.submit()
                 self.assertEqual(code, 0, out)
                 body = self.gh_fake.created_bodies[-1]
-                P["ISSUE_LINK"]["require_link"](body, {12}, "main")
+                P["ISSUE_LINK"]["require_link"](body, {12} if planned else set(), "main")
                 self.assertNotIn(private, body)
                 state = self.dir / "state"
                 with contextlib.closing(ledger["connect"](state / "decisions.sqlite")) as db:
@@ -587,9 +588,9 @@ class SubmitTests(PlanCase):
                         OWNER, "owner", "1", f"hold-{planned}", "owner"))
                     with patch.dict(RC["require_no_holds"].__globals__, {"STATE": state, "REPO": REPO}):
                         with self.assertRaisesRegex(RC["Refused"], "Active issue hold"):
-                            RC["require_no_holds"]("merge", {"body": body, "closingIssuesReferences": [{"number": 12}]})
+                            RC["require_no_holds"]("merge", {"body": body, "closingIssuesReferences": [{"number": 12}] if planned else []})
                         ledger["revoke"](db, identity, OWNER, OWNER, f"lift-{planned}")
-                        RC["require_no_holds"]("merge", {"body": body, "closingIssuesReferences": [{"number": 12}]})
+                        RC["require_no_holds"]("merge", {"body": body, "closingIssuesReferences": [{"number": 12}] if planned else []})
 
     def test_followup_adopts_only_an_existing_pr_bound_to_its_predecessor(self):
         self.setUp_result(direct=True)
@@ -643,7 +644,7 @@ class SubmitTests(PlanCase):
         code, out = self.submit(adopt=P["ISSUES"]["digest"](self.gh_fake.created_bodies[0]))
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.gh_fake.created_bodies), 1)
-        self.assertTrue(self.gh_fake.created_bodies[0].startswith("Fixes #12"))
+        self.assertTrue(self.gh_fake.created_bodies[0].startswith("Refs #12"))
         self.assertEqual(P["ISSUE_LINK"]["parse"](self.gh_fake.created_bodies[0]).issue, 12)
         self.assertIn(f"\n\nFollow-up to [Issue #8](https://github.com/{REPO}/issues/8)\n\n", self.gh_fake.created_bodies[0])
         self.assertEqual(self.submit()[0], 0)
@@ -1110,6 +1111,10 @@ class SubmitTests(PlanCase):
                 self.assertEqual(code, 0, out)
 
     def test_no_plan_results_render_each_requirement_and_keep_partial_issues_open(self):
+        self.gh_fake.issue_body = P["POSTS"]["issue_draft"](json.dumps({
+            "summary": "Deadline", "requirements": {"Timing": ["Change the window", "Send one reminder"]}})).strip()
+        scope = P["ISSUES"]["digest"](self.gh_fake.issue_body)
+        ids = P["VERIFICATION"]["GATE"]["criteria"](self.gh_fake.issue_body, scope)["scope"]
         for complete in (False, True):
             with self.subTest(complete=complete), patch.dict(os.environ, {"DORI_STATE_DIR": str(self.dir / str(complete))}):
                 self.gh_fake.prs.clear()
@@ -1118,7 +1123,12 @@ class SubmitTests(PlanCase):
                              discord_fn=discord(content="implement #12"))
                 result = {"scope": [{"status": "met", "evidence": "window verified"},
                                     {"status": "met" if complete else "deviation", "evidence": "reminder proof or remaining work"}],
-                          "done_when": []}
+                          "done_when": [], "related": "Both timers", "control": "No duplicate",
+                          "self_review": "Replayed expiry"}
+                if not complete:
+                    result["partial_reason"] = "Only window requested for this milestone"
+                for key, row in zip(ids, result["scope"]):
+                    row.update(id=key, check="timer replay", actual=row["evidence"])
                 (self.dir / "result.json").write_text(json.dumps(result))
                 code, out = self.submit()
                 self.assertEqual(code, 0, out)
@@ -1166,15 +1176,15 @@ class SubmitTests(PlanCase):
         self.gh_fake.prs.clear()
         self.assertEqual(self.submit()[0], 1)
 
-    def test_recorded_work_survives_elapsed_time_and_closes_a_complete_issue(self):
+    def test_recorded_work_survives_elapsed_time_but_unmapped_prose_cannot_close(self):
         self.run_cli("work", "authorize", "--issue", "12", "--message", "555", "--channel", "1",
                      discord_fn=discord(author=TRUSTED, content="fix #12"))
         (self.dir / "result.json").write_text(json.dumps({"scope": [{"status": "met", "evidence": "window and reminder tested"}], "done_when": []}))
         code, out = self.run_cli("pr", "submit", "--issue", "12", "--result-file", str(self.dir / "result.json"),
                                  "--summary-file", str(self.dir / "summary.md"), now=POSTED + datetime.timedelta(days=8))
         self.assertEqual(code, 0, out)
-        self.assertIn("Fixes #12", self.gh_fake.created_bodies[0])
-        self.assertIn('"complete": true', self.gh_fake.created_bodies[0])
+        self.assertIn("Refs #12", self.gh_fake.created_bodies[0])
+        self.assertIn('"complete": false', self.gh_fake.created_bodies[0])
 
     def test_work_recording_rechecks_identity_location_and_is_idempotent(self):
         for fn, channel in ((discord(author=STRANGER, content="fix #12"), "1"),

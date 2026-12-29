@@ -63,6 +63,7 @@ REPORT_EXAMPLE = {"summary": "Aborted live matches now publish a red public anno
 PROFILES = ("direct", "thorough")
 DIRECT_RULES = (
     "This is a focused change: no planning pipeline, notepad, subagent or memory note unless you are blocked.",
+    "The controller alone dispatches any required independent review.",
     "Keep the todo list to three items at most.",
     "Run independent reads and commands together in one eval cell.",
     "Report to the lead only a blocker; the submit and handoff results below are the completion record.",
@@ -94,6 +95,8 @@ class Task:
     design: str = ""
     design_scope: str = ""
     design_revision: str = ""
+    gate_risk: str = "unknown"
+    gate_plan: dict | None = None
 
 
 def design_text(issue: int, result: dict, revision: str, scope: str) -> str:
@@ -217,6 +220,14 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
                                              f"this tree is on helio/autofix-{task.issue}, first run `git switch -c helio/issue-{task.issue}`."
                                              if task.route == "work" else ""),
         "",
+        "## Outcome and corrections",
+        "Read issue-plan-workflow.md section Outcome evidence. Trace the first wrong decision across all equivalent "
+        "consumers on each repair. Fix all confirmed instances in scope. Verify the original action and an unchanged control.",
+        "If the issue brief lists result IDs, extend the examples below with those exact IDs, check and actual per row, "
+        "related, control, self_review and consumers. Autofix also passes --result-file RESULT. Keep files outside git "
+        "under the private state directory for resume. Include feedback ID and diagnosis for a disputed result.",
+        "GATE_PENDING is normal. Follow the pending instructions in Outcome evidence. Never start a reviewer yourself.",
+        "",
         "## Authority",
         task.authority,
         "Merging, restarting and deploying are not part of this task.",
@@ -254,7 +265,7 @@ def render(task: Task, tree: Path, branch: str, phase: Wait | None = None, profi
                      f"--generation {phase.generation} --verification VERIFIED_ID`. After PR_CUSTODY_ACK, "
                      f"`helio pr phase check --issue {task.issue} --generation {phase.generation}` must read back "
                      "PHASE_HANDED_OFF or PHASE_READY. Stop only obsolete owned CI watches and finish this worker goal. "
-                     "When it prints PHASE_BLOCKED or PHASE_SUPERSEDED, stop the monitors you started and finish this "
+                     "When it prints PHASE_REVIEW_PENDING, PHASE_BLOCKED or PHASE_SUPERSEDED, stop the monitors you started and finish this "
                      "goal at once: an answer or a newer phase arrives as a new brief, never by waiting in this session. "
                      "The controller owns waiting, reruns and eventual lane completion. Do not claim the issue ready "
                      "or run dori claim-done merely because custody was acknowledged.")

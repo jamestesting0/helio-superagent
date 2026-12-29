@@ -148,7 +148,9 @@ class AutofixTests(unittest.TestCase):
         create = next(call for call in calls if call[:2] == ["pr", "create"])
         self.assertEqual(create[create.index("--label") + 1], "helio-autofix")
         body = (self.root / "body").read_text()
-        self.assertIn("Fixes #7", body)
+        # Legacy summary-only submission has no requirement evidence. Keep the link open.
+        self.assertTrue(body.startswith("Refs #7"))
+        self.assertNotIn("Fixes #7", body)
         self.assertIn(self.summary.read_text(), body)
         self.assertIn("| Regression before fix | Tests: 1; failures: 1; errors: 0 |", body)
         self.assertIn("errors: 0", body)

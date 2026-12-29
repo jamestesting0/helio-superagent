@@ -131,13 +131,18 @@ def finish(store: Store, db: sqlite3.Connection, operation: str, change: dict,
            authorize: Callable[[], None] | None = None) -> str:
     if change.get("verification") is not None:
         VERIFICATION["bound"](db, store.repo, change)
+    elif (VERIFICATION["GATE"]["get"](db, store.repo, change["issue"]) or {}).get("mode") == "enforced":
+        raise Refused("required review has no verified candidate")
     before, after, attempted, completed = db.execute(
         "SELECT before_body,after_body,written,completed FROM operations WHERE id=?", (operation,)).fetchone()
     if completed == 2:
         raise Refused("Publication was cancelled locally; inspect the recorded task before continuing.")
     if completed == 1:
         return change["url"]
-    permitted = lambda: AUTHORITY["publication"](change, store.command, store.repo, authorize)
+    def permitted():
+        AUTHORITY["publication"](change, store.command, store.repo, authorize)
+        if change.get("verification"):
+            VERIFICATION["bound"](db, store.repo, change)
     if not change.get("url"):
         found = canonical(store, change, bool(attempted))
         if found:

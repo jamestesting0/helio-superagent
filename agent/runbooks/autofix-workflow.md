@@ -18,14 +18,17 @@ Read the applicable section when needed; reuse it until relevant instructions ch
 4. Prove the fix with unit tests. Also run any live beta checks requested under work-policy.md.
 5. Write a structured report using [GitHub writing](github-writing-workflow.md), describing the root cause and fix. Keep report text
    out of shell strings; pass argv lists and files.
-6. Run `helio autofix check --issue N --worktree PATH`. It checks the open bug issue, branch,
+6. Read [Outcome evidence](issue-plan-workflow.md#outcome-evidence). When the brief lists IDs, supply
+   `--result-file RESULT` at submit. Go directly to submit once ready. It includes the checks below.
+   For an explicit preflight only, run `helio autofix check --issue N --worktree PATH`. It checks the open bug issue, branch,
    clean tree, size, deny paths, assertion failure on main, passing branch
    tests, full unit suite, and open automatic PR cap in temporary worktrees.
-7. After `AUTOFIX_OK`, run
+7. Run
    `helio autofix submit --issue N --worktree PATH --report-file REPORT`.
    Use this command as the only automatic push and PR path. Never merge or
    restart; those actions need separate fresh approval.
-8. On refusal, missing proof, or a fix that outgrows the limits, do not fight
+8. GATE_PENDING transfers waiting to the controller. Recover missing evidence and routine failures yourself.
+   On an unresolved refusal or a fix that outgrows the limits, do not fight
    the gate. Write findings to a file, run
    `helio issue update --issue N --body-file PATH --note-file NOTE`,
    following docs/issue-truth-workflow.md; preserve existing labels and add `needs-owner-review`,

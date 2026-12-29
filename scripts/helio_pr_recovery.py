@@ -28,6 +28,7 @@ READINESS = runpy.run_path(str(HERE / "helio_pr_readiness.py"))
 SYNC = runpy.run_path(str(HERE / "helio_issue_sync.py"))
 E = runpy.run_path(str(HERE / "helio_pr_escalation.py"))
 POLICY = runpy.run_path(str(HERE / "helio_runtime_policy.py"))
+GATE = P["V"]["GATE"]
 Runner = Callable[[list[str]], str]
 FIELDS = READINESS["FIELDS"] + ",body"
 
@@ -126,11 +127,15 @@ def requirements_changed(store: Store, wait: Wait, run: Runner, digest: str, now
             "Including them reworks this PR; otherwise they move to a related issue and this PR keeps the original "
             "requirements.", now), None
     reworked = list(wait.data.get("reworked") or [])
-    if digest in reworked:
+    request = digest + (":" + str(source["id"]) if source.get("id") else "")
+    if request in reworked:
         return E["escalate"](store, wait, "repair-exhausted",
             "The worker returned from the requirements rework round without handing off the updated requirements.", now), None
-    wait = S["save"](store, replace(wait, data={**wait.data, "rescope": digest, "reworked": [*reworked, digest]}))
-    return repair(wait, actionable(store, wait, run, "scope:" + digest,
+    delivery = {}
+    if source.get("kind") == "message" and source.get("channel") and not wait.data.get("feedback_pending"):
+        delivery["targets"] = [{"channel": source["channel"], "message": source["id"], "request": request}]
+    wait = S["save"](store, replace(wait, data={**wait.data, **delivery, "rescope": digest, "reworked": [*reworked, request]}))
+    return repair(wait, actionable(store, wait, run, "scope:" + request,
                       f"Requirements changed after handoff: {note or 'staff decision'}. Update this PR to the current "
                       "requirements, verify and submit again.", now))
 
@@ -240,6 +245,37 @@ def step(store: Store, wait: Wait, run: Runner, now: float, *, cycle_cache: dict
         kind = blocked.get("kind") if blocked["stage"] == "controller" else "worker-blocked"
         return wait, (kind or "stalled", f"Blocked: {blocked['reason']}")
     waking = wait.data["intent"] is not None and wait.data["intent"]["kind"] == "wake"
+    correction = not waking and wait.data.get("feedback_pending")
+    review = None if waking or correction else GATE["pending"](store, wait)
+    if correction or review:
+        if wait.data["pr"]:
+            pull = exact_pull(store, wait, run)
+            if pull["state"] != "OPEN":
+                return S["save"](store, S["notice"](wait, "decision",
+                    "PR closed during rework. Preserve unresolved evidence for linked follow-up without reopening.", now)), None
+            if pull["headRefOid"] != wait.data["head"]:
+                wait = S["save"](store, replace(wait, data={**wait.data, "expected_head": pull["headRefOid"]}))
+        issue = json.loads(run(["gh", "issue", "view", str(wait.issue), "--repo", store.repo, "--json", "state,body,labels"]))
+        scope = P["requirements"](issue)
+        if issue.get("state") == "OPEN" and P["bound_scope"](wait) and scope != P["bound_scope"](wait):
+            return requirements_changed(store, wait, run, scope, now)
+        if review and review["status"] in ("queued", "running"):
+            A["reclaim"](store, wait, run)
+            return wait, None
+        wait, allowed, condition = guarded_access(store, wait, run, now, issue_data=issue)
+        if not allowed:
+            return wait, condition
+        if correction:
+            key = "feedback:" + wait.data["feedback_id"]
+            detail = ("Recheck the disputed result against the version shown. Read helio issue brief for all corrections. "
+                      "Trace the same cause across consumers. Verify affected and preserved cases and submit on this PR.")
+        else:
+            key = "gate:" + review["key"]
+            detail = ("Approval recorded. Resume the exact prepared submission using the files in helio issue brief."
+                      if review["status"] == "APPROVE" else
+                      "Read the private review in helio issue brief. Verify or disprove all findings, correct all "
+                      "affected paths in scope together, rerun affected checks and submit the revised evidence.")
+        return repair(wait, actionable(store, wait, run, key, detail, now))
     if wait.data["acknowledgment"] == wait.generation:
         A["release"](store, wait, run)  # Resource release does not depend on GitHub availability.
     if wait.data["pr"] is None:
@@ -268,6 +304,9 @@ def step(store: Store, wait: Wait, run: Runner, now: float, *, cycle_cache: dict
         return E["escalate"](store, wait, "pr-closed",
             f"PR {wait.data['pr']} was closed without merge. Nothing is reopened without your answer.", now), None
     if state == "MERGED":
+        if wait.data.get("feedback_id") != wait.data.get("feedback_resolved"):
+            return S["save"](store, S["notice"](wait, "decision", "Merged before the correction finished. "
+                              "Carry unresolved feedback to linked follow-up.", now)), None
         wait, allowed, condition = guarded_access(store, wait, run, now, merged=True)
         if not allowed:
             return wait, condition
@@ -389,6 +428,8 @@ def step(store: Store, wait: Wait, run: Runner, now: float, *, cycle_cache: dict
             return wait, None
         computing = pull.get("mergeable") == "UNKNOWN" and now - wait.data.get("progress_at", now) < 30 * 60
         return wait, None if computing and not pending and not readiness["waiting"] else ("stalled", detail)
+    if wait.data.get("review") or wait.data.get("feedback_id"):
+        P["V"]["read"](store, wait.data["verification"])
     if current.get("closedAt") and wait.data["status"] == "settled":
         return wait, None
     wait = S["save"](store, S["notice"](wait, "ready", "Current canonical head/main and required checks pass", now))

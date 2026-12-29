@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import runpy
 import sqlite3
+import time
 from typing import Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -39,6 +40,12 @@ def register(prs: argparse._SubParsersAction) -> None:
             phase.add_argument("--event", required=True)
             phase.add_argument("--no-completion", metavar="REASON",
                                help="acknowledge a ready or settled event whose requester must not be told, with the reason")
+    feedback = phases.add_parser("feedback", help="revisit a delivered result under its existing authority")
+    feedback.add_argument("--issue", type=int, required=True)
+    feedback.add_argument("--channel", required=True)
+    feedback.add_argument("--message", required=True)
+    feedback.add_argument("--shown-head", required=True)
+    feedback.add_argument("--note-file", type=Path, required=True)
     decide = phases.add_parser("decide", help="apply an answer to a custody decision, then close its question")
     decide.add_argument("--issue", type=int, required=True)
     decide.add_argument("--question", help="the answered custody question")
@@ -58,6 +65,10 @@ def register(prs: argparse._SubParsersAction) -> None:
 
 
 def ready(store: Store, wait: Wait, run: Runner) -> bool:
+    if wait.data.get("feedback_pending") or wait.data.get("feedback_id") != wait.data.get("feedback_resolved"):
+        return False
+    if wait.data.get("review"):
+        P["V"]["read"](store, wait.data["verification"])
     pull = C["exact_pull"](store, wait, run)
     merged = pull["state"] == "MERGED"
     P["access"](store, wait, run, merged=merged)
@@ -106,6 +117,54 @@ def authorize(args: argparse.Namespace, store: Store, run: Runner) -> str:
     return f"PHASE_AUTHORIZED issue={wait.issue} generation={wait.generation} effect={args.effect}"
 
 
+def feedback_source(message, channel):
+    return runpy.run_path(str(HERE / "helio-plan.py"))["discord_message"](message, channel)
+
+
+def feedback(args, store, wait, run):
+    source = feedback_source(args.message, args.channel)
+    live = source["live"]
+    author = source["verify_source"](source["payload"], live, source["owner"], source["trusted"], source["channel_ok"])
+    identity = C["GATE"]["digest"]([args.channel, args.message, live["content"], live.get("edited_timestamp")])
+    history = wait.data.get("feedback", [])
+    if any(item["id"] == identity for item in history):
+        return "FEEDBACK_RECORDED replay"
+    if not wait.data["pr"] or wait.data["terminal"]:
+        raise ValueError("use the linked follow-up path for closed work")
+    reply = (live.get("message_reference") or {}).get("message_id")
+    if reply:
+        shown = OBLIGATIONS["shown_revision"](store.state, wait.repo, wait.issue, wait.data["pr"], args.channel, reply)
+        if not shown or shown != args.shown_head:
+            raise ValueError("cannot verify the shown revision against the original result receipt")
+    elif not re.search(re.escape(wait.data["pr"]) + r"(?![\w/-])", live["content"]):
+        raise ValueError("verify the conversation target before rework")
+    elif args.shown_head not in {wait.data["head"]} | {
+            n.get("head") for n in wait.data["notices"] if n["status"] in ("ready", "settled")}:
+        raise ValueError("feedback does not identify a revision shown for this issue")
+    note = args.note_file.read_text().strip()
+    if not note:
+        raise ValueError("record the disputed outcome")
+    pull = C["exact_pull"](store, wait, run)
+    if pull["state"] != "OPEN":
+        raise ValueError("use linked follow-up rules for closed history")
+    target = {"message": args.message, "channel": args.channel, "request": identity}
+    item = {**target, "author": author, "id": identity, "shown": args.shown_head,
+            "note": C["GATE"]["READER"]["clean"](note)[:1600], "scope": wait.data["scope"], "at": time.time()}
+    target["author"] = author
+    targets = {}
+    for previous in wait.data.get("targets") or [wait.data.get("authority") or {}]:
+        if not previous.get("message") or previous.get("channel") == "grant":
+            continue
+        entry = OBLIGATIONS["destination"](store.state, wait.repo, wait.issue, wait.data["pr"], previous, time.time())
+        if not OBLIGATIONS["reconcile"](store.state, entry["key"])[1]:
+            targets[previous["channel"], previous.get("author") or author] = previous
+    targets[args.channel, author] = target
+    updated = replace(wait, data={**wait.data, "feedback": [*history, item], "feedback_id": identity,
+                                  "targets": list(targets.values()), "feedback_pending": True})
+    S["save"](store, S["notice"](updated, "repair", "Disputed result recorded. Reconcile all corrections.", time.time()))
+    return f"FEEDBACK_RECORDED issue={wait.issue}"
+
+
 def execute(args: argparse.Namespace, store: Store, run: Runner) -> int:
     try:
         if getattr(args, "generation", 1) < 1:
@@ -134,10 +193,17 @@ def execute(args: argparse.Namespace, store: Store, run: Runner) -> int:
             print(f"PR_CUSTODY_ACK issue={wait.issue} generation={wait.generation} receipt={wait.data['receipt']}")
             return 0
         match args.phase_action:
+            case "feedback":
+                print(feedback(args, store, wait, run))
             case "show":
                 result = asdict(wait)
                 if wait.data.get("pr"):
                     result["completion_event"] = OBLIGATIONS["completion_event"](wait.repo, wait.data["pr"])
+                if wait.data.get("pr") and wait.data.get("status") in ("ready", "settled"):
+                    result["deliveries"] = [OBLIGATIONS["destination"](store.state, wait.repo, wait.issue, wait.data["pr"], t, time.time())
+                        for t in wait.data.get("targets") or [wait.data.get("authority") or {}] if t.get("message")]
+                    if result["deliveries"]:
+                        result["completion_event"] = result["deliveries"][0]["event"]
                 print(json.dumps(result, indent=2))
             case "start":
                 wait = P["start"](store, wait, run)
@@ -146,6 +212,10 @@ def execute(args: argparse.Namespace, store: Store, run: Runner) -> int:
                 if wait.data.get("blocked"):
                     print(f"PHASE_BLOCKED issue={wait.issue} generation={wait.generation} "
                           f"stage={wait.data['blocked']['stage']} reason={json.dumps(wait.data['blocked']['reason'])}")
+                elif wait.data.get("feedback_pending"):
+                    print(f"PHASE_SUPERSEDED issue={wait.issue} generation={wait.generation} feedback recorded")
+                elif C["GATE"]["pending"](store, wait):
+                    print(f"PHASE_REVIEW_PENDING issue={wait.issue} generation={wait.generation}")
                 elif wait.data["acknowledgment"] == wait.generation and wait.data["receipt"]:
                     print(f"PHASE_HANDED_OFF issue={wait.issue} generation={wait.generation} receipt={wait.data['receipt']}")
                 elif wait.data["pr"] and ready(store, wait, run):
@@ -157,15 +227,16 @@ def execute(args: argparse.Namespace, store: Store, run: Runner) -> int:
                 event = next((item for item in wait.data["notices"] if item["id"] == args.event), None)
                 if event is None:
                     raise S["Refused"]("custody event is unknown")
-                authority = wait.data.get("authority") or {}
-                if (event.get("status") in ("ready", "settled") and authority.get("message")
-                        and OBLIGATIONS["pr_completion_owed"](store.state, wait.repo, wait.issue, authority, wait.data["pr"])):
-                    if not args.no_completion:
-                        raise S["Refused"](
-                            f"the requester has not been told: reply once to message {authority['message']} in channel "
-                            f"{authority['channel']} with --event {OBLIGATIONS['completion_event'](wait.repo, wait.data['pr'])} (evidence.ts or reply.ts), then acknowledge; "
-                            "or acknowledge with --no-completion REASON")
-                    OBLIGATIONS["waive"](store.state, OBLIGATIONS["pr_key"](wait.repo, wait.issue, wait.data["pr"]), args.no_completion)
+                if event.get("status") in ("ready", "settled") and not event.get("superseded"):
+                    for target in event.get("targets") or [wait.data.get("authority") or {}]:
+                        if not target.get("message"):
+                            continue
+                        entry = OBLIGATIONS["destination"](store.state, wait.repo, wait.issue, wait.data["pr"], target, time.time())
+                        if not OBLIGATIONS["reconcile"](store.state, entry["key"])[1]:
+                            if not args.no_completion:
+                                raise S["Refused"](f"the requester has not been told: reply once to message {entry['target']} "
+                                    f"in channel {entry['channel']} with --event {entry['event']} before acknowledging")
+                            OBLIGATIONS["waive"](store.state, entry["key"], args.no_completion)
                 notices = [{**item, "acknowledged": True} if item["id"] == args.event else item
                            for item in wait.data["notices"]]
                 S["save"](store, replace(wait, data={**wait.data, "notices": notices}))

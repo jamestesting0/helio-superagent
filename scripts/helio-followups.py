@@ -233,7 +233,10 @@ def check_prs(custody_seen: set[str] | None = None, *, observation: dict | None 
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
             pass  # Individual consumers handle and report GitHub unavailability cleanly.
     store = issues["Issues"](REPO, STATE, command=lambda argv, _stdin=None: run(argv))
-    for line in recovery["watch"](store, run, custody_seen if custody_seen is not None else set(), cycle_cache=cache):
+    seen = custody_seen if custody_seen is not None else set()
+    for line in recovery["GATE"]["followups"](store, seen):
+        emit_line(line)
+    for line in recovery["watch"](store, run, seen, cycle_cache=cache):
         emit_line(line)
     for line in readiness["watch"](REPO, run, set(recovery["S"]["issues"](store)),
                                    pulls=cache.get("open_pulls"), base=cache.get("main_sha")):

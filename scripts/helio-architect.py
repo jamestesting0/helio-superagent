@@ -181,7 +181,14 @@ def process(row: dict) -> None:
         context += "\nLimits: " + str({k: v for k, v in os.environ.items() if k in (
             "HELIO_AUTOFIX_MAX_LINES", "HELIO_AUTOFIX_MAX_FILES", "HELIO_AUTOFIX_DENY")})
     snapshot = READER["Snapshot"](Path(os.environ["HELIO_PROJECT"]).expanduser(), revision)
+    gate = runpy.run_path(str(Path(__file__).with_name("helio_gate.py")))
+    automatic = row["request"] == "initial" and gate["load"](STATE, REPO, row["issue"])
+    if automatic:
+        context += "\nContext only: " + gate["outcome"](scope(issue))["context_only"]
+        context += "\nInclude a gate object in the response. " + gate["ROUTING"]
     result = snapshot.review(context, row["base"])
+    if automatic and result["status"] == "ready":
+        gate["decide"](STATE, REPO, row["issue"], result.get("gate"))
     result["guidance"] = P["ISSUES"]["digest"](instructions)
     result["summary"] = A["safe_summary"](result["summary"], scope(issue)) if row["mode"] == "enforced" else ""
     status = result["status"]

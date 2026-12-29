@@ -75,7 +75,7 @@ def objective(wait: Wait) -> str:
             f"then transfer external waiting with helio pr wait --issue {wait.issue} --generation {wait.generation} "
             "--verification VERIFIED_ID. Finish this worker goal only when "
             f"helio pr phase check --issue {wait.issue} --generation {wait.generation} prints "
-            "PHASE_HANDED_OFF, PHASE_READY, PHASE_BLOCKED or PHASE_SUPERSEDED. Custody is not issue completion, merge or "
+            "PHASE_HANDED_OFF, PHASE_READY, PHASE_BLOCKED, PHASE_REVIEW_PENDING or PHASE_SUPERSEDED. Custody is not issue completion, merge or "
             "deployment authority.")
 
 
@@ -210,7 +210,7 @@ def start(store: Store, wait: Wait, run: Runner) -> Wait:
                 if observed is not None:
                     goal = observed
     if not goal or (goal.get("threadId"), goal.get("status")) != (session, "active") or goal.get("objective") not in (
-            objective(wait), legacy_objective(wait)):
+            objective(wait), legacy_objective(wait), objective(wait).replace(", PHASE_REVIEW_PENDING", "")):
         raise S["Refused"]("create the exact active phase goal directly before acknowledging phase start")
     if wait.data["started_session"] == session:
         return wait
@@ -308,6 +308,7 @@ def handoff(store: Store, wait: Wait, identity: str, run: Runner) -> Wait:
     updated = replace(updated, data={
         **updated.data, "pr": pr, "head": head, "base": context["base"], "verification": identity,
         "acknowledgment": wait.generation, "receipt": receipt, "intent": None, "handed_at": time.time(),
+        "review": context.get("review"), "feedback_resolved": context.get("feedback"),
         "rescope": None, "scope_grant": None, "expected_head": None,
     })
     return S["save"](store, S["notice"](updated, "waiting", "Implementation verified; controller owns CI waiting", time.time()))

@@ -274,6 +274,8 @@ def pr_body(issue: int, data: dict, plan_url: str, result: dict, summary: str, t
                      for scope, row in zip(data["scope"]["changes"], result["scope"], strict=True))
     coverage += tuple(POSTS["Coverage"](condition, row["status"], row["evidence"])
                       for condition, row in zip(data["done_when"], result["done_when"], strict=True))
+    coverage += tuple(POSTS["Coverage"](row["requirement"], row["status"], row["evidence"])
+                      for row in result.get("requirements", ()))
     return POSTS["pr_body"](issue, data["revision"], POSTS["report"](summary, structured), coverage, tests_passed, plan_url, history,
                             extra_checks, skipped, tier=tier)
 
@@ -726,7 +728,7 @@ def start_plan(gh: GitHub, number: int) -> str:
     AUTHORITY["require_unheld"](REPO, number)
     source = f"discord:{proof['channel']}:{proof['message']}" if proof.get("channel") else f"github:{REPO}#{number}"
     task = LANE["Task"](REPO, number, issue["title"], "work", f"Approved implementation plan r{plan['revision']}.",
-                        source, notes=visible(number, plan), plan_proof=proof, plan_hash=content_hash(plan))
+                        source, notes=visible(number, plan), plan_proof=proof, plan_hash=content_hash(plan), gate_plan=plan)
     pending = ARCH["admit"](task, issue)
     if pending:
         return pending
@@ -770,7 +772,8 @@ def start_work(args: argparse.Namespace, gh: GitHub, discord: DiscordReader) -> 
     task = LANE["Task"](REPO, args.issue, issue["title"], "work", work_authority(grant),
                         f"discord:{grant.channel}:{grant.message}", "owner" if grant.author == owner else "normal",
                         grant.holds, args.note_file.read_text() if args.note_file else "",
-                        "thorough" if getattr(args, "thorough", False) else "")
+                        "thorough" if getattr(args, "thorough", False) else "",
+                        gate_risk=getattr(args, "gate_risk", "unknown"))
     try:
         pending = ARCH["admit"](task, issue)
         if pending:
@@ -1488,10 +1491,14 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
         if bound and bound != scope:
             raise Refused("Requirements changed since this worker phase. Reconcile current scope before verification.")
     checks = store.checks(args.issue, scope)
+    content = ISSUES["split"](issue.get("body") or "")[0]
+    mapped = VERIFICATION["GATE"]["coverage"](store, args.issue, content, scope, result, None if authorization else data)
+    resumed = None if args.fresh else VERIFICATION["continuation"](
+        store, args.issue, project, branch, base, head, scope, checks, result, summary)
     ARCH["candidate"](REPO, args.issue, base, head, branch)
     visuals = None
     needs_visuals = bool(checks or VISUALS["touched"](project, base, head))
-    if needs_visuals and suite is full_suite and review is visual_review:
+    if not resumed and needs_visuals and suite is full_suite and review is visual_review:
         from concurrent.futures import ThreadPoolExecutor
         shared_python = VERIFICATION["interpreter"](project)
         with tempfile.TemporaryDirectory(prefix="helio-submit-head-") as shared_tmp:
@@ -1518,14 +1525,16 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
         visual_rows = VISUALS["verification_row"](visuals, result.get("visuals"))
         if checks:
             VISUALS["verify_messages"](visuals.messages if visuals else {}, checks)
-        if suite is full_suite:
+        if resumed:
+            verified = resumed
+        elif suite is full_suite:
             verified = VERIFICATION["retry_suite"](state_dir, args.issue, project, base, head, scope, args.fresh)
         else:
             verified = suite(project, head)
     VERIFICATION["check_suite"](verified)
     passed, skipped = verified["counts"]["run"], verified["counts"]["skips"]
     tier = verified.get("tier") or "full"
-    if authorization and authorization.kind == "bug-report":
+    if not resumed and authorization and authorization.kind == "bug-report":
         changed = PROOF["changed_paths"](tree, base, head)
         touched = PROOF["changed_tests"](tree, base, head)
         if not PROOF["non_code_only"](changed) or touched:
@@ -1550,29 +1559,33 @@ def _submit(args: argparse.Namespace, gh: GitHub, suite: Callable[[Path, str], S
     if store.checks(args.issue, scope) != checks or VERIFICATION["phase"](store, args.issue) != (wait.generation if wait else None):
         raise Refused("Worker generation or screen checks changed during verification. Read the current brief.")
     verified = VERIFICATION["with_checks"](verified, checks)
-    verification = VERIFICATION["record"](store, {
-        "issue": args.issue, "branch": branch, "route": authorization.kind if authorization else "plan",
-        "head": head, "base": base, "authority": VERIFICATION["digest"](json.dumps(proof, sort_keys=True)),
-        "authority_proof": proof,
-        "scope": scope, "job": f"issue-{args.issue}", "generation": wait.generation if wait else None,
-    }, verified)
     ARCH["require_clear"](REPO, args.issue)
-    VISUALS["hold"](branch, head)  # before the push exposes this head: readiness waits for its visual comment
-    if not remote or remote.split()[0] != head:
-        git("push", "origin", f"{head}:refs/heads/{branch}")
-    delivered = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
-    if not delivered or delivered.split()[0] != head:
-        raise Refused("remote does not represent the verified task head; inspect the push before retrying")
     history = FOLLOWUP["reference"](gh.repo, previous) if previous else ""
     if authorization:
         coverage = tuple(POSTS["Coverage"](entry.get("requirement") or entry["evidence"], entry["status"], entry["evidence"])
                          for entry in result["scope"])
+        if not mapped:
+            coverage += (POSTS["Coverage"]("Full issue scope", "deviation", "The original requirements are unmapped."),)
         text = POSTS["pr_body"](args.issue, None, author, coverage, passed,
                                history=history,
                                extra_checks=visual_rows, skipped=skipped, tier=tier)
     else:
         text = pr_body(args.issue, data, plan_url, result, summary, passed, args.report_file is not None,
                        history, visual_rows, skipped, tier=tier)
+    verification, pending = VERIFICATION["checkpoint"](store, project, {
+        "issue": args.issue, "branch": branch, "route": authorization.kind if authorization else "plan",
+        "head": head, "base": base, "authority": VERIFICATION["digest"](json.dumps(proof, sort_keys=True)),
+        "authority_proof": proof,
+        "scope": scope, "job": f"issue-{args.issue}", "generation": wait.generation if wait else None,
+    }, verified, content, result, summary, visuals, existing, args, text)
+    if pending:
+        return [pending]
+    VISUALS["hold"](branch, head)  # before the push exposes this head: readiness waits for its visual comment
+    if not remote or remote.split()[0] != head:
+        git("push", "origin", f"{head}:refs/heads/{branch}")
+    delivered = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
+    if not delivered or delivered.split()[0] != head:
+        raise Refused("remote does not represent the verified task head; inspect the push before retrying")
     url = PUBLICATION["publish"](store, args.issue, branch, head, text, data["title"], proof, scope,
         existing, args.adopt_body, plan_body=current_body if not authorization else "", authorize=verify_request,
         verification=verification)
@@ -1621,6 +1634,7 @@ def main(argv: list[str] | None = None, gh: GitHub | None = None, discord: Disco
     work.add_argument("--message", required=True)
     work.add_argument("--channel", required=True)
     starter = work_commands.add_parser("start", example='helio work start --issue 23 --message 1570186341193482241 --channel 1218071208197623880')
+    starter.add_argument("--gate-risk", choices=("static", "performance", "consequential", "unknown"), default="unknown")
     starter.add_argument("--issue", type=positive, required=True)
     starter.add_argument("--message")
     starter.add_argument("--channel")

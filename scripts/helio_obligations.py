@@ -111,17 +111,65 @@ def _record(state: Path, item: dict, active: bool = True) -> None:
                    (item["key"], json.dumps(item), int(active)))
 
 
+def destination(state: Path, repo: str, issue: int, pr: str, target: dict, since: float) -> dict:
+    """Keep the original event for old send receipts. Corrections own separate events and waivers."""
+    key, event = pr_key(repo, issue, pr), completion_event(repo, pr)
+    channel, message = target["channel"], target["message"]
+    with closing(_own(state)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT data FROM obligations WHERE key=?", (key,)).fetchone()
+        old = json.loads(row[0]) if row else {}
+        if target.get("request") or (old and (old["channel"], old["target"]) != (channel, message)):
+            import hashlib
+            suffix = hashlib.sha256(json.dumps([channel, message, target.get("request")]).encode()).hexdigest()[:20]
+            key += ":" + suffix
+            event += "-" + suffix
+        item = {"key": key, "kind": "pr-ready", "repo": repo, "issue": issue, "pr": pr,
+                "channel": channel, "target": message, "event": event, "since": since}
+        db.execute("INSERT INTO obligations(key,data,active) VALUES (?,?,1) ON CONFLICT(key) DO NOTHING",
+                   (key, json.dumps(item)))
+        return item
+
+
+def shown_revision(state: Path, repo: str, issue: int, pr: str, channel: str, reply: str) -> str | None:
+    """Resolve the actual result even after its notification has been pruned."""
+    sent = _read(state / "reply-sends.sqlite",
+                 "SELECT target,text_hash FROM reply_sends WHERE reply_id=? AND state='sent'", (reply,))
+    receipts = {(r["target"], r["text_hash"]) for r in sent}
+    root = pr_key(repo, issue, pr)
+    rows = _read(state / "obligations.sqlite",
+                 "SELECT data FROM obligations WHERE key=? OR substr(key,1,?)=?", (root, len(root)+1, root+":"))
+    matches = {item.get("head") for row in rows if (item := json.loads(row["data"]))["channel"] == channel
+               and (item["target"], f"event:{channel}:{item['event']}") in receipts}
+    return matches.pop() if len(matches) == 1 else None
+
+
 def record_pr(state: Path, repo: str, issue: int, data: dict) -> None:
-    """Called by custody persistence; notices may later be compacted without losing this debt."""
-    authority = data.get("authority") or {}
-    reached = [n for n in data.get("notices", []) if n.get("status") in ("ready", "settled")]
     pr = data.get("pr")
-    if not reached or not pr or not authority.get("channel") or not authority.get("message"):
+    if not pr:
         return
-    _record(state, {"key": pr_key(repo, issue, pr), "kind": "pr-ready", "repo": repo, "issue": issue, "pr": pr,
-                    "channel": authority["channel"], "target": authority["message"], "event": completion_event(repo, pr),
-                    # Older custody notices have no timestamp; the source's progress time is their best evidence.
-                    "since": min(n.get("at", data.get("last_progress", time.time())) for n in reached)})
+    active_keys = set()
+    for notice in data.get("notices", []):
+        if notice.get("status") not in ("ready", "settled") or notice.get("superseded"):
+            continue
+        for target in notice.get("targets") or [data.get("authority") or {}]:
+            if target.get("channel") and target.get("message"):
+                item = destination(state, repo, issue, pr, target, notice.get("at", data.get("last_progress", time.time())))
+                active_keys.add(item["key"])
+                # Only an unsent result may move to a newer candidate. Never guess a legacy receipt's head.
+                if notice.get("head") and not delivered(state, item["channel"], item["event"], item["target"]):
+                    with closing(_own(state)) as db, db:
+                        db.execute("UPDATE obligations SET data=? WHERE key=? AND settled=0",
+                                   (json.dumps(dict(item, head=notice["head"])), item["key"]))
+    # Keep pending debts through rework, but never offer an obsolete success to the sender.
+    if "status" in data:
+        active = data["status"] in ("ready", "settled") and not data.get("feedback_pending")
+        with closing(_own(state)) as db, db:
+            root = pr_key(repo, issue, pr)
+            db.execute("UPDATE obligations SET active=0 WHERE (key=? OR substr(key,1,?)=?) AND settled=0",
+                       (root, len(root)+1, root+":"))
+            if active:
+                db.executemany("UPDATE obligations SET active=1 WHERE key=? AND settled=0", [(k,) for k in active_keys])
 
 
 def activate_question(state: Path, question: str) -> None:
@@ -130,10 +178,7 @@ def activate_question(state: Path, question: str) -> None:
 
 
 def pr_completion_owed(state: Path, repo: str, issue: int, authority: dict, pr: str) -> bool:
-    key = pr_key(repo, issue, pr)
-    _record(state, {"key": key, "kind": "pr-ready", "repo": repo, "issue": issue, "pr": pr,
-                    "channel": authority["channel"], "target": authority["message"], "event": completion_event(repo, pr),
-                    "since": time.time()})
+    key = destination(state, repo, issue, pr, authority, time.time())["key"]
     return not reconcile(state, key)[1]
 
 

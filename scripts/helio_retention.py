@@ -139,6 +139,13 @@ RULES: tuple[Rule, ...] = (
           f"DELETE FROM plan_publications WHERE state IN ('confirmed','cancelled') AND completed_at < :now_s - {RECEIPT_DAYS * DAY_S}")),
     Rule("issue-updates.sqlite", "followup_creations", "receipt",
          "Creation identities prevent duplicate follow-up issues; confirmed and uncertain outcomes stay recoverable."),
+    Rule("issue-updates.sqlite", "gate_jobs", "receipt",
+         "PR identity, review budget and verdicts survive retries and custody compaction. "
+         "Retire prepared evidence only after the terminal work has settled.",
+         (f"""UPDATE gate_jobs SET data=json_remove(data,'$.packet','$.prepared','$.resume','$.source','$.guidance','$.plan')
+             WHERE EXISTS (SELECT 1 FROM pr_waits w WHERE w.repo=gate_jobs.repo AND w.issue=gate_jobs.issue
+                 AND w.updated_at < :now_s - {RAW_DAYS * DAY_S} AND json_valid(w.data)
+                 AND json_extract(w.data,'$.terminal')=1) AND json_valid(data) AND json_type(data,'$.source') IS NOT NULL""",)),
     Rule("issue-updates.sqlite", "pr_waits", "receipt",
          "Active custody and unacknowledged events stay; terminal acknowledged records expire after 180 days.",
          (f"""DELETE FROM pr_waits WHERE updated_at < :now_s - {RECEIPT_DAYS * DAY_S}

@@ -130,7 +130,8 @@ class Custody:
                 "headRefName": "helio/autofix-7", "headRefOid": self.head, "baseRefName": "main",
                 "baseRefOid": self.base, "isCrossRepository": False, "isDraft": False,
                 "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "body": self.publication.github.body,
-                "closingIssuesReferences": [{"number": 7}], "statusCheckRollup": [check]}
+                "closingIssuesReferences": [{"number": 7}] if (self.publication.github.body or "").startswith("Fixes #7") else [],
+                "statusCheckRollup": [check]}
 
     def job(self):
         return {"id": 100 + self.attempt, "name": "Unit tests", "head_sha": self.head,

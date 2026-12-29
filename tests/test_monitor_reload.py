@@ -246,6 +246,7 @@ class MonitorReloadTests(unittest.TestCase):
                     for helper in ("helio_followup_delivery.py", "helio_plan_publication.py", "helio_architect.py",
                                    "helio_plan_request_cli.py", "helio_plan_requests.py", "helio_approval.py",
                                    "helio_plan_source.py", "helio_runtime_policy.py",
+                                   "helio_gate.py", "helio_gate_native.py", "helio_architect_reader.py",
                                    "helio_pr_verification.py", "helio_pr_recovery_store.py", "helio_pr_recovery_ci.py",
                                    "helio_pr_phase.py", "helio_pr_recovery_actions.py", "helio_pr_recovery.py",
                                    "helio_pr_recovery_cli.py", "helio_pr_escalation.py", "helio_health.py", "helio_doctor.py", "helio_merge_train.py",

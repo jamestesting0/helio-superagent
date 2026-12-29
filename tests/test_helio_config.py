@@ -67,6 +67,10 @@ class HelioConfigTests(unittest.TestCase):
         for deny in ("/etc/passwd", "a b.py", "x,,y", "docs/.."):
             self.assertIn("HELIO_AUTOFIX_DENY", " ".join(CONFIG["problems"]({**SECRETS, "HELIO_AUTOFIX_DENY": deny})))
 
+    def test_required_review_needs_an_architect(self):
+        issues = CONFIG["problems"]({**SECRETS,"HELIO_ARCHITECT":"off","HELIO_GATE_REVIEW":"enforced"})
+        self.assertIn("HELIO_GATE_REVIEW", " ".join(issues))
+
     def test_worker_cap_and_hibernation_come_from_helio_env(self):
         payload = runpy.run_path(str(ROOT / "scripts/helio_payload.py"))
         rendered = lambda env: payload["render_config"](payload["values"](self.home, str(self.home / "repo"), env))

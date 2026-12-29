@@ -29,6 +29,9 @@ class Changed(Refused):
 
 
 class NoticeOptional(TypedDict, total=False):
+    head: str | None
+    targets: list[dict]
+    superseded: bool
     at: float
 
 
@@ -110,6 +113,12 @@ class WorkerProgress(TypedDict):
 
 
 class OptionalData(TypedDict, total=False):
+    feedback: list[dict]
+    feedback_id: str
+    feedback_pending: bool
+    feedback_resolved: str | None
+    review: str | None
+    targets: list[dict]
     blocked: Blocker | None
     stop: Stop | None
     stops: list[dict[str, Json]]
@@ -250,10 +259,15 @@ def notice(wait: Wait, status: Status, detail: str, now: float) -> Wait:
         return wait
     identity = hashlib.sha256(f"{semantic}:{wait.data['last_observation']}".encode()).hexdigest()
     # The predecessor distinguishes a genuinely new blockage after recovery.
+    if status not in ("ready", "settled"):
+        notices = [{**item, "superseded": True, "acknowledged": True}
+                   if item["status"] in ("ready", "settled") else item for item in notices]
     kept = [item for item in notices if not item["acknowledged"]]
     kept += [item for item in notices if item["acknowledged"]][-16:]
     notices = [*kept, {"id": identity, "key": semantic, "generation": wait.generation,
-                     "status": status, "detail": detail, "acknowledged": False, "at": now}]
+                     "status": status, "detail": detail, "acknowledged": False, "at": now,
+                     "head": wait.data["head"], "targets": wait.data.get("targets") or [
+                         {k: v for k, v in (wait.data.get("authority") or {}).items() if k in ("channel", "message", "author")}]}]
     return replace(wait, data={**wait.data, "status": status, "notices": notices,
                                "last_observation": identity, "last_progress": now})
 

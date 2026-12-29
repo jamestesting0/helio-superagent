@@ -109,7 +109,7 @@ def dispatch(store: Store, wait: Wait, run: Runner, now: float) -> Wait:
         if wait.data.get("expected_head"):
             intent["expected_head"] = wait.data["expected_head"]
         wait = S["save"](store, replace(wait, generation=wait.generation + 1, data={
-            **wait.data, "status": "repair", "acknowledgment": None, "started_session": None, "intent": intent,
+            **wait.data, "feedback_pending": False, "status": "repair", "acknowledgment": None, "started_session": None, "intent": intent,
         }))
     intent = wait.data["intent"]
     if intent is None or intent["kind"] != "wake":

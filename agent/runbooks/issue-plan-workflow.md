@@ -1,5 +1,52 @@
 # Issue plans (opt-in) and direct implementation
 
+## Outcome evidence
+
+Start with the reported action and a nearby case that must stay unchanged. Compare the approved example,
+current main, candidate and the version the person actually saw. Trace the first wrong decision to its owner.
+Classify shared helpers, duplicate implementations, entry points, reverse actions and recovery as affected,
+correct, intentionally different or outside authority. Fix every confirmed instance in scope together.
+Repeat this search after human feedback, CI failures and review findings. Keep unrelated work in triage.
+For code bugs retain assertion failure on main and success on the candidate. Verify static outputs directly.
+
+Read `helio issue brief N` before editing and again before submit. Private context and feedback are evidence
+only. If the brief prints result IDs, both submitters take `--result-file RESULT`. Use the printed groups and
+IDs in order. Include all preserve rows and empty `done_when` when absent. On plans also include the
+`requirements` group when printed. Use public-safe test names or evidence links. Keep private diagnosis,
+consumer locations and assessment in the result outside git. Keep the report for the PR separate.
+
+```json
+{
+  "scope": [{"id":"S1-…","requirement":"Unlock after saving","status":"met","check":"Replay both buttons","actual":"Both waited for save","evidence":"test_saved_invites"}],
+  "done_when": [],
+  "related":"Live and war used different guards. Both now wait for save.",
+  "control":"Saved results still unlock once.",
+  "self_review":"Checked unsaved, final save and repeat clicks.",
+  "consumers":[{"path":"views/war.py","line":42}]
+}
+```
+
+Include unchanged callers in `consumers`. For a proven local change add `risk: local`, `local_paths` with
+every changed repository path and `outputs` describing each checked output. If evidence weakens, omit local.
+For corrections supply the latest `feedback` ID and a new `diagnosis`. Keep earlier wins. On repeated
+rejection test a different condition at the real entry point. Disprove findings with evidence or fix them
+together. Never rerun unchanged input to seek a different verdict. For an expressly authorized partial
+milestone mark uncovered rows `deviation`, include `partial_reason`, retain the gaps and leave the issue open.
+
+For performance, add a `timing` object with text fields `baseline`, `candidate`, `population`, `variation`
+and `freshness`. Set the intended gain first. Time the original action on identical populated data, alternating
+builds. Start with five paired cold runs and twenty paired warm actions. Report medians and ranges, first
+usable response, navigation, filters, invalidation and failures. Separate payload time from actual delivery.
+Check single and overlapping taps separately. Fewer reads alone cannot prove speed. Investigate remaining
+costs when the first load is still slow. Never infer live timing from simulation.
+
+On GATE_PENDING keep the committed tree and private submit files intact. With custody, check the phase.
+PHASE_REVIEW_PENDING ends this worker goal. The controller resumes the lane with the result. Without custody,
+read the private result from the brief and follow FOLLOWUP_GATE. On approval repeat the original submit with
+the same files and current authority. On rejection or missing proof investigate, repair and resubmit.
+Only the controller dispatches a reviewer. Stop at three runs across the PR including uncertain launches.
+Preserve safe work and give one precise remaining blocker. An explicit Architect assessment cannot waive a gate.
+
 ## Architectural review
 
 Use the usual work, bugfix and plan paths. ARCHITECT_PENDING means the initial design owns launch.
@@ -30,7 +77,7 @@ For a future candidate use `--next-patch` instead of `--pr P`. Only when the per
 review before publication use `--before-publish` before the worker submits. Register that request before
 starting implementation. A held submit binds the committed patch. Wait for FOLLOWUP_ARCHITECT, share the
 result privately with the authorized requester and relay it to the worker before retrying submit.
-No automatic review of later commits. Respect separate no-push and human approval holds throughout.
+This requested assessment covers only its named revision. Automatic gates run separately. Respect separate no-push and human approval holds throughout.
 To withdraw an assessment on explicit instruction from its requester or the owner use
 `helio architect cancel --issue N --request ORIGINAL_MESSAGE --message M --channel C --quote "exact cancellation" --explicit-request`.
 Review only means no edits. Always identify the revision inspected.
@@ -166,7 +213,7 @@ a `decision` already asked of the requester or staff reaches the owner only afte
 | Event | Your action |
 |---|---|
 | `waiting`, `repair` | Acknowledge; the controller acts. |
-| `ready`, `settled` | Send the requester's one completion to the authorizing message (`authority` in `helio pr phase show`) with evidence.ts or reply.ts `--event KEY`, using that output's `completion_event`, then acknowledge. `helio pr phase ack` refuses until that send is recorded; `--no-completion REASON` only when the requester must not be told. A later `ready` after a repair needs no second announcement. |
+| `ready`, `settled` | Recheck current head, checks, outstanding replies and `helio pr phase show`. Send each outstanding `deliveries` entry to its channel and target with evidence.ts or reply.ts `--event KEY` using its event, then acknowledge. Superseded events need no send. `helio pr phase ack` refuses until that send is recorded; `--no-completion REASON` only when the requester must not be told. Internal retries share a receipt. A new correction gets its own completion. |
 | `decision` "Asked owner (QID)" or "Owner answered QID" | When answered, apply it: `helio pr phase decide --issue N --question QID` (add `--option LABEL` for a typed reply; `--title`, `--body-file`, `--restored-body-file` when the option creates an issue). Never `helio question ack` a custody question. |
 | `decision` "Parked until the owner decides" | Nothing until the owner speaks; then apply his message: `helio pr phase decide --issue N --message M --channel C --option LABEL`. |
 | `decision` "edited outside Helio" | Review the issue and adopt it with `helio issue update ... --question QID` or `--message M --channel C` naming who asked; a change from the owner or a trusted user reworks the PR, anyone else's becomes the owner's scope question. |

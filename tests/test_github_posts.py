@@ -36,6 +36,11 @@ class CompositionTests(Reports, unittest.TestCase):
         self.assertNotIn("helio-status", body)
         self.assertEqual(B["merge"](body, body), body)
 
+    def test_empty_coverage_never_closes_an_issue(self):
+        body = P["pr_body"](15, None, self.report(), (), 12)
+        self.assertTrue(body.startswith("Refs #15"))
+        self.assertNotIn("Fixes #15", body)
+
     def test_partial_scope_preserves_evidence_without_a_closing_statement(self):
         body = P["pr_body"](15, 2, self.report(),
                            (P["Coverage"]("Scheduling", "deviation", "Awaiting a product decision"),), 12, "plan-url")

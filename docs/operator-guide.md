@@ -267,6 +267,25 @@ No Elo Beta record is protected. Helio runs live beta only when you or a current
 
 **Owner profile:** reads beta data only, because it runs as your account, which can also reach production credentials. Beta tests run in the isolated runtime.
 
+## Automatic PR review
+
+`HELIO_GATE_REVIEW` controls admission of new jobs. The shipped default is `off`. Use `shadow` to sample
+ten jobs privately, once each, without gating publication or sending verdicts. Use `enforced` only after
+reviewing that pilot. Architect must be advisory or enforced. Turn automatic review off to stop new admission.
+Existing mandatory gates and human holds survive rollback. Explicit patch assessments stay separate.
+
+Read `helio issue brief N` for current acceptance IDs and `helio pr phase show --issue N` for custody,
+feedback, review status and delivery destinations. The private `gate_jobs` table in the issue database
+retains admission, decision, observation, candidate and runs. Inspect timings and failure stages privately.
+Check at least one local and one consequential case. Compare delivery and correction times, repeated
+verification, false blockers, unnecessary questions and missed cases before promotion. Rehearse a missed
+consumer, unchanged first load and stale score. Never promote on a missed case or unavailable reviewer.
+
+The controller reserves at most three native tasks per PR, including timeouts. Each has five minutes.
+It supplies a restricted Git snapshot and evidence to a fresh native reviewer and verifies its receipt.
+An approval applies only to the same candidate and proof. Correct all findings before resubmitting.
+An exhausted gate blocks publication. No maintenance action grants a merge, restart or live test.
+
 ## Architect rollout and recovery
 
 The on-demand Architect uses the installed ChatGPT subscription with GPT-6.3 Astra High.
@@ -299,7 +318,7 @@ independently. A user edit still requires the existing exact-body review.
 `ARCHITECT_PENDING` means Helio has taken responsibility for starting the worker. Followups recover
 the queue after a restart. After correcting an unavailable provider or failed launch,
 `helio architect resume --issue N` retries the unfinished step. For a missing fact or changed contract,
-the Lead verifies the source and passes `--resolution` with the answer. A later review requires a
+the Lead verifies the source and passes `--resolution` with the answer. A separate on-demand assessment requires a
 fresh, explicit human request. See the [request and cancellation commands](../agent/runbooks/issue-plan-workflow.md#architectural-review).
 
 If a managed submit lost its response, use `helio issue sync --issue N` to reconcile the journal,

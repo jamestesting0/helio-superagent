@@ -47,7 +47,8 @@ IDS = ("DORI_DISCORD_OWNER_ID", "HELIO_ADMIN_GUILD", "DORI_DISCORD_SCOPE_CATEGOR
        "HELIO_STAFF_CHAT", "HELIO_BETA_BOT_ID")
 PATHS = ("HELIO_PROJECT", "HELIO_BROWSER_SKILL")
 FLAGS = ("HELIO_ANSWER_FOR_OWNER", "HELIO_AUTOFIX", "HELIO_PR_CUSTODY")
-CHOICES = {"HELIO_ARCHITECT": ("off", "advisory", "enforced"),
+CHOICES = {"HELIO_GATE_REVIEW": ("off", "shadow", "enforced"),
+           "HELIO_ARCHITECT": ("off", "advisory", "enforced"),
            "HELIO_WORKSPACE_MODE": ("manual", "automatic", "always"),
            "HELIO_AUTO_STOP": ("observe", "enabled"), "HELIO_LANE_PROFILE": ("direct", "thorough")}
 COUNTS = ("HELIO_OWNER_PRESENT_MINUTES", "HELIO_AUTOFIX_MAX_LINES", "HELIO_AUTOFIX_MAX_FILES", "HELIO_AUTOFIX_MAX_OPEN",
@@ -173,6 +174,8 @@ def problems(values: dict[str, str], require_secrets: bool = True) -> list[str]:
     for key, allowed in CHOICES.items():
         if merged.get(key) not in allowed:
             found.append(f"{key} must be one of: {', '.join(allowed)}")
+    if merged.get("HELIO_GATE_REVIEW") == "enforced" and merged.get("HELIO_ARCHITECT") == "off":
+        found.append("HELIO_GATE_REVIEW=enforced requires HELIO_ARCHITECT advisory or enforced")
     for key in COUNTS:
         if key in ("HELIO_HIBERNATE_AFTER_MIN", "HELIO_IDLE_HOURS") and merged.get(key) == "0":
             continue

@@ -175,7 +175,8 @@ class LaneLifecycleTests(LifecycleCase):
             self.custody.publish()
         pull = self.custody.pull()
         with patch.object(self.custody, "pull", return_value=pull):
-            for invalid in (pull, {**pull, "body": "", "closingIssuesReferences": []},
+            for invalid in ({**pull, "closingIssuesReferences": [{"number": 7}]},
+                            {**pull, "body": "", "closingIssuesReferences": []},
                             {**pull, "body": body + body, "closingIssuesReferences": []},
                             {**pull, "body": posts["LINK"]["marker"](8, None, False), "closingIssuesReferences": []}):
                 self.custody.pull.return_value = invalid

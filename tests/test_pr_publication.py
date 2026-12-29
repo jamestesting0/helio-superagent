@@ -142,7 +142,8 @@ class PublicationTests(unittest.TestCase):
         self.proof = {"kind": "autofix", "paths": ["fix.py"], "lines": 1, "files": 1, "deny": "private/**"}
 
     def body(self, summary="Fix the regression."):
-        return POSTS["pr_body"](7, None, POSTS["Report"](summary), (), 100)
+        return POSTS["pr_body"](7, None, POSTS["Report"](summary),
+                               (POSTS["Coverage"]("Restore expected value", "met", "tests/test_regression.py"),), 100)
 
     def publish(self, summary="Fix the regression.", adopt=None, authorize=None):
         return P["publish"](self.store, 7, "helio/autofix-7", self.github.head, self.body(summary),

@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import closing
+import os
+import sqlite3
 import json
 from pathlib import Path
 import re
@@ -66,6 +69,31 @@ def current_main(repo: str, run: Runner) -> str:
     return base
 
 
+def review_wait(repo: str, url: str, head: str) -> str:
+    """Also cover raw PR-number checks and the custody-off watcher."""
+    path = Path(os.environ.get("DORI_STATE_DIR", str(Path.home() / ".dori/elobot/state"))) / "issue-updates.sqlite"
+    if not path.exists():
+        return ""
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "pr_waits" in tables:
+            row = db.execute("SELECT data FROM pr_waits WHERE repo=? AND json_extract(data,'$.pr')=?", (repo,url)).fetchone()
+            if row:
+                wait = json.loads(row[0])
+                if wait.get("feedback_pending") or wait.get("feedback_id") != wait.get("feedback_resolved"):
+                    return "reconciling current feedback"
+        if "gate_jobs" in tables:
+            row = db.execute("SELECT data FROM gate_jobs WHERE repo=? AND pr=?", (repo,url)).fetchone()
+            if row and (job := json.loads(row[0]))["mode"] == "enforced":
+                if job.get("prepared") or job.get("head") != head:
+                    return "waiting for reviewed publication"
+                verified = db.execute("""SELECT record FROM pr_verifications WHERE repo=? AND pr=? AND head=?
+                    AND status='published' ORDER BY published_at DESC LIMIT 1""", (repo,url,head)).fetchone()
+                if not verified or json.loads(verified[0])["context"].get("gate") != job.get("current"):
+                    return "no current reviewed publication"
+    return ""
+
+
 def inspect(repo: str, pull: Pull, run: Runner) -> tuple[str, Observation]:
     """Bind readiness to the immutable head/base pair observed on GitHub."""
     checker = runpy.run_path(str(Path(__file__).with_name("release-check.py")))
@@ -93,6 +121,9 @@ def inspect(repo: str, pull: Pull, run: Runner) -> tuple[str, Observation]:
         "head": head, "base": base, "repair": repair, "waiting": waiting,
         "read": f"helio pr check --number {pull['number']}",
     }
+    if reason := review_wait(repo, pull["url"], head):
+        waiting.append(reason)
+        return "FOLLOWUP_PR_WAIT", observation
     if repair:
         return "FOLLOWUP_PR_REPAIR", observation
     if waiting:
